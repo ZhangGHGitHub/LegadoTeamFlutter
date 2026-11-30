@@ -245,6 +245,134 @@ void main() {
     );
   });
 
+  testWidgets('故障1b：常规起手（连续小步）拖手柄不得翻页且选区保留', (tester) async {
+    _mockPrefs();
+    final (container, api) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+
+    await _selectFirstLine(tester);
+    await _settleSelection(tester);
+    final state = _liveContentState(tester);
+    expect(state.debugSelection, isNotNull);
+    final before = _pageState(tester).currentPageIndex;
+    final from = tester.getCenter(_endHandle);
+
+    // 真机触摸流：手指连续小步移动。第 3 步（24dp）先越过长按 slop(18dp)
+    // 让段落长按判负，第 5 步（40dp）才越过 pan slop(36dp) —— 手柄 pan
+    // 尚未获胜时 onLongPressCancel 已触发（实机 A2/A3/A8 的竞态）。
+    final gesture = await tester.startGesture(from);
+    await tester.pump();
+    for (var step = 1; step <= 10; step++) {
+      await gesture.moveBy(const Offset(-8, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        state.debugSelection,
+        isNotNull,
+        reason: '第 $step 步（${step * 8}dp）：长按判负不得清空选区',
+      );
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      _pageState(tester).currentPageIndex,
+      before,
+      reason: '常规起手拖手柄不得被裸 Listener 当作翻页',
+    );
+    expect(api.added, isEmpty);
+    expect(state.debugSelection, isNotNull, reason: '松手后选区仍在');
+    expect(state.debugHandleCount, 2, reason: '两只手柄仍在');
+    expect(
+      find.byKey(const ValueKey('reader-selection-handle-end')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('A7：选区态在正文横拖整个手势都不得翻页，结束后门控释放', (tester) async {
+    _mockPrefs();
+    final (container, _) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+
+    await _selectFirstLine(tester);
+    await _settleSelection(tester);
+    final state = _liveContentState(tester);
+    expect(state.debugSelection, isNotNull);
+    final before = _pageState(tester).currentPageIndex;
+
+    // 从正文（非手柄）起手横向拖：按下即清选区，但本次手势的翻页门控
+    // 必须保持到 pointerUp 之后（实机 A7：清选区后剩余横移变成翻页）。
+    // 起手点取正文块中部，避开首行两只 pin 的 56dp 热区。
+    final contentRect = tester.getRect(_liveContentFinder(tester).first);
+    final from = Offset(contentRect.center.dx, contentRect.top + 300);
+    final gesture = await tester.startGesture(from);
+    await tester.pump();
+    expect(state.debugSelection, isNull, reason: '正文按下即清选区');
+    for (var step = 1; step <= 10; step++) {
+      await gesture.moveBy(const Offset(-30, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      _pageState(tester).currentPageIndex,
+      before,
+      reason: '清选区的本次手势（含后续拖动）不得翻页',
+    );
+
+    // 同一手势结束后门控必须释放：下一次横拖恢复翻页（不得粘滞）
+    final beforeNext = _pageState(tester).currentPageIndex;
+    await tester.drag(find.byType(ReaderTurnView), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(
+      _pageState(tester).currentPageIndex,
+      greaterThan(beforeNext),
+      reason: '手势结束后下一次横拖必须恢复翻页',
+    );
+  });
+
+  testWidgets('A7：选区态快速单击正文分区不执行翻页，下一次点击恢复', (tester) async {
+    // 中心区 = 下一页（code 1），模拟实机「选区态点击正文左侧/中心翻页」
+    SharedPreferences.setMockInitialValues({
+      'enableReadRecord': false,
+      'selectText': true,
+      'swipeToAddBookmark': false,
+      PrefKeys.clickActionMiddleLeft: 1,
+    });
+    final (container, _) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+
+    await _selectFirstLine(tester);
+    await _settleSelection(tester);
+    final state = _liveContentState(tester);
+    expect(state.debugSelection, isNotNull);
+    final before = _pageState(tester).currentPageIndex;
+
+    // 快速点击（<100ms）：tap 的 onTapDown/onTapUp 都在抬手后的竞技场
+    // sweep 里回调；抑制标记必须存活到那次 sweep，否则点击照常翻页。
+    // 正文块内、屏幕中行（九宫格 middle-left = 下一页；正文块右边界
+    // 约 385dp，x 取正文块中心才真正落在 ReaderTextContent 内）
+    final contentRect = tester.getRect(_liveContentFinder(tester).first);
+    final point = Offset(contentRect.center.dx, 600);
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+
+    expect(state.debugSelection, isNull, reason: '本次点击只清选区');
+    expect(
+      _pageState(tester).currentPageIndex,
+      before,
+      reason: '选区态第一次点击不得执行翻页动作',
+    );
+
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    expect(
+      _pageState(tester).currentPageIndex,
+      greaterThan(before),
+      reason: '选区已清：下一次点击恢复九宫格动作',
+    );
+  });
+
   testWidgets('故障2：清选区后首次横向拖拽仍可翻页', (tester) async {
     _mockPrefs();
     final (container, _) = await _pumpReader(tester);

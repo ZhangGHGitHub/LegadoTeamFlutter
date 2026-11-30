@@ -786,6 +786,125 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  // ===== [R49 回修 P0] 真机触摸流：连续小步拖动时长按判负不得清空选区 =====
+
+  testWidgets('常规起手：从可见圆心连续小步拖动，段落长按判负不得清空选区', (tester) async {
+    const line0 = 'ab cdefg';
+    const line1 = 'xy z';
+    final page = _page([
+      _paragraph(
+        [
+          _line(text: line0, chapterStart: 0, height: 60),
+          _line(text: line1, chapterStart: 8, height: 60),
+        ],
+        start: 0,
+        end: 12,
+      ),
+    ]);
+    await tester.pumpWidget(_host(page, fontSize: 40));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(
+      _globalPointAtChar(tester, line0, 0, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+
+    final state = _state(tester);
+    expect(state.debugSelectionText, 'ab');
+    final before = state.debugSelection!;
+    final centers = state.debugHandleCentersGlobal();
+    expect(centers, hasLength(2));
+
+    final gesture = await tester.startGesture(centers[1]);
+    await tester.pump();
+
+    // 真机触摸流是每个事件几个像素的小步：总位移 40dp（> kPanSlop 36dp），
+    // 但第 4 步（20dp）先越过长按的 pre-accept slop（kTouchSlop 18dp）——
+    // 长按先自判负（onLongPressCancel）早于 pan 获胜。若起手时未置位
+    // 手柄标志，这一段竞态就会把选区清空（实机 A2/A3/A8）。
+    for (var step = 1; step <= 8; step++) {
+      await gesture.moveBy(const Offset(5, 0));
+      await tester.pump();
+      expect(
+        state.debugSelection,
+        isNotNull,
+        reason: '第 $step 步（${step * 5}dp）：长按判负不得清空选区',
+      );
+      expect(
+        state.debugHandleCount,
+        2,
+        reason: '第 $step 步（${step * 5}dp）：两只手柄不得中途消失',
+      );
+    }
+
+    final after = state.debugSelection!;
+    expect(
+      after.endInclusive,
+      before.endExclusive + 1,
+      reason: '累计拖 1 字宽，终点只前进 1 字符',
+    );
+    expect(after.start, before.start, reason: '起点不受终点拖动影响');
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(state.debugSelection, isNotNull, reason: '松手后选区仍在');
+    expect(state.debugHandleCount, 2);
+    expect(state.debugToolbarVisible, isTrue, reason: '松手后浮条按新选区重现');
+  });
+
+  testWidgets('单汉字常规起手：连续小步拖起点 pin，抓起点就是起点', (tester) async {
+    // 两行同段：起选字在第 1 行，pin 圆心落在第 2 行矩形内 —— 与真机一致
+    // 地让段落长按识别器参与竞技场（单行宿主里 pin 在段落外，复现不到）。
+    const line0 = '中文测试';
+    const line1 = '后续继续';
+    final page = _page([
+      _paragraph(
+        [
+          _line(text: line0, chapterStart: 10, height: 24),
+          _line(text: line1, chapterStart: 14, height: 24),
+        ],
+        start: 10,
+        end: 18,
+      ),
+    ]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(
+      _globalPointAtChar(tester, line0, 1, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+
+    final state = _state(tester);
+    expect(state.debugSelectionText, '文');
+    final before = state.debugSelection!;
+    final centers = state.debugHandleCentersGlobal();
+
+    final gesture = await tester.startGesture(centers[0]);
+    await tester.pump();
+    for (var step = 1; step <= 8; step++) {
+      await gesture.moveBy(const Offset(-5, 0));
+      await tester.pump();
+      expect(
+        state.debugSelection,
+        isNotNull,
+        reason: '第 $step 步（${step * 5}dp）：长按判负不得清空选区',
+      );
+      expect(state.debugHandleCount, 2);
+    }
+
+    expect(state.debugDraggingSide, 'start', reason: '抓哪只 pin 就是哪只');
+    final after = state.debugSelection!;
+    expect(after.start, lessThan(before.start), reason: '起点向左扩展');
+    expect(after.endInclusive, before.endInclusive, reason: '终点不跟着动');
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(state.debugSelection, isNotNull, reason: '松手后选区仍在');
+    expect(state.debugHandleCount, 2);
+  });
+
   testWidgets('多行页从起点可见圆心起手：端点只在本行走，不跳到下一行', (tester) async {
     const line0 = 'ab cdefg';
     const line1 = 'xy z';

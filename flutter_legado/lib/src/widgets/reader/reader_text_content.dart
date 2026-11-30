@@ -690,12 +690,11 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   /// 长按被取消（他人赢得手势竞技场）
   ///
   /// 按在手柄上时（手柄拖拽赢得竞技场会把长按判负）不得清选区，否则
-  /// 手柄刚起手选区就消失。
+  /// 手柄刚起手选区就消失。标志在 `onPointerDown` 落点于手柄热区时即已
+  /// 置位，并保持到下一次按下/清选区——同一手势内后续的长按取消回调
+  /// 一律不得动选区。
   void _cancelLongPress() {
-    if (_longPressOnHandle) {
-      _longPressOnHandle = false;
-      return;
-    }
+    if (_longPressOnHandle) return;
     _clearSelection();
   }
 
@@ -953,14 +952,20 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   /// - 手柄热区：保留选区，仅抑制阅读器点击分区（手柄拖拽由手势竞技场处理）；
   /// - 其他位置：先清选区，再通报抑制（否则同一次点击会接着触发菜单/翻页）。
   void _handleRootPointerDown(PointerDownEvent event) {
-    final onHandle = _isInHandleHitRegion(event.position);
+    final onHandle =
+        _selection.value != null && _isInHandleHitRegion(event.position);
+    // [R49 回修] 按下即定标，不能等长按触发（`_startSelectionAt`）才置位：
+    // 段落长按识别器与手柄 pan 同处一个手势竞技场。常规拖动是「手指先动」
+    // ——位移超过 kTouchSlop（18dp）时长按先自判负触发 `onLongPressCancel`，
+    // 此时 pan 还未越过 kPanSlop（36dp）获胜；若标志仍为 false，守卫会把
+    // 选区清空，门控随之放开，剩余横移就变成翻页（实机 A2/A3/A8）。
+    _longPressOnHandle = onHandle;
     if (onHandle) {
-      if (_selection.value != null) {
-        widget.onSelectionPointerDown?.call(true);
-      }
+      widget.onSelectionPointerDown?.call(true);
       return;
     }
     if (_selection.value == null && _toolbar == null) return;
+    // 非手柄按下：清选区；翻页/点击门控由父级保持到本次手势结束。
     _clearSelection();
     widget.onSelectionPointerDown?.call(false);
   }

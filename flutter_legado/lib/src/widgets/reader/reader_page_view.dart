@@ -373,6 +373,18 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   /// 被消费的按下是否落在手柄热区（true=保留选区，仅抑制点击）
   bool _selectionTapOnHandle = false;
 
+  /// [R49 回修] 本次手势由选区起手 → 门控保持到 pointerUp/pointerCancel。
+  ///
+  /// 正文按下空白会**同步**清选区（`_selectionActive` 立刻变 false），若
+  /// 翻页层按实时选区值判定，同一次手势剩余位移就会变成翻页（实机 A7）。
+  bool _selectionGestureLatched = false;
+
+  /// 门控生效所属指针（多点触控下只由同一指针结束手势）
+  int? _selectionGesturePointer;
+
+  /// [R49 回修] `ReaderTurnView` 消费的门控 = 选区活跃 || 本次手势锁存
+  final ValueNotifier<bool> _selectionGestureGate = ValueNotifier<bool>(false);
+
   /// dispose 后忽略延迟回调（帧末清选区信号）
   bool _disposed = false;
 
@@ -461,9 +473,13 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   ///
   /// 通过自增信号让正文组件自行清选区（含收起浮条），不跨 State 直接调用。
   /// 只允许在帧外调用（build 阶段请用 [_scheduleSelectionClear]）。
+  ///
+  /// [R49 回修] 不清手势锁存：选区可能在按下瞬间就被清（正文空白），但
+  /// 翻页/点击门控必须保持到本次手势结束。
   void clearSelection() {
     if (_disposed) return;
     if (_selectionActive.value) _selectionActive.value = false;
+    _syncSelectionGestureGate();
     _selectionClearSignal.value++;
   }
 
@@ -480,17 +496,60 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   /// 仍会在选区活跃时发生，必须先清选区再翻页（防灰块/手柄被带入动画）。
   void _clearSelectionForTurn() {
     if (_disposed) return;
+    // 程序化翻页是强制动作：直接释放手势锁存，避免撤销过期手势后仍粘滞。
+    _selectionGestureLatched = false;
+    _selectionGesturePointer = null;
     if (_selectionActive.value) _selectionActive.value = false;
+    _syncSelectionGestureGate();
     _selectionClearSignal.value++;
   }
 
   void _handleSelectionActiveChanged(bool active) {
     _selectionActive.value = active;
+    _syncSelectionGestureGate();
   }
 
   void _handleSelectionPointerDown(bool onHandle) {
     _selectionTapSuppressed = true;
     _selectionTapOnHandle = onHandle;
+    // [R49 回修] 正文按下被选区消费（手柄或空白）：本次手势归选区，
+    // 门控保持到抬手（正文空白按下会同步清选区，不能让门控跟着放开）。
+    _selectionGestureLatched = true;
+    _syncSelectionGestureGate();
+  }
+
+  /// [R49 回修] 门控值 = 选区活跃 || 本次手势由选区起手
+  void _syncSelectionGestureGate() {
+    final next = _selectionActive.value || _selectionGestureLatched;
+    if (_selectionGestureGate.value == next) return;
+    _selectionGestureGate.value = next;
+  }
+
+  /// [R49 回修] 按下落在正文但未被选区消费（页面边距等）：选区仍活跃时
+  /// 同样把本次手势锁给选区，位移不得流到翻页层。
+  void _handleContentPointerDown(PointerDownEvent event) {
+    if (!_selectionActive.value) return;
+    _selectionGestureLatched = true;
+    _selectionGesturePointer = event.pointer;
+    _syncSelectionGestureGate();
+  }
+
+  /// [R49 回修] 手指离开：门控与「已消费」标记的复位必须晚于本次指针
+  /// 事件分发结束——tap 识别器在竞技场 sweep 时才回调 `onTapDown/onTapUp`
+  /// （快速点击 <100ms 时都在抬手后），若在此之前复位，选区态第一次点击
+  /// 会照样执行翻页/九宫格（实机 A7 点击分支）。
+  void _handleContentGestureEnd(PointerEvent event) {
+    if (_selectionGesturePointer != null &&
+        event.pointer != _selectionGesturePointer) {
+      return;
+    }
+    _selectionGesturePointer = null;
+    scheduleMicrotask(() {
+      if (_disposed) return;
+      _selectionGestureLatched = false;
+      _syncSelectionGestureGate();
+      _resetSelectionTapSuppression();
+    });
   }
 
   void _resetSelectionTapSuppression() {
@@ -874,6 +933,7 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     _scrollController.dispose();
     // [R49 阶段C] 选区门控状态随视图销毁（子组件先失活并已复位）
     _selectionActive.dispose();
+    _selectionGestureGate.dispose();
     _selectionClearSignal.dispose();
     super.dispose();
   }
@@ -1132,6 +1192,7 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
       // 变化自清，这里显式复位门控并在帧末补发清选区信号（build 阶段
       // 不得同步移除 Overlay 浮条）。
       _selectionActive.value = false;
+      _syncSelectionGestureGate();
       _scheduleSelectionClear();
       _nextChapterPreview = null;
       _prevChapterPreview = null;
@@ -1359,9 +1420,13 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     // [R49 阶段C] 手势结束复位「选区消费按下」标记：ReaderScreen 只在本
     // 手势 tapDown 读取一次；手柄拖拽/取消等没有 tapUp 的路径必须在此兜底，
     // 否则标记会粘滞到下一次普通点击而误吞九宫格。
+    // [R49 回修] 复位推迟到本次事件分发结束（微任务）：tap 的
+    // onTapDown/onTapUp 在竞技场 sweep 时才回调，早于它的复位会让选区态
+    // 第一次快速点击照样执行翻页/九宫格（实机 A7）。
     final Widget guarded = Listener(
-      onPointerUp: (_) => _resetSelectionTapSuppression(),
-      onPointerCancel: (_) => _resetSelectionTapSuppression(),
+      onPointerDown: _handleContentPointerDown,
+      onPointerUp: _handleContentGestureEnd,
+      onPointerCancel: _handleContentGestureEnd,
       child: result,
     );
     return _applyPageTouchSlop(context, guarded, slop);
@@ -2379,7 +2444,9 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
         pageCount: screenCount,
         backPageColor: state.backgroundColor,
         // [R49 阶段C] 选区活跃 → 裸 Listener 短路翻页/书签
-        selectionActive: _selectionActive,
+        // [R49 回修] 传门控而非裸选区值：正文按下清选区后，本次手势剩余
+        // 位移仍不得翻页（锁存到 pointerUp/pointerCancel）。
+        selectionActive: _selectionGestureGate,
         pullBookmarkEnabled:
             (advCfg?.swipeToAddBookmark ?? false) && !state.showControls,
         hasBookmarkOnPage: currentBookmark != null,
