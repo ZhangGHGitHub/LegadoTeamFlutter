@@ -1271,11 +1271,27 @@
 > `autoTaskExecute` / `autoTaskExecuteWithId` 的 `protocolJson` 是 Rust `legado_core::auto_task::TaskProtocol` 的 JSON，**不是** 任务规则 JSON，也不是原版 Kotlin 的 `{"type":"..."}` 动作对象。serde 默认外部标签形态为：
 >
 > - 单元变体：`{"action":"RefreshToc","params":{"bookUrl":"<书 URL>"}}`、`{"action":"CacheChapters","params":{"bookUrl":"..."}}`、`{"action":"UpdateSources","params":{}}`、`{"action":"Backup","params":{}}`
-> - 带参变体：`{"action":{"Custom":"<js>"},"params":{}}`；`Notify(String)` 同为 `{"action":{"Notify":"<文本>"}}`（**本应用当前不产出**：Rust 侧 `Notify` 仅格式化占位文本、无真实通知通道）
+> - 带参变体：`{"action":{"Custom":"<js>"},"params":{}}`；`Notify(String)` 同为 `{"action":{"Notify":"<文本>"}}`（**本应用当前不产出**：Rust 侧 `Notify` 无真实通知通道，R53 起返回失败 + 未实现说明，见下条）
 > - `params` 为 `HashMap<String, String>`（值必须是字符串），可省略；未知顶层字段被忽略
 > - **大小写敏感**：枚举标签只接受 PascalCase；camelCase（`refreshToc`）会得到 `Parser error: unknown variant ...`。`TaskAction` **没有** `Noop` 变体
 >
 > **命名归属**：Dart 侧任务模型/DB `comment` 沿用 camelCase（`refreshToc`/`cacheChapters`/`updateSources`/`backup`），由 Dart 纯函数 `buildAutoTaskProtocol`（`flutter_legado/lib/src/utils/auto_task_protocol.dart`）统一映射为上述形态；Rust 不做 camelCase 兜底（映射责任单轨化，避免两端各写一半）。跨轨对照单测：Rust `auto_task::tests::test_protocol_accepts_dart_built_protocol_json` + Dart `test/unit/auto_task_protocol_test.dart`。方法签名与方法计数（14）均无变化。
+
+> ℹ️ **§2.32 补记（R53，2026-11-30）：内置动作当前均为「未实现」失败（方法/签名/计数不变）**
+>
+> **行为语义**：`TaskProtocol` 的内置动作 `RefreshToc` / `CacheChapters` / `UpdateSources` / `Backup` / `Notify` 在 Rust 侧均为占位实现（核心层无网络、数据库、备份与通知通道）。此前返回 `success=true` + 「completed」文案属**假成功**（书没刷、源没更新、备份文件不存在，比直接报错更具误导性）；**现统一返回 `success=false` + 中文未实现说明**，`details` 以 `[FAIL]` 开头：
+>
+> - `RefreshToc`：`刷新目录尚未实现：当前仅自定义 JS 任务会真实执行（未刷新目录：<bookUrl>）`；缺参 → `刷新目录缺少 bookUrl 参数`
+> - `CacheChapters`：`缓存新增章节尚未实现：当前仅自定义 JS 任务会真实执行（未缓存任何章节：<bookUrl>）`；缺参 → `缓存新增章节缺少 bookUrl 参数`（此前注释称「由宿主侧执行」，实测宿主侧仅记录结果、无任何下载/缓存动作）
+> - `UpdateSources`：`更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新任何书源）`；指定 `sourceUrl` 时括号内为 `未更新书源：<sourceUrl>`
+> - `Backup`：`备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入任何备份文件）`；指定 `path` 时括号内为 `未写入备份文件：<path>`
+> - `Notify`：`发送通知尚未实现：当前仅自定义 JS 任务会真实执行（未发送通知：<文本>）`
+>
+> **唯一真实执行**：`TaskAction::Custom`——`autoTaskExecute` / `autoTaskExecuteWithId` 在 FFI 层截获后走 QuickJS（`legado-ffi/src/api/auto_task_api.rs` → `js_executor::execute_auto_task_js`），成功/失败与脚本返回值/错误原样透传。`legado-core` 的 `AutoTaskRunner` 直接执行 `Custom` 仍返回失败（必须走 FFI 路径），见 `auto_task::tests::test_runner_custom_js_rejected`。
+>
+> **宿主展示**：Dart `AutoTaskNotifier.runNow` 按上游语义把 `message` 写入 `lastError`、`details` 写入 `lastLog`、`lastSuccess=false`（R48 回退链 `lastLog → lastError → lastResult`），列表摘要因 `lastLog` 优先而显示 `[FAIL] Elapsed: … - 未实现说明`，不再显示成功。**书籍更新任务**（`bookUpdate` 生成器 → `RefreshToc` + `bookUrl`）同样落入未实现失败，属预期（此前亦未真正刷新，仅假报成功）。
+>
+> **契约计数**：方法签名与方法计数（14）不变；真实实现（逐类接 `getChapterList` / 章节缓存 / `sourceCheck` / `backup_api`）另行排期（R53 方案 A）。
 
 ### 2.33 音频播放模式（audio FFI）（2 个方法）
 

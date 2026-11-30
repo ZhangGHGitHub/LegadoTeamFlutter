@@ -130,7 +130,11 @@ impl AutoTaskRunner {
             TaskAction::CacheChapters => Self::do_cache_chapters(protocol),
             TaskAction::UpdateSources => Self::do_update_sources(protocol),
             TaskAction::Backup => Self::do_backup(protocol),
-            TaskAction::Notify(msg) => (true, format!("Notification sent: {msg}")),
+            // [R53] Notify 无真实通知通道：不再谎报「已发送」，明确标记失败
+            TaskAction::Notify(msg) => (
+                false,
+                format!("发送通知尚未实现：当前仅自定义 JS 任务会真实执行（未发送通知：{msg}）"),
+            ),
             TaskAction::Custom(js) => Self::do_custom_js(js),
         };
         let duration_ms = start.elapsed().as_millis() as u64;
@@ -149,31 +153,46 @@ impl AutoTaskRunner {
         }
     }
 
+    /// 刷新目录动作（[R53] 占位实现，明确报未实现）
+    ///
+    /// 真实刷新需要书源网络请求 + 数据库写入，核心层两者都不可用；此处只做
+    /// `bookUrl` 协议校验。**不谎报成功**：此前返回 `(true, "TOC refreshed…")`
+    /// 会让用户以为目录已刷新（书没刷、`lastLog` 却写成功）；现统一返回
+    /// `false` + 中文未实现说明，由宿主 UI 按失败展示。
     fn do_refresh_toc(protocol: &TaskProtocol) -> (bool, String) {
         let book_url = protocol.params.get("bookUrl").cloned().unwrap_or_default();
         if book_url.is_empty() {
-            return (false, "refreshToc requires bookUrl parameter".to_string());
+            return (false, "刷新目录缺少 bookUrl 参数".to_string());
         }
-        // 模拟刷新目录（实际需要网络 + 数据库）
-        (true, format!("TOC refreshed for: {book_url}"))
+        (
+            false,
+            format!("刷新目录尚未实现：当前仅自定义 JS 任务会真实执行（未刷新目录：{book_url}）"),
+        )
     }
 
     /// 缓存新增章节动作（#497，对应 Kotlin AutoTaskProtocol 的 cache 子配置）
     ///
-    /// 检查书籍最新章节并缓存新增章节。核心层无网络/数据库依赖，
-    /// 此处完成协议校验；实际下载缓存由宿主侧（Flutter/Android）执行。
+    /// [R53] 占位实现：此前注释称「实际下载缓存由宿主侧执行」，但宿主侧
+    /// （`auto_task_notifier.dart` / `auto_task_scheduler.dart`）执行后只记录
+    /// 结果、不做任何下载或缓存动作。真实缓存需要章节网络请求 + 存储写入，
+    /// 核心层不可用；现明确返回 `false` + 未实现说明，不再谎报成功。
     fn do_cache_chapters(protocol: &TaskProtocol) -> (bool, String) {
         let book_url = protocol.params.get("bookUrl").cloned().unwrap_or_default();
         if book_url.is_empty() {
-            return (
-                false,
-                "cacheChapters requires bookUrl parameter".to_string(),
-            );
+            return (false, "缓存新增章节缺少 bookUrl 参数".to_string());
         }
-        // 模拟缓存新增章节（实际需要网络 + 数据库）
-        (true, format!("New chapters cached for: {book_url}"))
+        (
+            false,
+            format!(
+                "缓存新增章节尚未实现：当前仅自定义 JS 任务会真实执行（未缓存任何章节：{book_url}）"
+            ),
+        )
     }
 
+    /// 更新书源动作（[R53] 占位实现，明确报未实现）
+    ///
+    /// 真实更新需走书源校验/订阅链（`source_check` / `rule_sub`），核心层无
+    /// 网络与数据库依赖；此前返回 `All sources update triggered` 属假成功。
     fn do_update_sources(protocol: &TaskProtocol) -> (bool, String) {
         let source_url = protocol
             .params
@@ -181,18 +200,36 @@ impl AutoTaskRunner {
             .cloned()
             .unwrap_or_default();
         if source_url.is_empty() {
-            (true, "All sources update triggered".to_string())
+            (
+                false,
+                "更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新任何书源）".to_string(),
+            )
         } else {
-            (true, format!("Source update triggered: {source_url}"))
+            (
+                false,
+                format!(
+                    "更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新书源：{source_url}）"
+                ),
+            )
         }
     }
 
+    /// 备份动作（[R53] 占位实现，明确报未实现）
+    ///
+    /// 此前的 `Backup completed to: …` **不写任何文件**，是最危险的假成功；
+    /// 真实备份需走宿主备份链（`backup_api`），核心层不持有存储路径。
     fn do_backup(protocol: &TaskProtocol) -> (bool, String) {
         let path = protocol.params.get("path").cloned().unwrap_or_default();
         if path.is_empty() {
-            (true, "Backup completed to default path".to_string())
+            (
+                false,
+                "备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入任何备份文件）".to_string(),
+            )
         } else {
-            (true, format!("Backup completed to: {path}"))
+            (
+                false,
+                format!("备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入备份文件：{path}）"),
+            )
         }
     }
 
@@ -1320,8 +1357,7 @@ mod tests {
             ),
         ];
         for (json, expected) in cases {
-            let parsed =
-                TaskProtocol::from_json(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+            let parsed = TaskProtocol::from_json(json).unwrap_or_else(|e| panic!("{json}: {e}"));
             assert_eq!(parsed.action, expected, "{json}");
         }
         // camelCase 一律不被接受：映射责任在 Dart 侧，Rust 不做兜底猜测
@@ -1332,12 +1368,18 @@ mod tests {
 
     // ─── AutoTaskRunner 测试 ───────────────────────────────
 
+    /// [R53] 内置类型不再谎报成功：refreshToc 返回 false + 中文未实现说明
     #[test]
-    fn test_runner_refresh_toc_success() {
+    fn test_runner_refresh_toc_not_implemented() {
         let p = TaskProtocol::refresh_toc("https://example.com/book");
         let result = AutoTaskRunner::execute(&p);
-        assert!(result.success);
-        assert!(result.message.contains("TOC refreshed"));
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        assert!(result.message.contains("自定义 JS"), "{}", result.message);
+        // 失败 → details 必须带 [FAIL] 前缀（宿主按此展示）
+        let details = result.details.expect("details 必须存在");
+        assert!(details.starts_with("[FAIL]"), "{details}");
+        assert!(details.contains("尚未实现"), "{details}");
     }
 
     #[test]
@@ -1348,31 +1390,57 @@ mod tests {
         };
         let result = AutoTaskRunner::execute(&p);
         assert!(!result.success);
-        assert!(result.message.contains("requires bookUrl"));
+        assert!(result.message.contains("缺少 bookUrl"));
     }
 
     #[test]
-    fn test_runner_update_sources() {
+    fn test_runner_update_sources_not_implemented() {
         let p = TaskProtocol::update_sources();
         let result = AutoTaskRunner::execute(&p);
-        assert!(result.success);
-        assert!(result.message.contains("All sources"));
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        // sourceUrl 参数存在时仍为同一失败语义（附带目标便于排查）
+        let mut params = HashMap::new();
+        params.insert("sourceUrl".to_string(), "https://src".to_string());
+        let p = TaskProtocol {
+            action: TaskAction::UpdateSources,
+            params,
+        };
+        let result = AutoTaskRunner::execute(&p);
+        assert!(!result.success);
+        assert!(result.message.contains("https://src"), "{}", result.message);
     }
 
     #[test]
-    fn test_runner_backup() {
+    fn test_runner_backup_not_implemented() {
         let p = TaskProtocol::backup();
         let result = AutoTaskRunner::execute(&p);
-        assert!(result.success);
-        assert!(result.message.contains("Backup completed"));
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        // 指定 path 时也不得谎报「已写入」
+        let mut params = HashMap::new();
+        params.insert("path".to_string(), "/tmp/backup.zip".to_string());
+        let p = TaskProtocol {
+            action: TaskAction::Backup,
+            params,
+        };
+        let result = AutoTaskRunner::execute(&p);
+        assert!(!result.success);
+        assert!(
+            result.message.contains("/tmp/backup.zip"),
+            "{}",
+            result.message
+        );
     }
 
     #[test]
-    fn test_runner_notify() {
+    fn test_runner_notify_not_implemented() {
         let p = TaskProtocol::notify("Task done");
         let result = AutoTaskRunner::execute(&p);
-        assert!(result.success);
-        assert!(result.message.contains("Task done"));
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        // 原始消息仍保留在说明里，便于用户核对
+        assert!(result.message.contains("Task done"), "{}", result.message);
     }
 
     #[test]
@@ -1398,7 +1466,9 @@ mod tests {
         let p = TaskProtocol::backup();
         let result = AutoTaskRunner::execute_with_id(&p, "task-123");
         assert_eq!(result.task_id, "task-123");
-        assert!(result.success);
+        // [R53] 内置类型 backup 为占位实现 → 失败，但 task_id 透传不变
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
     }
 
     // ─── AutoTaskSchedulePolicy 测试 ───────────────────────
@@ -1781,12 +1851,14 @@ mod tests {
         assert_eq!(parsed.action, TaskAction::CacheChapters);
     }
 
+    /// [R53] cacheChapters 同为占位实现（宿主侧也不做任何下载/缓存）
     #[test]
-    fn test_runner_cache_chapters_success() {
+    fn test_runner_cache_chapters_not_implemented() {
         let p = TaskProtocol::cache_chapters("https://example.com/book");
         let result = AutoTaskRunner::execute(&p);
-        assert!(result.success);
-        assert!(result.message.contains("New chapters cached"));
+        assert!(!result.success);
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        assert!(result.message.contains("自定义 JS"), "{}", result.message);
     }
 
     #[test]
@@ -1797,7 +1869,7 @@ mod tests {
         };
         let result = AutoTaskRunner::execute(&p);
         assert!(!result.success);
-        assert!(result.message.contains("requires bookUrl"));
+        assert!(result.message.contains("缺少 bookUrl"));
     }
 
     fn chapter(url: &str, title: &str, is_volume: bool) -> ChapterSnapshot {

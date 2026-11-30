@@ -296,10 +296,17 @@ void main() {
   });
 
   group('AutoTaskNotifier runNow', () {
+    // [R53] 内置类型均为占位实现（恒 false），真实成功只剩自定义 JS 任务；
+    // 本用例用 Custom 脚本验证成功路径的字段映射。
     test('FFI 执行成功：lastResult 存脚本返回文本，lastLog 存 details', () async {
       final mockApi = MockRustApi();
       when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
-            {'id': 't1', 'name': 'Task', 'taskType': 'backup', 'cron': ''},
+            {
+              'id': 't1',
+              'name': 'Task',
+              'cron': '',
+              'script': '1 + 1',
+            },
           ]);
       when(() => mockApi.autoTaskExecuteWithId(
             protocolJson: any(named: 'protocolJson'),
@@ -307,9 +314,9 @@ void main() {
           )).thenAnswer((_) async => {
             'task_id': 't1',
             'success': true,
-            'message': 'Backup completed: 0 sources',
+            'message': '2',
             'duration_ms': 12,
-            'details': '[OK] Elapsed: 12ms\n- Backup completed: 0 sources',
+            'details': '[OK] Elapsed: 12ms\n- 2',
           });
       final c = ffiContainer(mockApi);
       await readNotifier(c).loadTasks();
@@ -317,10 +324,9 @@ void main() {
       await readNotifier(c).runNow('t1');
 
       final task = readState(c).tasks.first;
-      expect(task.lastResult, equals('Backup completed: 0 sources'));
+      expect(task.lastResult, equals('2'));
       expect(task.lastError, isNull);
-      expect(task.lastLog,
-          equals('[OK] Elapsed: 12ms\n- Backup completed: 0 sources'));
+      expect(task.lastLog, equals('[OK] Elapsed: 12ms\n- 2'));
       expect(task.lastSuccess, isTrue);
       expect(task.lastRunAt, isNotNull);
     });
@@ -337,10 +343,9 @@ void main() {
           )).thenAnswer((_) async => {
             'task_id': 't1',
             'success': false,
-            'message': 'refreshToc requires bookUrl parameter',
+            'message': '刷新目录缺少 bookUrl 参数',
             'duration_ms': 1,
-            'details':
-                '[FAIL] Elapsed: 1ms\n- refreshToc requires bookUrl parameter',
+            'details': '[FAIL] Elapsed: 1ms\n- 刷新目录缺少 bookUrl 参数',
           });
       final c = ffiContainer(mockApi);
       await readNotifier(c).loadTasks();
@@ -349,12 +354,61 @@ void main() {
 
       final task = readState(c).tasks.first;
       expect(task.lastResult, isNull);
-      expect(task.lastError, equals('refreshToc requires bookUrl parameter'));
+      expect(task.lastError, equals('刷新目录缺少 bookUrl 参数'));
       expect(task.lastLog,
-          equals('[FAIL] Elapsed: 1ms\n- refreshToc requires bookUrl parameter'));
+          equals('[FAIL] Elapsed: 1ms\n- 刷新目录缺少 bookUrl 参数'));
       expect(task.lastSuccess, isFalse);
       // 失败信息落到任务本体，不写全局 error
       expect(readState(c).error, isNull);
+    });
+
+    // [R53] 内置类型（除 Custom 外）当前均为占位实现：Rust 返回
+    // success=false + 中文未实现说明。验证 R48 回退链把该说明原样展示为失败，
+    // 不再出现「显示成功但实际什么都没做」的假成功。
+    test('R53 内置类型占位实现：未实现说明按失败展示且可见', () async {
+      const cases = <String, String>{
+        'refreshToc':
+            '刷新目录尚未实现：当前仅自定义 JS 任务会真实执行（未刷新目录：http://book/1）',
+        'cacheChapters':
+            '缓存新增章节尚未实现：当前仅自定义 JS 任务会真实执行（未缓存任何章节：http://book/1）',
+        'updateSources':
+            '更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新任何书源）',
+        'backup': '备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入任何备份文件）',
+      };
+      for (final entry in cases.entries) {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {
+                'id': 't1',
+                'name': 'Task',
+                'taskType': entry.key,
+                'cron': '',
+              },
+            ]);
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((_) async => {
+              'task_id': 't1',
+              'success': false,
+              'message': entry.value,
+              'duration_ms': 0,
+              'details': '[FAIL] Elapsed: 0ms\n- ${entry.value}',
+            });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        final task = readState(c).tasks.first;
+        expect(task.lastSuccess, isFalse, reason: entry.key);
+        expect(task.lastResult, isNull, reason: entry.key);
+        expect(task.lastError, equals(entry.value), reason: entry.key);
+        expect(task.lastLog, startsWith('[FAIL]'), reason: entry.key);
+        // runResultText 优先取 lastLog（`[FAIL] … - 未实现说明`），用户可见
+        expect(task.runResultText, contains('尚未实现'), reason: entry.key);
+        expect(readState(c).error, isNull, reason: entry.key);
+      }
     });
 
     test('成功后清除上次失败状态；空返回文本回退成功文案', () async {

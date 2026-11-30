@@ -273,13 +273,18 @@ mod tests {
         assert_eq!(merged[0]["lastRunAt"], 111);
     }
 
+    /// [R53] 内置类型为占位实现：FFI 必须透传 `success=false` + 未实现说明，
+    /// 不能让上层把占位当成功（task_id 仍原样透传）。
     #[test]
     fn test_execute_task() {
         let protocol = TaskProtocol::refresh_toc("http://book/1");
         let json = protocol.to_json();
         let result = execute_task(&json, Some("t1")).unwrap();
-        assert!(result.success);
+        assert!(!result.success);
         assert_eq!(result.task_id, "t1");
+        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        let details = result.details.expect("details 必须存在");
+        assert!(details.starts_with("[FAIL]"), "{details}");
     }
 
     #[test]
