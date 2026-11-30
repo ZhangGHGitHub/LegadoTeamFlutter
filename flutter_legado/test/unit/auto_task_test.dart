@@ -146,6 +146,16 @@ void main() {
         expect(task.toJson()['script'], equals('backup()'));
       });
 
+      test('cacheChapters 无 script 时 toJson 生成占位脚本（R52 补全）', () {
+        const task = AutoTask(
+          id: '2b',
+          name: '缓存新增章节',
+          taskType: 'cacheChapters',
+          cron: '0 7 * * *',
+        );
+        expect(task.toJson()['script'], equals('cacheChapters()'));
+      });
+
       test('书籍更新任务保留复杂 JSON action', () {
         final json = {
           'id': 'book_update:abc123',

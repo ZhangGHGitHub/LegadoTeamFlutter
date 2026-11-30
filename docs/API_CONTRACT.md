@@ -1266,6 +1266,17 @@
 | `autoTaskDeleteRule({required String id})` | id | `Future<void>` | 删除自动任务规则（数据库 CRUD） |
 | `autoTaskFindRuleById({required String id})` | id | `Future<Map<String, dynamic>?>` | 根据 ID 查询自动任务规则（数据库 CRUD） |
 
+> ℹ️ **§2.32 补记（R52，2026-11-30）：`protocolJson` 的跨轨形态与命名归属**
+>
+> `autoTaskExecute` / `autoTaskExecuteWithId` 的 `protocolJson` 是 Rust `legado_core::auto_task::TaskProtocol` 的 JSON，**不是** 任务规则 JSON，也不是原版 Kotlin 的 `{"type":"..."}` 动作对象。serde 默认外部标签形态为：
+>
+> - 单元变体：`{"action":"RefreshToc","params":{"bookUrl":"<书 URL>"}}`、`{"action":"CacheChapters","params":{"bookUrl":"..."}}`、`{"action":"UpdateSources","params":{}}`、`{"action":"Backup","params":{}}`
+> - 带参变体：`{"action":{"Custom":"<js>"},"params":{}}`；`Notify(String)` 同为 `{"action":{"Notify":"<文本>"}}`（**本应用当前不产出**：Rust 侧 `Notify` 仅格式化占位文本、无真实通知通道）
+> - `params` 为 `HashMap<String, String>`（值必须是字符串），可省略；未知顶层字段被忽略
+> - **大小写敏感**：枚举标签只接受 PascalCase；camelCase（`refreshToc`）会得到 `Parser error: unknown variant ...`。`TaskAction` **没有** `Noop` 变体
+>
+> **命名归属**：Dart 侧任务模型/DB `comment` 沿用 camelCase（`refreshToc`/`cacheChapters`/`updateSources`/`backup`），由 Dart 纯函数 `buildAutoTaskProtocol`（`flutter_legado/lib/src/utils/auto_task_protocol.dart`）统一映射为上述形态；Rust 不做 camelCase 兜底（映射责任单轨化，避免两端各写一半）。跨轨对照单测：Rust `auto_task::tests::test_protocol_accepts_dart_built_protocol_json` + Dart `test/unit/auto_task_protocol_test.dart`。方法签名与方法计数（14）均无变化。
+
 ### 2.33 音频播放模式（audio FFI）（2 个方法）
 
 | 方法 | 入参 | 返回 | 说明 |

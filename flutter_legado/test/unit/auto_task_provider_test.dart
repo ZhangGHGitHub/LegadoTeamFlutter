@@ -410,6 +410,93 @@ void main() {
       await readNotifier(c).runNow('t1');
       expect(readState(c).error, contains('运行任务失败'));
     });
+
+    group('R52 协议组包（camelCase → Rust PascalCase）', () {
+      test('内置类型传 PascalCase action，不再把 taskType 当 action', () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {
+                'id': 't1',
+                'name': 'Task',
+                'taskType': 'refreshToc',
+                'cron': '',
+              },
+            ]);
+        String? captured;
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((invocation) async {
+          captured = invocation.namedArguments[#protocolJson] as String;
+          return {'success': true, 'message': 'ok'};
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        expect(
+          jsonDecode(captured!),
+          equals({'action': 'RefreshToc', 'params': <String, dynamic>{}}),
+        );
+        expect(readState(c).tasks.first.lastSuccess, isTrue);
+      });
+
+      test('书籍更新任务（comment 为空）从 script 取 refreshToc + bookUrl',
+          () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {
+                'id': 'book_update:abc',
+                'name': '更新测试书',
+                'cron': '0 */6 * * *',
+                'script': '({"type":"refreshToc","bookUrl":"http://book/1"})',
+              },
+            ]);
+        String? captured;
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((invocation) async {
+          captured = invocation.namedArguments[#protocolJson] as String;
+          return {'success': true, 'message': 'ok'};
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('book_update:abc');
+
+        expect(
+          jsonDecode(captured!),
+          equals({
+            'action': 'RefreshToc',
+            'params': {'bookUrl': 'http://book/1'},
+          }),
+        );
+      });
+
+      test('无法组包：不调用 FFI，失败信息落在任务本体且不写全局 error',
+          () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {'id': 't1', 'name': 'Task', 'cron': ''},
+            ]);
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        verifyNever(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            ));
+        final task = readState(c).tasks.first;
+        expect(task.lastSuccess, isFalse);
+        expect(task.lastError, contains('不支持的任务类型'));
+        expect(task.lastLog, startsWith('[FAIL]'));
+        expect(readState(c).error, isNull);
+      });
+    });
   });
 
   group('AutoTaskNotifier FFI 专属方法', () {

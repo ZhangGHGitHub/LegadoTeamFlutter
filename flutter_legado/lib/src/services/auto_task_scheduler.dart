@@ -4,13 +4,12 @@
 // 串行批次、jobFinished(retry) 退避重试语义。应用内 Timer 调度（非真后台
 // WorkManager，进程被杀后不执行，属诚实边界）。 — QoderCN
 import 'dart:async';
-import 'dart:convert';
-
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../utils/auto_task_protocol.dart';
 import 'book_api.dart';
 
 /// 定时任务应用内调度器（全局单例，服务层无依赖注入）
@@ -280,12 +279,21 @@ class AutoTaskScheduler with WidgetsBindingObserver {
         // 单任务失败不影响整批（对标 runTask 逐任务 try/catch 持久化）
         try {
           final id = (rule['id'] ?? '').toString();
-          final protocolJson = jsonEncode({
-            'action': rule['comment'] ?? 'noop',
-            'taskId': id,
-          });
+          // [fix R52] 与「立即运行」共用组包：DB 里 `comment` 存的是 camelCase
+          // 任务类型，直接当 action 传会得到 unknown variant 解析错误。
+          final protocol = buildAutoTaskProtocol(
+            taskType: (rule['comment'] ?? rule['taskType'] ?? '').toString(),
+            script: rule['script']?.toString(),
+          );
+          if (!protocol.isSuccess) {
+            debugPrint(
+              '[AutoTaskScheduler] 跳过不支持的任务类型: ${rule['name']}'
+              '（${protocol.unsupportedType}）',
+            );
+            continue;
+          }
           await api.autoTaskExecuteWithId(
-            protocolJson: protocolJson,
+            protocolJson: protocol.protocolJson!,
             taskId: id,
           );
           debugPrint('[AutoTaskScheduler] 任务执行完成: ${rule['name']}');

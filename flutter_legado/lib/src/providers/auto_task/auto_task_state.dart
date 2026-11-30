@@ -15,7 +15,7 @@ part 'auto_task_state.freezed.dart';
 class AutoTask {
   final String id;
   final String name;
-  final String taskType; // refreshToc, updateSources, backup
+  final String taskType; // refreshToc, cacheChapters, updateSources, backup
   final String cron; // cron 表达式
   final bool isEnabled;
   final String? lastRunAt;
@@ -124,6 +124,8 @@ class AutoTask {
     switch (taskType) {
       case 'refreshToc':
         return 'refreshToc()';
+      case 'cacheChapters':
+        return 'cacheChapters()';
       case 'updateSources':
         return 'updateSources()';
       case 'backup':

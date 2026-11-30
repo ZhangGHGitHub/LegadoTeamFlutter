@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
@@ -9,6 +8,7 @@ import '../l10n/app_strings.dart';
 import '../providers/auto_task/auto_task_notifier.dart';
 import '../providers/providers.dart';
 import '../services/auto_task_scheduler.dart';
+import '../utils/auto_task_protocol.dart';
 
 /// 定时任务调试 Dialog（对标原版 `AutoTaskDebugActivity` + `Debug.Callback`）
 ///
@@ -87,7 +87,11 @@ class _AutoTaskDebugDialogState extends ConsumerState<AutoTaskDebugDialog> {
       } catch (_) {}
       if (gen != _runGen) return;
 
-      final script = rule?['script']?.toString() ?? '';
+      final taskType =
+          (rule?['comment'] ?? widget.task.taskType).toString();
+      final ruleScript = rule?['script']?.toString() ?? '';
+      final script =
+          ruleScript.isNotEmpty ? ruleScript : (widget.task.script ?? '');
       if (script.isNotEmpty) {
         final preview = script.length > 120
             ? '${script.substring(0, 120)}…'
@@ -95,11 +99,20 @@ class _AutoTaskDebugDialogState extends ConsumerState<AutoTaskDebugDialog> {
         emit('script: $preview');
       }
 
-      final protocolJson = _buildProtocolJson(widget.task, rule);
+      // [fix R52] 与「立即运行 / 定时调度」共用同一组包函数，避免三处
+      // action 名映射（camelCase vs PascalCase）再次分叉。
+      final protocol = buildAutoTaskProtocol(
+        taskType: taskType,
+        script: script,
+      );
+      if (!protocol.isSuccess) {
+        emit('Unsupported task type: ${protocol.unsupportedType}');
+        return;
+      }
       emit('Executing…');
 
       final result = await api.autoTaskExecuteWithId(
-        protocolJson: protocolJson,
+        protocolJson: protocol.protocolJson!,
         taskId: widget.task.id,
       );
       if (gen != _runGen) return;
@@ -139,54 +152,6 @@ class _AutoTaskDebugDialogState extends ConsumerState<AutoTaskDebugDialog> {
         setState(() => _running = false);
       }
     }
-  }
-
-  /// 构建 TaskProtocol JSON（对齐 Rust `TaskAction` 外部标签）
-  String _buildProtocolJson(AutoTask task, Map<String, dynamic>? rule) {
-    final script = rule?['script']?.toString().trim() ?? '';
-    if (script.startsWith('{')) {
-      try {
-        final map = jsonDecode(script);
-        if (map is Map && map.containsKey('action')) {
-          // 已是协议或含 action 的脚本 JSON
-          if (map['params'] is Map || map['action'] is Map || map['action'] is String) {
-            // 若仅有 Kotlin 风格业务 JSON，仍尝试原样交给执行器
-            return script;
-          }
-        }
-      } catch (_) {}
-    }
-
-    switch (task.taskType) {
-      case 'refreshToc':
-        return jsonEncode({
-          'action': 'RefreshToc',
-          'params': _paramsFromScript(script),
-        });
-      case 'updateSources':
-        return jsonEncode({'action': 'UpdateSources', 'params': {}});
-      case 'backup':
-        return jsonEncode({'action': 'Backup', 'params': {}});
-      default:
-        final js = script.isNotEmpty ? script : task.taskType;
-        return jsonEncode({
-          'action': {'Custom': js},
-          'params': {},
-        });
-    }
-  }
-
-  Map<String, String> _paramsFromScript(String script) {
-    if (!script.startsWith('{')) return {};
-    try {
-      final map = jsonDecode(script);
-      if (map is! Map) return {};
-      final bookUrl = map['bookUrl'] ?? map['book_url'];
-      if (bookUrl != null && bookUrl.toString().isNotEmpty) {
-        return {'bookUrl': bookUrl.toString()};
-      }
-    } catch (_) {}
-    return {};
   }
 
   @override

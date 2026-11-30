@@ -7,6 +7,7 @@ import '../../services/book_api.dart';
 import '../providers.dart';
 import 'auto_task_state.dart';
 import '../../l10n/app_strings.dart';
+import '../../utils/auto_task_protocol.dart';
 import '../../utils/error_message.dart';
 
 export 'auto_task_state.dart';
@@ -210,6 +211,11 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
   /// - 失败：`lastResult` = null，`lastError` = FFI `message`（错误文本）
   /// - 两者都写 `lastLog` = FFI `details`（执行日志）
   /// 不再把本地化“成功/失败”文案写进 [AutoTask.lastResult]。
+  ///
+  /// [fix R52] 协议组包统一走 [buildAutoTaskProtocol]：内置类型映射为 Rust
+  /// `TaskAction` 的 PascalCase 标签（此前直接传 camelCase `taskType`，FFI
+  /// 必然报 `unknown variant`）；无法组包时把原因写进任务运行结果，不写全局
+  /// error（全局 error 会把列表页替换成错误页，对齐 R48 口径）。
   Future<void> runNow(String id) async {
     final rustApi = _rustApi;
     if (rustApi == null) {
@@ -218,12 +224,30 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
     }
     try {
       final task = state.tasks.where((t) => t.id == id).firstOrNull;
-      final protocolJson = jsonEncode({
-        'action': task?.taskType ?? 'noop',
-        'taskId': id,
-      });
+      if (task == null) return;
+      final protocol = buildAutoTaskProtocol(
+        taskType: task.taskType,
+        script: task.script,
+      );
+      if (!protocol.isSuccess) {
+        final reason = AppStrings.autoTaskUnsupportedType(
+          protocol.unsupportedType ?? '',
+        );
+        state = state.copyWith(
+          tasks: state.tasks.map((t) {
+            if (t.id != id) return t;
+            return t.withRunResult(
+              runAt: _formatNow(),
+              success: false,
+              error: reason,
+              log: '[FAIL] $reason',
+            );
+          }).toList(),
+        );
+        return;
+      }
       final result = await rustApi.autoTaskExecuteWithId(
-        protocolJson: protocolJson,
+        protocolJson: protocol.protocolJson!,
         taskId: id,
       );
       // FFI 执行完成（success 可能为 false），按上游语义记录运行结果

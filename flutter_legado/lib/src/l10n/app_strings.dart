@@ -6201,6 +6201,15 @@ class AppStrings {
   static String autoTaskRunFailed(String error) => _locale == 'zh'
       ? '运行任务失败: $error'
       : 'Failed to run the task: $error';
+
+  /// 自动任务无法组包为 Rust TaskProtocol 时的原因（R52）
+  static String autoTaskUnsupportedType(String type) {
+    final name = type.trim();
+    return _locale == 'zh'
+        ? '不支持的任务类型: ${name.isEmpty ? '(未指定)' : name}'
+        : 'Unsupported task type: ${name.isEmpty ? '(unspecified)' : name}';
+  }
+
   static String get autoTaskRunSuccess => _get('成功', 'Success');
   static String get autoTaskRunFailure => _get('失败', 'Failed');
 

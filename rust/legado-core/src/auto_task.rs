@@ -1292,6 +1292,44 @@ mod tests {
         assert_eq!(p.action, TaskAction::Notify("test msg".to_string()));
     }
 
+    /// [R52] Dart 侧 `auto_task_protocol.dart` 产出的字面量必须全部可解析。
+    ///
+    /// 缺陷背景：Dart 曾直接把 camelCase 任务类型当 action 传（`refreshToc`），
+    /// 得到 `unknown variant 'refreshToc', expected 'RefreshToc'…`，所有内置
+    /// 任务必失败。本用例锁定「Dart 组包 → Rust serde」这条跨轨线格式；Dart
+    /// 侧对照单测 `test/unit/auto_task_protocol_test.dart` 断言同一批字面量。
+    #[test]
+    fn test_protocol_accepts_dart_built_protocol_json() {
+        let cases: [(&str, TaskAction); 5] = [
+            (
+                r#"{"action":"RefreshToc","params":{"bookUrl":"https://a.com/1"}}"#,
+                TaskAction::RefreshToc,
+            ),
+            (
+                r#"{"action":"CacheChapters","params":{"bookUrl":"https://a.com/1"}}"#,
+                TaskAction::CacheChapters,
+            ),
+            (
+                r#"{"action":"UpdateSources","params":{}}"#,
+                TaskAction::UpdateSources,
+            ),
+            (r#"{"action":"Backup","params":{}}"#, TaskAction::Backup),
+            (
+                r#"{"action":{"Custom":"1 + 1"},"params":{}}"#,
+                TaskAction::Custom("1 + 1".to_string()),
+            ),
+        ];
+        for (json, expected) in cases {
+            let parsed =
+                TaskProtocol::from_json(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+            assert_eq!(parsed.action, expected, "{json}");
+        }
+        // camelCase 一律不被接受：映射责任在 Dart 侧，Rust 不做兜底猜测
+        assert!(TaskProtocol::from_json(r#"{"action":"refreshToc","params":{}}"#).is_err());
+        // 历史空任务占位动作同样必须被判为错误（TaskAction 无 Noop 变体）
+        assert!(TaskProtocol::from_json(r#"{"action":"noop","params":{}}"#).is_err());
+    }
+
     // ─── AutoTaskRunner 测试 ───────────────────────────────
 
     #[test]
