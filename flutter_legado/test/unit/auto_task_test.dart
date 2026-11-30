@@ -418,6 +418,56 @@ void main() {
         expect(succeeded.lastLog, isNull);
         expect(succeeded.lastSuccess, isTrue);
       });
+
+      // ═══════════════════════════════════════════════════════════
+      // R49 D1：列表行必须能看到失败原因（details 头部折叠）
+      // ═══════════════════════════════════════════════════════════
+
+      test('autoTaskResultSummary 折叠 details 头部，原因紧随状态标签', () {
+        expect(
+          autoTaskResultSummary(
+            '[FAIL] Elapsed: 0ms\n- 更新书源尚未实现：当前仅自定义 JS 任务会真实执行',
+          ),
+          equals('[FAIL] 更新书源尚未实现：当前仅自定义 JS 任务会真实执行'),
+        );
+        // [OK] 同口径
+        expect(
+          autoTaskResultSummary('[OK] Elapsed: 12ms\n- 脚本返回文本'),
+          equals('[OK] 脚本返回文本'),
+        );
+        // 没有原因时只留状态标签
+        expect(autoTaskResultSummary('[FAIL] Elapsed: 0ms'), equals('[FAIL]'));
+        // 非 details 原文（lastError/lastResult）原样返回
+        expect(autoTaskResultSummary('网络错误'), equals('网络错误'));
+      });
+
+      test('runResultSummary 保持 lastLog > lastError > lastResult 顺序', () {
+        const withLog = AutoTask(
+          id: 'd1-1',
+          name: 'QA_R52',
+          taskType: 'updateSources',
+          cron: '0 8 * * *',
+          lastLog: '[FAIL] Elapsed: 0ms\n- 更新书源尚未实现：未更新任何书源',
+          lastError: '错误字段（不应优先于 lastLog）',
+          lastResult: '返回值',
+        );
+        expect(withLog.runResultText, startsWith('[FAIL] Elapsed: 0ms'));
+        expect(
+          withLog.runResultSummary,
+          equals('[FAIL] 更新书源尚未实现：未更新任何书源'),
+        );
+        expect(withLog.runResultSummary, contains('尚未实现'));
+
+        // lastLog 缺失时回退 lastError（原样展示，不折叠）
+        const errorOnly = AutoTask(
+          id: 'd1-2',
+          name: 'QA_R52',
+          taskType: 'updateSources',
+          cron: '',
+          lastError: '更新书源尚未实现：错误字段',
+        );
+        expect(errorOnly.runResultSummary, equals('更新书源尚未实现：错误字段'));
+      });
     });
   });
 }

@@ -353,9 +353,12 @@ class _AutoTaskScreenState extends ConsumerState<AutoTaskScreen> {
             const SizedBox(height: 2),
             // [fix R48] 对齐上游 AutoTaskActivity：lastLog ?: lastError
             // ?: lastResult（+ 成功/失败/未知兜底），不再只读本地化结果文案
+            // [fix R49 D1] 展示 [AutoTask.runResultSummary]：details 的
+            // `[FAIL] Elapsed: 0ms\n- 原因` 折叠为 `[FAIL] 原因`，否则
+            // 强制换行把真正原因推到第 3 行，被 maxLines: 2 省略号截断
             Text(
                 AppStrings.autoTaskLastRun(
-                    '${task.lastRunAt}', task.runResultText),
+                    '${task.lastRunAt}', task.runResultSummary),
                 // 日志可能含换行（details），限两行避免列表行被撑高
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,

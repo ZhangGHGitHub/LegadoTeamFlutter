@@ -4,6 +4,35 @@ import '../../l10n/app_strings.dart';
 
 part 'auto_task_state.freezed.dart';
 
+/// FFI `details` 头部：`[OK]/[FAIL] Elapsed: Nms`（可跟换行 + `- ` 前缀）
+///
+/// Rust 侧统一格式见 `legado-core/src/auto_task.rs`：
+/// `"[FAIL] Elapsed: {n}ms\n- {message}"`。
+final RegExp _autoTaskDetailsHeader = RegExp(
+  r'^\[(OK|FAIL)\]\s*Elapsed:\s*\d+\s*ms[ \t]*(?:\r?\n\s*-\s*|\r?\n\s*)?',
+);
+
+/// 列表行结果摘要：把 FFI `details` 头部折叠成状态标签
+///
+/// `details` 的强制换行会把真正原因推到第 3 行（`上次运行: … · [FAIL]
+/// Elapsed: 0ms` 已占满两行），列表 `maxLines: 2` 下原因被省略号截断
+/// （R49 实机 D1）。这里**只压缩展示文本**，不改变字段回退顺序
+/// （[AutoTask.runResultText] 仍是 lastLog → lastError → lastResult）：
+///
+/// ```
+/// [FAIL] Elapsed: 0ms\n- 更新书源尚未实现：…  →  [FAIL] 更新书源尚未实现：…
+/// ```
+///
+/// 非 `details` 格式（lastError/lastResult 原文）原样返回。
+String autoTaskResultSummary(String raw) {
+  final trimmed = raw.trim();
+  final match = _autoTaskDetailsHeader.firstMatch(trimmed);
+  if (match == null) return raw;
+  final status = match.group(1)!;
+  final reason = trimmed.substring(match.end).trim();
+  return reason.isEmpty ? '[$status]' : '[$status] $reason';
+}
+
 /// 定时任务模型
 ///
 /// 与 legado-server 的 `AutoTaskRule` 结构对应。服务端字段使用
@@ -215,6 +244,13 @@ class AutoTask {
         return AppStrings.unknownLabel;
     }
   }
+
+  /// 列表行展示文本：[runResultText] 压缩 `details` 头部后的版本
+  ///
+  /// 回退顺序不变（lastLog → lastError → lastResult）；仅把 `[OK]/[FAIL]
+  /// Elapsed: Xms\n- ` 折叠为 `[OK]/[FAIL] `，让失败原因在列表行
+  /// `maxLines: 2` 内可见（R49 实机 D1）。
+  String get runResultSummary => autoTaskResultSummary(runResultText);
 
   /// 任务类型显示名称
   String get taskTypeLabel {

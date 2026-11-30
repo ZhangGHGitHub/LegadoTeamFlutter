@@ -325,6 +325,24 @@ int readerAlignToClusterStart(String text, int offset) {
   return _alignToClusterStart(text, offset.clamp(0, text.length - 1));
 }
 
+/// 「插入位置」左侧字符的行内下标（含端语义）
+///
+/// [caret] 为 `RenderParagraph.getPositionForOffset` 返回的**插入位置**
+/// （两个字符边界之间），不是字符下标。末端 pin 的圆心指示选区末字符的
+/// 右缘（参考版口径），拖动落点必须按插入位置**左侧**字符归属：
+/// - 直接把 caret 当含端下标，会把边界右侧字符也算进来（「包含指针下
+///   字符」），拖动恰好 1 字宽时端点前进 2 字（R49 实机 A2）；
+/// - 取 caret 左侧字形簇起点后，落点 1 字宽 → 端点恰好前进 1 字，
+///   且指针在字格中线之前的 ±半字宽内都稳定归属同一字符，无边界抖动。
+///
+/// 没有左侧字符（行首/空行）时返回 -1，由调用方钳到首个可选字符。
+int readerCharLocalLeftOfInsertion(String text, int caret) {
+  if (text.isEmpty) return -1;
+  final index = caret.clamp(0, text.length);
+  if (index == 0) return -1;
+  return _alignToClusterStart(text, index - 1);
+}
+
 // ---------------------------------------------------------------------------
 // 词边界（不依赖 ICU 的近似实现，覆盖中英文常见情况）
 // ---------------------------------------------------------------------------

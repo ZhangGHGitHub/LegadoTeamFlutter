@@ -523,7 +523,9 @@ void main() {
     expect(endHandle, findsOneWidget);
 
     final from = tester.getCenter(endHandle);
-    final to = _globalPointAtChar(tester, line, 16, centerOfChar: true);
+    // [R49 A2] 末端 pin 指示末字符右缘：落点取末字之后的插入位置（caret 17）
+    // 才表示「选中到 n 为止」，而不是落在字格中点（旧语义会多算右侧字符）
+    final to = _globalPointAtChar(tester, line, line.length);
     final gesture = await tester.startGesture(from);
     await tester.pump();
     await gesture.moveTo(to);
@@ -772,7 +774,7 @@ void main() {
     final after = state.debugSelection!;
     expect(
       after.endInclusive,
-      before.endExclusive + 1,
+      before.endInclusive + 1,
       reason: '终点 pin 在末字右边界（caret = endExclusive），拖 1 字宽只前进 1 字符',
     );
     expect(
@@ -787,6 +789,61 @@ void main() {
   });
 
   // ===== [R49 回修 P0] 真机触摸流：连续小步拖动时长按判负不得清空选区 =====
+
+  testWidgets('末端手柄拖 1 个字宽：只扩展 1 个字符（边界 ±1px 稳定）', (tester) async {
+    // [R49 实机 A2 回归] 2.0.516 实测：长按选「，」后按住末端圆柄拖
+    // 57px（= 1.00 字距）实际扩成 2 字（「，落叶」）。根因是
+    // `getPositionForOffset` 返回插入位置（字符边界），却被当作含端字符
+    // 下标——落点正好在下一字左缘时，边界右侧字符也被算进选区。
+    // 参考版口径：末端 pin 指示末字符右缘，落点归「指针左侧字符」。
+    const line = '中文测试';
+    final page = _page([
+      _paragraph([_line(text: line, chapterStart: 0, height: 60)]),
+    ]);
+
+    Future<ReaderTextContentState> selectSecondChar() async {
+      // 每轮重建宿主，避免上一轮手柄热区吃掉长按（按下点落在 pin 热区内）
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(_host(page, fontSize: 40)); // 1 字宽 = 40dp
+      await tester.pumpAndSettle();
+      await tester.longPressAt(
+        _globalPointAtChar(tester, line, 1, centerOfChar: true),
+      );
+      await tester.pumpAndSettle();
+      final state = _state(tester);
+      expect(state.debugSelectionText, '文', reason: '前置条件：单选「文」');
+      expect(state.debugSelection!.endInclusive, 1);
+      return state;
+    }
+
+    // 恰好 1 字宽 40dp 与边界帧 39/41dp（±1px）都必须只 +1 字符
+    for (final delta in <double>[39, 40, 41]) {
+      final state = await selectSecondChar();
+      final before = state.debugSelection!;
+      final gesture = await tester.startGesture(
+        state.debugHandleCentersGlobal()[1],
+      );
+      await tester.pump();
+      await gesture.moveBy(Offset(delta, 0));
+      await tester.pump();
+
+      final after = state.debugSelection!;
+      expect(
+        after.endInclusive,
+        before.endInclusive + 1,
+        reason: '拖 $delta dp（1 字宽 40dp ±1px）只能扩展 1 个字符，不得扩成 2 字',
+      );
+      expect(after.start, before.start, reason: '起点不受终点拖动影响');
+      expect(
+        state.debugSelectionText,
+        '文测',
+        reason: '落点在下一字（测）右缘 ±1px：只纳入「测」，不得多吞一个字',
+      );
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+  });
 
   testWidgets('常规起手：从可见圆心连续小步拖动，段落长按判负不得清空选区', (tester) async {
     const line0 = 'ab cdefg';
@@ -840,8 +897,8 @@ void main() {
     final after = state.debugSelection!;
     expect(
       after.endInclusive,
-      before.endExclusive + 1,
-      reason: '累计拖 1 字宽，终点只前进 1 字符',
+      before.endInclusive + 1,
+      reason: '累计拖 1 字宽，终点只前进 1 字符（新落点左缘归属，不再多吞右侧字符）',
     );
     expect(after.start, before.start, reason: '起点不受终点拖动影响');
 

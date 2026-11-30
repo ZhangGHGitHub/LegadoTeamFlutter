@@ -763,7 +763,12 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     if (root is! RenderBox) return;
     final local = root.globalToLocal(globalPosition);
     _handleDrag.value = drag.copyWithPointer(local);
-    _applyHandleDrag(local, drag.grabOffset, drag.endpointIsAnchor);
+    _applyHandleDrag(
+      local,
+      drag.grabOffset,
+      drag.endpointIsAnchor,
+      isEndHandle: drag.side == _HandleSide.end,
+    );
   }
 
   /// 手柄拖到新位置：换算回「逻辑中心」后反查字符偏移
@@ -772,11 +777,17 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   /// 偏移（回到手柄圆心），再下移一个圆半径（圆心在行底 + 半径，减掉后
   /// 回到所属行内部），与设计 §5.5 `cursorY = global.dy - radius` 及参考
   /// 版 `ReaderCanvasSurface.kt` 一致。吸附字形簇边界。
+  ///
+  /// [isEndHandle] 区分文档顺序上的起点/终点手柄：起点 pin 指示首字符
+  /// 左缘、终点 pin 指示末字符右缘（参考版口径）。`getPositionForOffset`
+  /// 返回的是**插入位置**，两者换算方向不同——终点必须取插入位置左侧
+  /// 字符（`[- 1]`），否则拖 1 字宽会扩 2 字（R49 实机 A2）。
   void _applyHandleDrag(
     Offset pointer,
     Offset grabOffset,
-    bool endpointIsAnchor,
-  ) {
+    bool endpointIsAnchor, {
+    required bool isEndHandle,
+  }) {
     final current = _selection.value;
     if (current == null) return;
     final root = _contentStackKey.currentContext?.findRenderObject();
@@ -790,8 +801,15 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     if (hit == null) return;
     final map = hit.handle.map;
     if (!map.isSelectable) return;
-    var local = hit.localOffset.clamp(0, map.text.length - 1);
-    local = readerAlignToClusterStart(map.text, local);
+    var local = hit.localOffset;
+    if (isEndHandle) {
+      // 末端 pin = 末字符右缘：插入位置左侧字符才是「指针下的选区末端」
+      final left = readerCharLocalLeftOfInsertion(map.text, hit.localOffset);
+      local = left < 0 ? 0 : left;
+    } else {
+      local = local.clamp(0, map.text.length - 1);
+      local = readerAlignToClusterStart(map.text, local);
+    }
     final first = map.firstSelectableLocal;
     if (local < first) local = first;
     if (local >= map.text.length) return;
