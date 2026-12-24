@@ -3192,8 +3192,11 @@ class _BuiltinPaletteGrid extends StatelessWidget {
 /// 24dp 对勾 :1134-1148；12dp 下距 :1152；labelSmall 标签
 /// :1154-1158）
 ///
-/// 卡片内部保留我方左亮/右暗 surface 预览 + 色点（功能实现倾向我方；
-/// 参考为 48dp 半圆 arc 单模式预览 :1102-1132）。
+/// [R55 ②] 卡内改为参考版的双色圆形色板（ThemeConfigScreen.kt:1096-1132）：
+/// 64dp 方卡底色取该套调色板当前亮暗的 surfaceContainer；中央 48dp 圆左半
+/// tertiaryContainer / 右半 secondaryContainer（参考 getThemeColorPalette
+/// :1321-1326 将 secondary/tertiary 映射为 *Container）；圆内 24dp primary
+/// 圆心；选中时覆盖 40dp 圆角 12 的 primary 底 + 24dp onPrimary 对勾。
 class _PaletteCard extends StatelessWidget {
   final Md3Palette palette;
   final bool selected;
@@ -3207,12 +3210,12 @@ class _PaletteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final light = Color(palette.light.surface);
-    final dark = Color(palette.dark.surface);
-    final primary = Color(palette.light.primary);
-    final secondary = Color(palette.light.secondary);
-    final tertiary = Color(palette.light.tertiary);
+    final brightness = Theme.of(context).brightness;
+    final roles = brightness == Brightness.dark ? palette.dark : palette.light;
+    final primary = Color(roles.primary);
+    final secondary = Color(roles.secondaryContainer);
+    final tertiary = Color(roles.tertiaryContainer);
+    final cardBg = Color(roles.surfaceContainer);
 
     return SizedBox(
       width: 64,
@@ -3228,7 +3231,7 @@ class _PaletteCard extends StatelessWidget {
                 children: [
                   Container(
                     decoration: BoxDecoration(
-                      color: scheme.surfaceContainer,
+                      color: cardBg,
                       borderRadius: BorderRadius.circular(16),
                       // 参考：选中 2dp 主色描边，未选中无描边（:1092-1095 else null）
                       border: selected
@@ -3236,34 +3239,40 @@ class _PaletteCard extends StatelessWidget {
                           : null,
                     ),
                     clipBehavior: Clip.antiAlias,
-                    // 左亮右暗：展示该套调色板的 tonal 亮暗配对
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: ColoredBox(
-                            color: light,
-                            child: Center(
-                              child: _PaletteDots(
-                                primary: primary,
-                                secondary: secondary,
-                                tertiary: tertiary,
+                    child: Center(
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            // 左半 tertiaryContainer / 右半 secondaryContainer
+                            ClipOval(
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: ColoredBox(color: tertiary),
+                                  ),
+                                  Expanded(
+                                    child: ColoredBox(color: secondary),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                        ),
-                        Expanded(
-                          child: ColoredBox(
-                            color: dark,
-                            child: Center(
-                              child: _PaletteDots(
-                                primary: primary,
-                                secondary: secondary,
-                                tertiary: tertiary,
+                            // 中央 24dp primary 圆心
+                            SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: primary,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                   if (selected)
@@ -3277,7 +3286,7 @@ class _PaletteCard extends StatelessWidget {
                       child: Icon(
                         Icons.check,
                         size: 24,
-                        color: scheme.onPrimary,
+                        color: Theme.of(context).colorScheme.onPrimary,
                       ),
                     ),
                 ],
@@ -3291,47 +3300,11 @@ class _PaletteCard extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: selected ? primary : scheme.onSurface,
+                color: selected ? primary : Theme.of(context).colorScheme.onSurface,
               ),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// 预览色点行（primary/secondary/tertiary 三点示意）
-class _PaletteDots extends StatelessWidget {
-  final Color primary;
-  final Color secondary;
-  final Color tertiary;
-
-  const _PaletteDots({
-    required this.primary,
-    required this.secondary,
-    required this.tertiary,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    // FittedBox 兜底：[队列⑦a A2] 64px 方卡内左/右半预览区约 30px 宽，
-    // 色点行 39px 需缩放下放（原 4 列网格半卡 ~37dp 时的兜底同样适用，
-    // md3_acceptance_matrix_test 回归守护）
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final color in [primary, secondary, tertiary]) ...[
-            Container(
-              width: 10,
-              height: 10,
-              margin: const EdgeInsets.symmetric(horizontal: 1.5),
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-            ),
-          ],
-        ],
       ),
     );
   }
