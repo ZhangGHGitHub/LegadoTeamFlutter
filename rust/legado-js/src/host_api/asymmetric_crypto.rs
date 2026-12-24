@@ -431,7 +431,7 @@ fn value_to_bytes<'js>(v: &rquickjs::Value<'js>) -> rquickjs::Result<Vec<u8>> {
         return Ok(s.to_string()?.into_bytes());
     }
     if let Ok(arr) = rquickjs::TypedArray::<u8>::from_value(v.clone()) {
-        if let Some(bytes) = arr.as_bytes() {
+        if let Some(bytes) = unsafe { arr.as_bytes() } {
             return Ok(bytes.to_vec());
         }
     }
@@ -446,7 +446,7 @@ fn value_to_cipher_bytes<'js>(v: &rquickjs::Value<'js>) -> rquickjs::Result<Vec<
         return decode_cipher_text(&s.to_string()?).map_err(js_err);
     }
     if let Ok(arr) = rquickjs::TypedArray::<u8>::from_value(v.clone()) {
-        if let Some(bytes) = arr.as_bytes() {
+        if let Some(bytes) = unsafe { arr.as_bytes() } {
             return Ok(bytes.to_vec());
         }
     }

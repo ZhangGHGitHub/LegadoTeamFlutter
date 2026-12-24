@@ -47,7 +47,7 @@ fn value_to_key_bytes<'js>(v: &Value<'js>) -> JsResult<Vec<u8>> {
         return Ok(s.to_string()?.into_bytes());
     }
     if let Ok(arr) = TypedArray::<u8>::from_value(v.clone()) {
-        if let Some(bytes) = arr.as_bytes() {
+        if let Some(bytes) = unsafe { arr.as_bytes() } {
             return Ok(bytes.to_vec());
         }
     }
@@ -59,7 +59,7 @@ fn value_to_key_bytes<'js>(v: &Value<'js>) -> JsResult<Vec<u8>> {
 /// JS 密文 → 字节：Uint8Array 原样；String 按 Base64 解码（对齐 hutool decrypt(String)）
 fn value_to_cipher_bytes<'js>(v: &Value<'js>) -> JsResult<Vec<u8>> {
     if let Ok(arr) = TypedArray::<u8>::from_value(v.clone()) {
-        if let Some(bytes) = arr.as_bytes() {
+        if let Some(bytes) = unsafe { arr.as_bytes() } {
             return Ok(bytes.to_vec());
         }
     }
@@ -75,7 +75,7 @@ fn value_to_plain_bytes<'js>(v: &Value<'js>) -> JsResult<Vec<u8>> {
         return Ok(s.to_string()?.into_bytes());
     }
     if let Ok(arr) = TypedArray::<u8>::from_value(v.clone()) {
-        if let Some(bytes) = arr.as_bytes() {
+        if let Some(bytes) = unsafe { arr.as_bytes() } {
             return Ok(bytes.to_vec());
         }
     }

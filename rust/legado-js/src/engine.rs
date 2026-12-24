@@ -266,8 +266,7 @@ mod quickjs_engine {
                     let s = match js_str.to_string() {
                         Ok(s) => s,
                         Err(_) => js_str
-                            .to_cstring()
-                            .map(|c| c.as_str().to_string())
+                            .to_string_lossy()
                             .unwrap_or_else(|_| "null".to_string()),
                     };
                     JsValue::String(s)
@@ -661,7 +660,7 @@ mod quickjs_engine {
                     LegadoError::JsEngine(format!("imageDecode 结果不是字节数组: {e}"))
                 })?;
                 let mut buf = vec![0u8; arr.len()];
-                let slice = arr.as_bytes().ok_or_else(|| {
+                let slice = unsafe { arr.as_bytes() }.ok_or_else(|| {
                     LegadoError::JsEngine("读取字节数组失败: 非连续缓冲区".to_string())
                 })?;
                 buf.copy_from_slice(slice);

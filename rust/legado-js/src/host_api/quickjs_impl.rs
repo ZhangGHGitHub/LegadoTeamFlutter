@@ -1787,7 +1787,8 @@ fn register_encoding_apis<'js>(
         globals,
         "base64EncodeBytes",
         rquickjs::Function::new(ctx.clone(), |bytes: rquickjs::TypedArray<u8>| -> String {
-            encoding::base64_encode_bytes(bytes.as_ref())
+            let slice = unsafe { bytes.as_bytes() }.unwrap_or(&[]);
+            encoding::base64_encode_bytes(slice)
         })
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
@@ -2690,7 +2691,9 @@ fn register_utility_apis<'js>(
              bytes: rquickjs::TypedArray<u8>|
              -> rquickjs::Result<rquickjs::Value<'js>> {
                 use rquickjs::IntoJs;
-                let data: Vec<u8> = bytes.as_bytes().map(|b| b.to_vec()).unwrap_or_default();
+                let data: Vec<u8> = unsafe { bytes.as_bytes() }
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default();
                 let out = archive_utils::inflate_raw_bytes(&data).map_err(|e| {
                     rquickjs::Error::FromJs {
                         from: "Uint8Array",
@@ -3173,9 +3176,10 @@ fn register_crypto_apis<'js>(
                 let t = transformation
                     .0
                     .unwrap_or_else(|| "AES/CBC/PKCS5Padding".to_string());
-                let key_b: Vec<u8> = key.as_bytes().unwrap_or(&[]).to_vec();
-                let data_b: Vec<u8> = data.as_bytes().unwrap_or(&[]).to_vec();
-                let iv_b: Option<Vec<u8>> = iv.0.map(|a| a.as_bytes().unwrap_or(&[]).to_vec());
+                let key_b: Vec<u8> = unsafe { key.as_bytes() }.unwrap_or(&[]).to_vec();
+                let data_b: Vec<u8> = unsafe { data.as_bytes() }.unwrap_or(&[]).to_vec();
+                let iv_b: Option<Vec<u8>> =
+                    iv.0.map(|a| unsafe { a.as_bytes() }.unwrap_or(&[]).to_vec());
                 let plain =
                     legado_core::crypto::symmetric_decrypt(&t, &key_b, iv_b.as_deref(), &data_b)
                         .map_err(|e| rquickjs::Error::FromJs {
@@ -3433,7 +3437,7 @@ fn register_message_digest_apis<'js>(
              data: rquickjs::TypedArray<u8>|
              -> rquickjs::Result<rquickjs::Value<'js>> {
                 use rquickjs::IntoJs;
-                let data_b: Vec<u8> = data.as_bytes().unwrap_or(&[]).to_vec();
+                let data_b: Vec<u8> = unsafe { data.as_bytes() }.unwrap_or(&[]).to_vec();
                 let out = message_digest::digest_bytes(&algo, &data_b).map_err(|e| {
                     rquickjs::Error::FromJs {
                         from: "MessageDigest",
@@ -4085,11 +4089,7 @@ fn stringify_cache_value<'js>(ctx: &rquickjs::Ctx<'js>, v: &rquickjs::Value<'js>
         return String::new();
     }
     match ctx.json_stringify(v.clone()) {
-        Ok(Some(js)) => js.to_string().unwrap_or_else(|_| {
-            js.to_cstring()
-                .map(|c| c.as_str().to_string())
-                .unwrap_or_default()
-        }),
+        Ok(Some(js)) => js.to_string_lossy().unwrap_or_default(),
         _ => String::new(),
     }
 }
