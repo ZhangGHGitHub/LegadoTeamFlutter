@@ -1,0 +1,11 @@
+Back [30,30][138,138] android.widget.Button 
+外观 [216,48][324,120] android.view.View 
+沉浸式导航栏&#10;导航栏颜色透明 [48,168][1032,248] android.widget.Switch  checked
+导航栏阴影&#10;当前阴影大小（elevation）：0 [48,254][1032,470] android.widget.Button 
+底栏图集&#10;导入 zip 自定义底栏图标 [48,476][1032,692] android.widget.Button 
+跟随壁纸配色&#10;使用系统壁纸色板生成日间和夜间主题（Android 12+/iOS） [48,698][1032,917] android.widget.Switch  checked
+壁纸变化时自动更新&#10;系统壁纸变化后自动应用新色板 [48,923][1032,1139] android.widget.Switch  checked
+主界面 [48,1139][1032,1289] android.view.View 
+首页与导航&#10;设置首页、发现、订阅、默认主页和导航栏图标 [48,1289][1032,1505] android.widget.Button 
+顶栏与底栏&#10;顶栏按钮样式、顶栏/底栏显示与不透明度 [48,1511][1032,1727] android.widget.Button 
+大屏导航形态&#10;自动（宽屏 ≥600dp） [48,1733][1032,1920] android.widget.Button 

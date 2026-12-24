@@ -1,0 +1,13 @@
+Back [30,30][138,138] android.widget.Button 
+外观 [216,48][324,120] android.view.View 
+网络封面背景设置&#10;模糊显示（默认） [48,168][1032,364] android.widget.Button 
+默认封面背景设置&#10;模糊显示（默认） [48,370][1032,586] android.widget.Button 
+护眼模式 [48,586][1032,736] android.view.View 
+启用护眼模式&#10;使用暖色调降低蓝光 [48,736][1032,952] android.widget.Switch 
+深色模式时自动开启&#10;跟随阅读界面的深色/浅色模式自动切换 [48,958][1032,1174] android.widget.Switch 
+模糊效果 [48,1174][1032,1324] android.view.View 
+启用毛玻璃&#10;低端设备开启可能掉帧 [48,1324][1032,1540] android.widget.Switch 
+容器设置 [48,1540][1032,1690] android.view.View 
+容器不透明度&#10;100&#10;0-100；作用于默认卡片（含自定义形状但未设色）与设置分组/设置首页卡面，越低底色越透（文字不受影响 [48,1690][1032,1920] android.view.View 
+容器背景图&#10;大容器和项目卡面分别使用独立的日间/夜间图片 [48,1690][1032,1909] android.widget.Switch 
+0%, 0 [0,0][0,0] android.widget.SeekBar 

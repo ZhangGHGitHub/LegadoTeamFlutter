@@ -1,0 +1,23 @@
+## adb shell id
+uid=0(root) gid=0(root) groups=0(root),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),1078(ext_data_rw),1079(ext_obb_rw),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:su:s0
+
+## ls -la backup dir
+total 56
+drwx------ 2 u0_a57 u0_a57  4096 2026-12-25 03:37 .
+drwxrwx--x 5 u0_a57 u0_a57  4096 2026-12-25 03:23 ..
+-rw------- 1 u0_a57 u0_a57   445 2026-11-15 08:16 legado_backup_1794701762007.json
+-rw------- 1 u0_a57 u0_a57 20365 2026-12-25 03:36 legado_backup_1798141019011.json
+-rw------- 1 u0_a57 u0_a57 20652 2026-12-25 03:37 legado_backup_1798141029866.json
+
+## stat target file
+/data/user/0/io.legado.flutter_legado/app_flutter/backup/legado_backup_1798141029866.json | 20652 bytes | 2026-12-25 03:37:09.864000000 +0800
+
+## first 160 bytes
+{
+  "version": 7,
+  "backupTime": 1798141029866,
+  "books": [
+    {
+      "author": "QA作者",
+      "bookUrl": "http://192.168.100.52:8925/book1.html",
+      

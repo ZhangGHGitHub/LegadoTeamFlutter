@@ -1,0 +1,34 @@
+# 构建与设备环境信息（2.0.518+519 验收）
+
+## 构建
+command: pwsh.exe -NoProfile -ExecutionPolicy Bypass -File flutter_legado/scripts/build-apk.ps1 -Release -BuildOnly -Targets "aarch64,armv7,x86_64"
+APK: D:\OH-WorkSpace\LegadoTeam\legado\flutter_legado\build\app\outputs\flutter-apk\app-release.apk
+size_bytes=221904408 mtime=2026-12-25 03:22:36.060589200 +0800
+522ac590ceccd6e54a7744fb3a52c6f83a5085bb306b99d9fcff640f313d58f9 *flutter_legado/build/app/outputs/flutter-apk/app-release.apk
+package: name='io.legado.flutter_legado' versionCode='519' versionName='2.0.518' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+
+## .so（jniLibs）指纹/meta
+[arm64-v8a]
+a3cb757827d884f33dfa5f74d7e96ddde0d053b8d9427a660a7ac194076de0e6 *flutter_legado/android/app/src/main/jniLibs/arm64-v8a/liblegado_ffi.so
+{"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-25T03:03:51.2602357+08:00","rustFingerprint":"2c28da5e37d27f3523217e6f5978b95c424614bf4988e94a4bf6489e57870994"}
+[armeabi-v7a]
+9781721c0fd1791be3635a8d6dfa838531fc5d4200577f3b88b8386047c85059 *flutter_legado/android/app/src/main/jniLibs/armeabi-v7a/liblegado_ffi.so
+{"contentHash":192145144,"mode":"release","quickjs":false,"builtAt":"2026-12-25T03:03:51.2816669+08:00","rustFingerprint":"2c28da5e37d27f3523217e6f5978b95c424614bf4988e94a4bf6489e57870994"}
+[x86_64]
+749365ffe902d72052de23c873fad9084be8c38e1a7b1efa069d33678bd0950c *flutter_legado/android/app/src/main/jniLibs/x86_64/liblegado_ffi.so
+{"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-25T03:03:51.3006581+08:00","rustFingerprint":"2c28da5e37d27f3523217e6f5978b95c424614bf4988e94a4bf6489e57870994"}
+## APK 内 stripped .so sha256
+arm64-v8a e4534a0aebeaecfd4ef6768edac4250021f75c6cd9dcf3f35e3103e0276a3bce 38081752
+armeabi-v7a 6f07b327ef5fe5a0db6aed71ac5cace53adf7cf1b5c3309beca4eac84e031c40 23744956
+x86_64 29797da7b6ecae127a4e4d97e9d7bd5afe94cc694b93a2a7c7f881c3e7afb28f 42351336
+
+## 设备
+MuMuManager info: index 0 name=Test2 is_android_started=true
+adb endpoint: 192.168.100.63:5555
+device: Android 15, x86_64, 1080x1920 @ 480dpi
+package: io.legado.flutter_legado
+versionName=2.0.518 versionCode=519 firstInstallTime=2026-11-15 08:15:16 lastUpdateTime=2026-12-25 03:23:24
+logical display (before force-stop): 4, physUniqueId=4619827144452474627
+logical display (after relaunch): 5, physUniqueId=4619826948029188612
+adb shell uid during acceptance: 2000(shell) (root only temporarily via adb root for D2 ls; unrooted at end)
+logical display (3rd capture session, B5_section_headers_bookdetail_eye): 6, physUniqueId=4619827203584079877
