@@ -3,7 +3,7 @@
 
 从参考仓库 HapeLee/legado-with-MD3 的 res/values/colors.xml 与
 values-night/colors.xml 解析 12 套主题 × 47 个 M3 tonal role（亮/暗配对），
-生成 flutter_legado/lib/src/theme/md3_colors.dart。
+再附加我方默认套 def，生成 flutter_legado/lib/src/theme/md3_colors.dart。
 
 用途：
   1. 数据来源与版本追溯（生成头注释固化 commit sha）；
@@ -14,6 +14,7 @@ values-night/colors.xml 解析 12 套主题 × 47 个 M3 tonal role（亮/暗配
 
 注意：本脚本读取参考仓库原始资源，生成物已固化进版本库；
      `.tmp_net/` 研究产物清理后仍可按此脚本说明重新取数再生成。
+     修改本文件请改走生成器，并同步更新 test/unit/md3_palette_test.dart 锚点。
 """
 import re
 import sys
@@ -36,21 +37,159 @@ ROLE_ORDER = [
     'surfaceContainer', 'surfaceContainerHigh', 'surfaceContainerHighest',
 ]
 
-# 调色板清单（id, 中文显示名）；默认主题 WH 置首
+# 调色板定义清单（id, 中文显示名, label 行尾注释）；按源文件定义顺序输出，
+# 展示顺序另见 ALL_ORDER。
 PALETTES = [
-    ('wh', '纯白'),
-    ('gr', '森绿'),
-    ('lemon', '柠檬'),
-    ('koharu', '小春'),
-    ('yuuka', '优香'),
-    ('phoebe', '菲比'),
-    ('sora', '穹'),
-    ('august', '八月'),
-    ('carlotta', '卡洛塔'),
-    ('mujika', '姆吉卡'),
-    ('elink', '墨水'),
-    ('transparent', '透明'),
+    ('wh', '黑白', ' // [队列⑦a A2] 对齐参考 zh 名（values-zh-rCN/arrays.xml:160-175，3 WH）'),
+    ('gr', '草野', ' // [队列⑦a A2] 对齐参考 zh 名（1 GR）'),
+    ('lemon', '柠檬', ''),
+    ('koharu', '春', ' // [队列⑦a A2] 对齐参考 zh 名（8 Koharu）'),
+    ('yuuka', '千禧年', ' // [队列⑦a A2] 对齐参考 zh 名（9 Yuuka）'),
+    ('phoebe', '隐海修会', ' // [队列⑦a A2] 对齐参考 zh 名（10 Phoebe）'),
+    ('sora', '晴空', ' // [队列⑦a A2] 对齐参考 zh 名（5 Sora）'),
+    ('august', '八月', ''),
+    ('carlotta', '新浪潮', ' // [队列⑦a A2] 对齐参考 zh 名（7 Carlotta）'),
+    ('mujika', '乐队', ' // [队列⑦a A2] 对齐参考 zh 名（11 Mujika）'),
+    ('elink', '电子书', ' // [队列⑦a A2] 对齐参考 zh 名（4 Elink）'),
+    ('transparent', '透明', ''),
 ]
+
+# 主题选择器展示顺序（参考 14 模式相对位置 + def 收尾）
+ALL_ORDER = [
+    'gr', 'lemon', 'wh', 'elink', 'sora', 'august',
+    'carlotta', 'koharu', 'yuuka', 'phoebe', 'mujika', 'transparent',
+    'def',
+]
+
+# 我方默认套 def：kazusa 默认调色板源码色值 + D9 暗色底色对齐
+# （R55 ③ 起 label 对齐参考版 3.26.19 第 12 项「自定义」）
+DEF_BLOCK = """  // [阶段D 2.0.270] 默认调色板「自定义」：对齐 kazusa「默认」调色板源码色值
+  // （APK defaultData/themeConfig.json 原文，零采样）：
+  //   亮色：primary #795548 / accent #E53935 / background #F5F5F5 /
+  //         bottomBackground #EEEEEE
+  //   暗色（kazusa「黑白」套）：primary #303030 / accent #E0E0E0 /
+  //         background #424242 / bottomBackground #424242
+  // 锚点映射（MD3 语义）：accent → secondary 槽（本库自定义主题链
+  // accent→secondary/surfaceTint，legacy colorAccent 同槽）；
+  // background → surface；bottomBackground → surfaceContainer（app_theme
+  // tabBarBg 槽）；tertiary 取 primary 同族暖金棕（无参考槽位，推导值）。
+  // 暗色「黑白」accent #E0E0E0 明度≈surface 同调（黑白套本无对比强调色），
+  // 暗色 secondary 按 M3 tonal 语义取 primary 同族 #D9CFCE 保持整套协调。
+  // [D9 2026-09-23] 暗色背景底色对齐参考版（裁决「按参考版取值」）：
+  // 参考默认「动态取色」深色为 Material You 壁纸取色运行时值
+  // （ThemeEngine.kt:88-90 → resolveDynamicColorScheme:103-111 →
+  // dynamicDarkColorScheme，非源码常量），像素依据 RECAPTURE_20260921 §1：
+  //   页面背景 (540,450) rgb(16,20,24) = #101418 → surface/background/
+  //   surfaceDim（surfaceDim==surface 遵参考引擎暗色约定，
+  //   GRColorScheme.kt:77-79,101）；
+  //   分段控件未选中 (278,618,1742) rgb(29,32,36) = #1D2024 → sCL
+  //   （槽位经 RECAPTURE §2/§3 确认为 surfaceContainerLow）。
+  // 无参考采样值者保持原值不推外（sC/sCH/sCHH/surfaceBright/sCLowest，
+  // 登记后续跟进）；kazusa 黑白套 #424242 暗底锚点自此被 D9 取代。
+  static const def = Md3Palette(
+    id: 'def',
+    label: '自定义',
+    seed: 0xFF795548,
+    light: Md3Roles(
+      primary: 0xFF795548,
+      onPrimary: 0xFFFFFFFF,
+      primaryContainer: 0xFFFADAD3,
+      onPrimaryContainer: 0xFF4A1E15,
+      secondary: 0xFFE53935,
+      onSecondary: 0xFFFFFFFF,
+      secondaryContainer: 0xFFFFDAD6,
+      onSecondaryContainer: 0xFF410002,
+      tertiary: 0xFF7A5A28,
+      onTertiary: 0xFFFFFFFF,
+      tertiaryContainer: 0xFFFFE0B8,
+      onTertiaryContainer: 0xFF583D11,
+      error: 0xFFBA1A1A,
+      onError: 0xFFFFFFFF,
+      errorContainer: 0xFFFFDAD6,
+      onErrorContainer: 0xFF93000A,
+      background: 0xFFF5F5F5,
+      onBackground: 0xFF1D1D1D,
+      surface: 0xFFF5F5F5,
+      onSurface: 0xFF1D1D1D,
+      surfaceVariant: 0xFFEAD7D2,
+      onSurfaceVariant: 0xFF53433E,
+      outline: 0xFF87736D,
+      outlineVariant: 0xFFD8C4BE,
+      scrim: 0xFF000000,
+      inverseSurface: 0xFF333131,
+      inverseOnSurface: 0xFFF6F1F0,
+      inversePrimary: 0xFFFFB4A8,
+      primaryFixed: 0xFFFADAD3,
+      onPrimaryFixed: 0xFF37130A,
+      primaryFixedDim: 0xFFFFB4A8,
+      onPrimaryFixedVariant: 0xFF7A1F13,
+      secondaryFixed: 0xFFFFDAD6,
+      onSecondaryFixed: 0xFF410002,
+      secondaryFixedDim: 0xFFFFB4AB,
+      onSecondaryFixedVariant: 0xFF7F0003,
+      tertiaryFixed: 0xFFFFE0B8,
+      onTertiaryFixed: 0xFF372700,
+      tertiaryFixedDim: 0xFFF0C98D,
+      onTertiaryFixedVariant: 0xFF684613,
+      surfaceDim: 0xFFE6D5D0,
+      surfaceBright: 0xFFF5F5F5,
+      surfaceContainerLowest: 0xFFFFFFFF,
+      surfaceContainerLow: 0xFFF0F0F0,
+      surfaceContainer: 0xFFEEEEEE,
+      surfaceContainerHigh: 0xFFE8E8E8,
+      surfaceContainerHighest: 0xFFE2E2E2,
+    ),
+    dark: Md3Roles(
+      primary: 0xFFD9CFCE,
+      onPrimary: 0xFF47312C,
+      primaryContainer: 0xFF5F443E,
+      onPrimaryContainer: 0xFFFADAD3,
+      secondary: 0xFFE2C7C4,
+      onSecondary: 0xFF562018,
+      secondaryContainer: 0xFF803A32,
+      onSecondaryContainer: 0xFFFFDAD6,
+      tertiary: 0xFFEFBC8D,
+      onTertiary: 0xFF482D00,
+      tertiaryContainer: 0xFF684613,
+      onTertiaryContainer: 0xFFFFE0B8,
+      error: 0xFFFFB4AB,
+      onError: 0xFF690005,
+      errorContainer: 0xFF93000A,
+      onErrorContainer: 0xFFFFDAD6,
+      background: 0xFF101418, // D9：参考版动态取色深色底（见上方 D9 注释块）
+      onBackground: 0xFFEDE6E4,
+      surface: 0xFF101418, // D9：页面背景底色
+      onSurface: 0xFFEDE6E4,
+      surfaceVariant: 0xFF53433E,
+      onSurfaceVariant: 0xFFD8C4BE,
+      outline: 0xFFA08C87,
+      outlineVariant: 0xFF53433E,
+      scrim: 0xFF000000,
+      inverseSurface: 0xFFEDE6E4,
+      inverseOnSurface: 0xFF333131,
+      inversePrimary: 0xFF795548,
+      primaryFixed: 0xFFFADAD3,
+      onPrimaryFixed: 0xFF37130A,
+      primaryFixedDim: 0xFFFFB4A8,
+      onPrimaryFixedVariant: 0xFF7A1F13,
+      secondaryFixed: 0xFFFFDAD6,
+      onSecondaryFixed: 0xFF410002,
+      secondaryFixedDim: 0xFFFFB4AB,
+      onSecondaryFixedVariant: 0xFF7F0003,
+      tertiaryFixed: 0xFFFFE0B8,
+      onTertiaryFixed: 0xFF372700,
+      tertiaryFixedDim: 0xFFF0C98D,
+      onTertiaryFixedVariant: 0xFF684613,
+      surfaceDim: 0xFF101418, // D9：遵参考引擎暗色约定 surfaceDim==surface
+      surfaceBright: 0xFF6A6A6A,
+      surfaceContainerLowest: 0xFF343434,
+      surfaceContainerLow: 0xFF1D2024, // D9：参考版分段未选中底（sCL 槽）
+      surfaceContainer: 0xFF4E4E4E,
+      surfaceContainerHigh: 0xFF595959,
+      surfaceContainerHighest: 0xFF646464,
+    ),
+  );
+"""
 
 SOURCE_COMMIT = '6dc297221a22e532354810fb2804592dd08e5a9d'
 
@@ -122,14 +261,15 @@ def main():
     w('  });')
     w('}')
     w('')
-    w('/// 12 套内置 MD3 调色板（UI_MD3_PLAN.md 第三节：默认 WH）')
+    w('/// 13 套内置 MD3 调色板（阶段D 2.0.270 起默认 def「自定义」，对齐 kazusa')
+    w('/// 「默认」调色板源码色值；原 12 套含 WH 黑白保留可切换）')
     w('abstract final class Md3Palettes {')
-    for pid, label in PALETTES:
+    for pid, label, comment in PALETTES:
         pre = pid + '_theme_'
         seed = to_argb(light[pre + 'primary'])
         w('  static const %s = Md3Palette(' % pid)
         w("    id: '%s'," % pid)
-        w("    label: '%s'," % label)
+        w("    label: '%s',%s" % (label, comment))
         w('    seed: %s,' % seed)
         for mode, src in (('light', light), ('dark', night)):
             w('    %s: Md3Roles(' % mode)
@@ -146,18 +286,27 @@ def main():
             w('    ),')
         w('  );')
         w('')
-    w('  /// 默认调色板（UI_MD3_PLAN.md 第十六节：WH）')
-    w("  static const String defaultId = 'wh';")
+    lines.extend(DEF_BLOCK.rstrip('\n').split('\n'))
     w('')
-    w('  /// 全部内置调色板（顺序即主题选择器展示顺序）')
+    w('  /// 默认调色板（阶段D 2.0.270 起为「自定义」def；原 WH 黑白保留可切换）')
+    w("  static const String defaultId = 'def';")
+    w('')
+    w('  /// 全部内置调色板（顺序即主题选择器展示顺序；def 为第 13 套收尾）')
+    w('  ///')
+    w('  /// [队列⑦a A2] 按参考 14 模式（ThemeResolver.kt "0"-"13"）的相对顺序插入')
+    w('  /// 我方 13 套：gr(1)、lemon(2)、wh(3)、elink(4)、sora(5)、august(6)、')
+    w('  /// carlotta(7)、koharu(8)、yuuka(9)、phoebe(10)、mujika(11)、')
+    w('  /// transparent(13)；参考 0「动态取色」与 12「自定义」为功能项（非调色板），')
+    w('  /// [R55 ④] 动态取色已在外观页预设行首位接通；def 为我方默认套，')
+    w('  /// 参考 12 位「自定义」命名对齐后置于末尾（参考 0 位是取色功能，不占用）。')
     w('  static const List<Md3Palette> all = [')
-    for pid, _ in PALETTES:
+    for pid in ALL_ORDER:
         w('    %s,' % pid)
     w('  ];')
     w('')
-    w('  /// 按 id 取调色板；未知 id 回退默认 WH（回滚路径，UI_MD3_PLAN.md 第九节）')
+    w('  /// 按 id 取调色板；未知 id 回退默认 def（回滚路径，UI_MD3_PLAN.md 第九节）')
     w('  static Md3Palette byId(String id) =>')
-    w("      all.firstWhere((p) => p.id == id, orElse: () => wh);")
+    w("      all.firstWhere((p) => p.id == id, orElse: () => def);")
     w('}')
     w('')
     w('/// ColorScheme 构建：跳过 background/onBackground/surfaceVariant 三个')
@@ -188,7 +337,7 @@ def _emit_scheme(lines, prefix):
                     if r not in ('background', 'onBackground', 'surfaceVariant')]
     for role in scheme_roles:
         param = param_names.get(role, role)
-        w('  %s%s: Color(%s%s),' % (param, ' ' * (24 - len(param)), prefix, role))
+        w('  %s: Color(%s%s),' % (param, prefix, role))
 
 
 if __name__ == '__main__':

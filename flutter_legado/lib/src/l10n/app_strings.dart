@@ -5844,6 +5844,8 @@ class AppStrings {
         'mujika' => _get('乐队', 'Band'),
         'elink' => _get('电子书', 'Elink'),
         'transparent' => _get('透明', 'Transparent'),
+        // [R55 ③] 参考版 3.26.19 第 12 项命名「自定义」（原「默认」）
+        'def' => _get('自定义', 'Custom'),
         _ => _get('默认', 'Default'),
       };
 

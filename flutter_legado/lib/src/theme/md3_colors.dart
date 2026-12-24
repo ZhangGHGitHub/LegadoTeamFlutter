@@ -131,7 +131,7 @@ class Md3Palette {
   });
 }
 
-/// 13 套内置 MD3 调色板（阶段D 2.0.270 起默认 def「默认」，对齐 kazusa
+/// 13 套内置 MD3 调色板（阶段D 2.0.270 起默认 def「自定义」，对齐 kazusa
 /// 「默认」调色板源码色值；原 12 套含 WH 黑白保留可切换）
 abstract final class Md3Palettes {
   static const wh = Md3Palette(
@@ -1384,7 +1384,7 @@ abstract final class Md3Palettes {
     ),
   );
 
-  // [阶段D 2.0.270] 默认调色板「默认」：对齐 kazusa「默认」调色板源码色值
+  // [阶段D 2.0.270] 默认调色板「自定义」：对齐 kazusa「默认」调色板源码色值
   // （APK defaultData/themeConfig.json 原文，零采样）：
   //   亮色：primary #795548 / accent #E53935 / background #F5F5F5 /
   //         bottomBackground #EEEEEE
@@ -1409,7 +1409,7 @@ abstract final class Md3Palettes {
   // 登记后续跟进）；kazusa 黑白套 #424242 暗底锚点自此被 D9 取代。
   static const def = Md3Palette(
     id: 'def',
-    label: '默认',
+    label: '自定义',
     seed: 0xFF795548,
     light: Md3Roles(
       primary: 0xFF795548,
@@ -1511,7 +1511,7 @@ abstract final class Md3Palettes {
     ),
   );
 
-  /// 默认调色板（阶段D 2.0.270 起为「默认」def；原 WH 黑白保留可切换）
+  /// 默认调色板（阶段D 2.0.270 起为「自定义」def；原 WH 黑白保留可切换）
   static const String defaultId = 'def';
 
   /// 全部内置调色板（顺序即主题选择器展示顺序；def 为第 13 套收尾）
@@ -1520,8 +1520,8 @@ abstract final class Md3Palettes {
   /// 我方 13 套：gr(1)、lemon(2)、wh(3)、elink(4)、sora(5)、august(6)、
   /// carlotta(7)、koharu(8)、yuuka(9)、phoebe(10)、mujika(11)、
   /// transparent(13)；参考 0「动态取色」与 12「自定义」为功能项（非调色板），
-  /// 我方无对应能力，登记于 docs/A_GROUP_FINDINGS_20260920.md §⑧，不实现；
-  /// def 为我方独有默认套，置于末尾（参考 0 位是取色功能，不占用）。
+  /// [R55 ④] 动态取色已在外观页预设行首位接通；def 为我方默认套，
+  /// 参考 12 位「自定义」命名对齐后置于末尾（参考 0 位是取色功能，不占用）。
   static const List<Md3Palette> all = [
     gr,
     lemon,

@@ -38,10 +38,10 @@ void main() {
       }
     });
 
-    test('默认调色板为 def「默认」（阶段D 2.0.270 起，对齐 kazusa）', () {
+    test('默认调色板为 def「自定义」（R55 ③ 对齐参考版 3.26.19 命名）', () {
       expect(Md3Palettes.defaultId, 'def');
       expect(Md3Palettes.byId('def').id, 'def');
-      expect(Md3Palettes.def.label, '默认');
+      expect(Md3Palettes.def.label, '自定义');
       // [队列⑦a A2] 顺序已按参考 14 模式相对位置重排（gr 草野 = 参考位置 1
       // 在列首；def 第 13 套收尾）
       expect(Md3Palettes.all.first.id, 'gr');
@@ -58,7 +58,7 @@ void main() {
       expect(Md3Palettes.gr.seed, 0xFF4C662B);
       expect(Md3Palettes.koharu.seed, 0xFF8F4A4D);
       expect(Md3Palettes.sora.seed, 0xFF3B608F);
-      // def「默认」：kazusa 默认套亮色 primary（阶段D 2.0.270）
+      // def「自定义」：kazusa 默认套亮色 primary（阶段D 2.0.270）
       expect(Md3Palettes.def.seed, 0xFF795548);
       for (final p in Md3Palettes.all) {
         expect(p.seed, p.light.primary);
@@ -81,8 +81,8 @@ void main() {
       expect(Md3Palettes.sora.dark.surface, 0xFF111318);
     });
 
-    test('def「默认」锚点 = kazusa 默认/黑白 调色板源码色值（阶段D 2.0.270）', () {
-      // 亮色「默认」：primary #795548 / accent→secondary #E53935 /
+    test('def「自定义」锚点 = kazusa 默认/黑白 调色板源码色值（阶段D 2.0.270）', () {
+      // 亮色「自定义」：primary #795548 / accent→secondary #E53935 /
       // backgroundColor→surface #F5F5F5 / bottomBackground→surfaceContainer #EEEEEE
       // （亮色不受 D9 影响，原锚点保留）
       expect(Md3Palettes.def.light.primary, 0xFF795548);
