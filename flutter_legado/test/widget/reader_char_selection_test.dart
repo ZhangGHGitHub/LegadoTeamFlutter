@@ -29,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/providers/reader/reader_notifier.dart';
+import 'package:flutter_legado/src/screens/reader_config_panel.dart';
 import 'package:flutter_legado/src/services/book_api.dart';
 import 'package:flutter_legado/src/services/mock_book_api.dart';
 import 'package:flutter_legado/src/widgets/paragraph_layout_engine.dart';
@@ -1313,6 +1314,326 @@ void main() {
     expect(after.endInclusive, lessThan(before.endInclusive));
     expect(after.endInclusive, greaterThanOrEqualTo(72), reason: '仍在本行（末行）内');
 
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  // ===== [R56] R49 审查剩余 P2/P3 =====
+
+  testWidgets('P2-4 清选区同帧手柄热区几何立即置空（不等帧末）', (tester) async {
+    const line = 'Hello world';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(_globalPointAtChar(tester, line, 6));
+    await tester.pumpAndSettle();
+    final state = _state(tester);
+    expect(state.debugHandleCount, 2);
+
+    // 空白按下：不 pump（无 postFrame）时热区几何就必须已清空
+    final gesture = await tester.startGesture(const Offset(300, 200));
+    expect(state.debugSelection, isNull);
+    expect(
+      state.debugHandleCount,
+      0,
+      reason: '旧实现要等帧末 postFrame 才清 _handleGeometry（P2-4）',
+    );
+    expect(state.debugStartHandleHitRect, isNull);
+    expect(state.debugEndHandleHitRect, isNull);
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('P2-4 手柄松手同帧重算热区（拖拽期间跳过同步）', (tester) async {
+    const line0 = 'ab cdefg';
+    const line1 = 'xy z';
+    final page = _page([
+      _paragraph(
+        [
+          _line(text: line0, chapterStart: 0, height: 60),
+          _line(text: line1, chapterStart: 8, height: 60),
+        ],
+        start: 0,
+        end: 12,
+      ),
+    ]);
+    await tester.pumpWidget(_host(page, fontSize: 40));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(
+      _globalPointAtChar(tester, line0, 0, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+    final state = _state(tester);
+    final centers = state.debugHandleCentersGlobal();
+    final beforeRect = state.debugEndHandleHitRect!;
+
+    final gesture = await tester.startGesture(centers[1]);
+    await tester.pump();
+    await gesture.moveBy(const Offset(40, 0));
+    await tester.pump();
+    expect(state.debugEndHandleHitRect, beforeRect, reason: '拖拽期间不重建热区');
+    await gesture.up();
+
+    // 不 pump：松手收尾必须已同步重算新选区的热区几何
+    final afterRect = state.debugEndHandleHitRect!;
+    expect(
+      afterRect,
+      isNot(beforeRect),
+      reason: '松手后热区几何立即跟随新端点（旧实现要等下一帧）',
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('P2-5 「更多」面板一次折叠点击不把选区退回整段', (tester) async {
+    const line = 'Hello world again';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(_globalPointAtChar(tester, line, 6));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('selection-action-menu_more')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('5 字'), findsOneWidget);
+
+    // 面板内点一下文本块 → 原生选区折叠（tap）
+    final selectable = tester.widget<SelectableText>(
+      find.byType(SelectableText),
+    );
+    selectable.onSelectionChanged!(
+      const TextSelection.collapsed(offset: 2),
+      SelectionChangedCause.tap,
+    );
+    await tester.pump();
+
+    expect(
+      find.text('5 字'),
+      findsOneWidget,
+      reason: '折叠点击不得清掉初始选区、静默退回整段 17 字',
+    );
+    expect(find.text('17 字'), findsNothing);
+  });
+
+  testWidgets('P3-4 长按词间空白吸附邻近文本并弹出浮条', (tester) async {
+    const line = 'ab cd';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+
+    // 空格字符左半长按：落点是空白单字符
+    await tester.longPressAt(
+      _globalPointAtChar(tester, line, 2, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+
+    final state = _state(tester);
+    expect(state.debugSelectionText, 'ab', reason: '吸附到左侧邻近词');
+    expect(state.debugToolbarVisible, isTrue, reason: '吸附后文本非空，应弹浮条');
+  });
+
+  testWidgets('P3-5 拖出页面上下边界保持端点不变', (tester) async {
+    const line = 'Hello world';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+
+    await tester.longPressAt(_globalPointAtChar(tester, line, 6));
+    await tester.pumpAndSettle();
+    final state = _state(tester);
+    final before = state.debugSelection!;
+    final endCenter = state.debugHandleCentersGlobal()[1];
+
+    final gesture = await tester.startGesture(endCenter);
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, -400));
+    await tester.pump();
+    expect(state.debugSelection, before, reason: '拖到正文上方页面外保持端点');
+
+    await gesture.moveBy(const Offset(0, 1200));
+    await tester.pump();
+    expect(state.debugSelection, before, reason: '拖到正文下方页面外保持端点');
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(state.debugSelection, before);
+  });
+
+  testWidgets('P3-3 手柄拖拽松手重弹浮条不再多打一次起选振动', (tester) async {
+    final haptics = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          haptics.add(call.arguments as String);
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    const line0 = 'ab cdefg';
+    const line1 = 'xy z';
+    final page = _page([
+      _paragraph(
+        [
+          _line(text: line0, chapterStart: 0, height: 60),
+          _line(text: line1, chapterStart: 8, height: 60),
+        ],
+        start: 0,
+        end: 12,
+      ),
+    ]);
+    await tester.pumpWidget(_host(page, fontSize: 40));
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ReaderTextContent)),
+    );
+    final cfg =
+        (container.read(readerAdvConfigProvider) ??
+                await ReaderAdvancedConfig.load())
+            .copy();
+    cfg.selectVibrator = true;
+    container.read(readerAdvConfigProvider.notifier).apply(cfg);
+    await tester.pump();
+
+    await tester.longPressAt(
+      _globalPointAtChar(tester, line0, 0, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+    int selectionClicks() =>
+        haptics.where((m) => m.contains('selectionClick')).length;
+    expect(selectionClicks(), 1, reason: '起选恰好 1 次');
+
+    final state = _state(tester);
+    final gesture = await tester.startGesture(
+      state.debugHandleCentersGlobal()[1],
+    );
+    await tester.pump();
+    await gesture.moveBy(const Offset(40, 0));
+    await tester.pump();
+    final beforeUp = selectionClicks();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      selectionClicks(),
+      beforeUp,
+      reason: '松手重弹浮条不是起选，不得额外振动一次',
+    );
+    expect(state.debugToolbarVisible, isTrue);
+  });
+
+  testWidgets('P3-6 跨页切片段落在面板内重新划选：章节基线取切片首行', (tester) async {
+    // 段落真实起点 100，但本页只渲染切片（章节偏移 150 起）
+    const sliceText = '后续内容';
+    final page = _page([
+      _paragraph(
+        [_line(text: sliceText, chapterStart: 150)],
+        start: 100,
+        end: 200,
+      ),
+    ]);
+    final api = MockBookApi();
+    await tester.pumpWidget(
+      _hostWithState(page, state: _readerState(sliceText), api: api),
+    );
+    await tester.pumpAndSettle();
+
+    // 长按 '续'（章节 151）
+    await tester.longPressAt(
+      _globalPointAtChar(tester, sliceText, 1, centerOfChar: true),
+    );
+    await tester.pumpAndSettle();
+    final state = _state(tester);
+    expect(state.debugSelectionText, '续');
+
+    await tester.tap(
+      find.byKey(const ValueKey('selection-action-menu_more')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TextSelectionPanel), findsOneWidget);
+
+    // 面板内重新划选「内容」（切片本地下标 2..4）
+    final selectable = tester.widget<SelectableText>(
+      find.byType(SelectableText),
+    );
+    selectable.onSelectionChanged!(
+      const TextSelection(baseOffset: 2, extentOffset: 4),
+      SelectionChangedCause.longPress,
+    );
+    await tester.pump();
+
+    await tester.tap(
+      find.byKey(const ValueKey('selection-panel-action-menu_mark')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('marking-note-field')),
+      '切片基线',
+    );
+    await tester.tap(find.byKey(const ValueKey('marking-save')));
+    await tester.pumpAndSettle();
+
+    final list = await api.getBookMarkingsByBook(_testBook.name, _testBook.author);
+    expect(list, hasLength(1));
+    final anchor = BookMarkingAnchor.tryParse(list.single.anchorJson)!;
+    expect(anchor.selectedText, '内容');
+    expect(
+      anchor.chapterPosition,
+      152,
+      reason: '基线应为切片首行 150 + 切片内偏移 2（不是整段起点 100）',
+    );
+  });
+
+  testWidgets('P2-3 无选区 chunk 按下上报 onSelectionOutsidePointerDown', (tester) async {
+    const line = 'Hello world';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    int? outsidePointer;
+    var handleDowns = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 320,
+                height: 240,
+                child: ReaderTextContent(
+                  pageInfo: page,
+                  fontSize: 16,
+                  lineHeight: 1.5,
+                  paragraphSpacing: 8,
+                  textColor: Colors.black,
+                  selectText: true,
+                  chapterIndex: 0,
+                  chapterTitle: _chapterTitle,
+                  onSelectionPointerDown: (_) => handleDowns++,
+                  onSelectionOutsidePointerDown: (p) => outsidePointer = p,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final gesture = await tester.startGesture(
+      _globalPointAtChar(tester, line, 6),
+    );
+    await tester.pump();
+    expect(outsidePointer, isNotNull, reason: '无选区时按下也必须上报父级（P2-3）');
+    expect(handleDowns, 0, reason: '无选区不得被当作选区消费');
     await gesture.up();
     await tester.pumpAndSettle();
   });

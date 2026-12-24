@@ -505,6 +505,7 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   }
 
   void _handleSelectionActiveChanged(bool active) {
+    if (_disposed) return;
     _selectionActive.value = active;
     _syncSelectionGestureGate();
   }
@@ -527,10 +528,35 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
 
   /// [R49 回修] 按下落在正文但未被选区消费（页面边距等）：选区仍活跃时
   /// 同样把本次手势锁给选区，位移不得流到翻页层。
+  ///
+  /// [R56 P2-3] 滚动模式额外在此立即清选区：标题区/页边距等不属于任何
+  /// chunk 的按下不经过 chunk 的根 Listener，旧实现只锁手势不清选区，
+  /// 选区驻留到 tapDown 兜底（拖拽/快速滑走则一直残留并吞下一次点击）。
+  /// 手柄起手已在 chunk 内层 Listener 上报 onHandle（命中路径叶→根），
+  /// 这里不得清，否则手柄拖拽被中断。
   void _handleContentPointerDown(PointerDownEvent event) {
     if (!_selectionActive.value) return;
     _selectionGestureLatched = true;
     _selectionGesturePointer = event.pointer;
+    _syncSelectionGestureGate();
+    if (!_selectionTapOnHandle &&
+        ref.read(readerNotifierProvider).pageTurnMode == PageTurnMode.scroll) {
+      clearSelection();
+      _selectionTapSuppressed = true;
+      _selectionTapOnHandle = false;
+      _syncSelectionGestureGate();
+    }
+  }
+
+  /// [R56 P2-3] 滚动模式下本实例无选区的 chunk 收到按下：父级按实时活跃
+  /// 状态清理其它 chunk 的选区并抑制本次点击（与正文内按下清选区同语义）。
+  void _handleSelectionOutsidePointerDown(int pointer) {
+    if (_disposed || !_selectionActive.value) return;
+    _selectionGestureLatched = true;
+    _selectionGesturePointer = pointer;
+    clearSelection();
+    _selectionTapSuppressed = true;
+    _selectionTapOnHandle = false;
     _syncSelectionGestureGate();
   }
 
@@ -2514,56 +2540,109 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
 
     return _contentViewport(
       context,
-      SingleChildScrollView(
-        controller: _scrollController,
-        // [UI-fix v2.0.3 | 2026-08-06] 滚动模式边距接页面边距配置 — Qoder
-        padding: EdgeInsets.only(
-          left: widget.marginLeft,
-          right: widget.marginRight,
-          top: widget.marginTop,
-          bottom: widget.marginBottom,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (state.currentChapter != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      state.currentChapter!.title,
-                      style: TextStyle(
-                        fontSize: state.fontSize + 4,
-                        fontWeight: FontWeight.bold,
-                        color: textColor,
-                        // [A4 滚动模式标题字体 | full-stack-engineer] 标题
-                        // fontFamily 接 effectiveTitleFontFamily 单源（与
-                        // 分页模式渲染侧同参；空=跟随正文字体）。滚动模式
-                        // 不分页、无测量侧，故仅渲染侧取值。
-                        fontFamily: effectiveTitleFontFamily(
-                          widget.pageChrome,
-                          _resolveReaderFontFamily(context),
+      // [R56 P2-3] 滚动开始即清选区（设计 §5.7）：任何 chunk/标题区起拖都
+      // 必须收起灰块与手柄，避免选区随内容滚走后驻留并吞掉下一次点击。
+      // NotificationListener 是无 RenderObject 的透传包装，不改布局约束。
+      NotificationListener<ScrollStartNotification>(
+        onNotification: (_) {
+          if (!_disposed && _selectionActive.value) clearSelection();
+          return false;
+        },
+        child: SingleChildScrollView(
+          controller: _scrollController,
+          // [UI-fix v2.0.3 | 2026-08-06] 滚动模式边距接页面边距配置 — Qoder
+          padding: EdgeInsets.only(
+            left: widget.marginLeft,
+            right: widget.marginRight,
+            top: widget.marginTop,
+            bottom: widget.marginBottom,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (state.currentChapter != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        state.currentChapter!.title,
+                        style: TextStyle(
+                          fontSize: state.fontSize + 4,
+                          fontWeight: FontWeight.bold,
+                          color: textColor,
+                          // [A4 滚动模式标题字体 | full-stack-engineer] 标题
+                          // fontFamily 接 effectiveTitleFontFamily 单源（与
+                          // 分页模式渲染侧同参；空=跟随正文字体）。滚动模式
+                          // 不分页、无测量侧，故仅渲染侧取值。
+                          fontFamily: effectiveTitleFontFamily(
+                            widget.pageChrome,
+                            _resolveReaderFontFamily(context),
+                          ),
                         ),
                       ),
-                    ),
-                    if (scrollTitleImageLayout != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: ReaderImageLineWidget(
-                          layout: scrollTitleImageLayout,
-                          config: imageConfig,
+                      if (scrollTitleImageLayout != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: ReaderImageLineWidget(
+                            layout: scrollTitleImageLayout,
+                            config: imageConfig,
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            // 滚动模式：渲染所有分页内容（使用排版引擎的分行结果）
-            if (_paginatedPages.isNotEmpty)
-              for (final pageInfo in _paginatedPages)
-                ReaderTextContent(
-                  pageInfo: pageInfo,
+              // 滚动模式：渲染所有分页内容（使用排版引擎的分行结果）
+              if (_paginatedPages.isNotEmpty)
+                for (final pageInfo in _paginatedPages)
+                  ReaderTextContent(
+                    // [R56 P3-8] 显式按 PageInfo 实例身份做 key：当前
+                    // `_paginatedPages` 重排复用同一批 PageInfo 实例，
+                    // 选区清空依赖 `didUpdateWidget` 的 `!identical(pageInfo)`
+                    // 契约；key 把「同一实例=同一 chunk state」写成结构约束。
+                    key: ObjectKey(pageInfo),
+                    pageInfo: pageInfo,
+                    chapterIndex: _paginatedChapterIndex >= 0
+                        ? _paginatedChapterIndex
+                        : state.currentChapterIndex,
+                    chapterTitle:
+                        _paginatedChapterTitle ?? state.currentChapter?.title,
+                    fontSize: state.fontSize,
+                    lineHeight: state.lineHeight,
+                    paragraphSpacing: widget.paragraphSpacing,
+                    textColor: textColor,
+                    // [UI-fix v2.0.2 | 2026-08-06] 字距/字体/两端对齐透传到正文渲染 — Qoder
+                    // [UI-fix v2.0.4 | 2026-08-08] 字距 em→px；字重接线 — Qoder
+                    letterSpacing: widget.letterSpacing * state.fontSize,
+                    fontFamily: _resolveReaderFontFamily(context),
+                    fontWeight: _fontWeightFor(widget.textBold),
+                    fontStyle: _fontStyleFor(widget.italic),
+                    justify: widget.textFullJustify,
+                    // [UI-fix v2.0.3 | 2026-08-08] selectText 开关接入长按选择 — Qoder
+                    selectText: widget.selectText,
+                    reviewCounts: widget.reviewCounts,
+                    onReviewTap: widget.onReviewTap,
+                    // 滚动模式正文高亮：与分页同源（_combinedHighlightMatches
+                    // 为章节全局 UTF-16 区间，按行 chapterStartIndex 映射）；
+                    // [批32 P3-2] 父级已排序，下传标志跳过每页重复校验。
+                    highlightMatches: scrollHighlightMatches,
+                    matchesStartSorted: true,
+                    imageConfig: imageConfig,
+                    // [R49 阶段C] 滚动模式同一套选区状态通路：父级门控/点击
+                    // 抑制同样生效（无 ReaderTurnView，但点击分区仍需抑制）；
+                    // 每个 chunk 实例独立选区，跨 chunk/跨章不扩展（设计边界）。
+                    onSelectionActiveChanged: _handleSelectionActiveChanged,
+                    selectionClearSignal: _selectionClearSignal,
+                    onSelectionPointerDown: _handleSelectionPointerDown,
+                    onSelectionStartRequested: clearSelection,
+                    // [R56 P2-3] 本 chunk 无选区但按下：父级清其它 chunk 选区
+                    onSelectionOutsidePointerDown:
+                        _handleSelectionOutsidePointerDown,
+                  )
+              else if (state.chapterContent.isNotEmpty)
+                ReaderParagraphs(
+                  content: state.chapterContent,
                   chapterIndex: _paginatedChapterIndex >= 0
                       ? _paginatedChapterIndex
                       : state.currentChapterIndex,
@@ -2573,68 +2652,32 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
                   lineHeight: state.lineHeight,
                   paragraphSpacing: widget.paragraphSpacing,
                   textColor: textColor,
-                  // [UI-fix v2.0.2 | 2026-08-06] 字距/字体/两端对齐透传到正文渲染 — Qoder
                   // [UI-fix v2.0.4 | 2026-08-08] 字距 em→px；字重接线 — Qoder
                   letterSpacing: widget.letterSpacing * state.fontSize,
                   fontFamily: _resolveReaderFontFamily(context),
                   fontWeight: _fontWeightFor(widget.textBold),
                   fontStyle: _fontStyleFor(widget.italic),
-                  justify: widget.textFullJustify,
-                  // [UI-fix v2.0.3 | 2026-08-08] selectText 开关接入长按选择 — Qoder
+                  // [UI-fix v2.0.3 | 2026-08-08] selectText 开关接入滚动回退渲染 — Qoder
                   selectText: widget.selectText,
-                  reviewCounts: widget.reviewCounts,
-                  onReviewTap: widget.onReviewTap,
-                  // 滚动模式正文高亮：与分页同源（_combinedHighlightMatches
-                  // 为章节全局 UTF-16 区间，按行 chapterStartIndex 映射）；
-                  // [批32 P3-2] 父级已排序，下传标志跳过每页重复校验。
+                  // 回退渲染同样按章节全局坐标切 span（段间换行计 1 字符）
                   highlightMatches: scrollHighlightMatches,
-                  matchesStartSorted: true,
-                  imageConfig: imageConfig,
-                  // [R49 阶段C] 滚动模式同一套选区状态通路：父级门控/点击
-                  // 抑制同样生效（无 ReaderTurnView，但点击分区仍需抑制）；
-                  // 每个 chunk 实例独立选区，跨 chunk/跨章不扩展（设计边界）。
-                  onSelectionActiveChanged: _handleSelectionActiveChanged,
-                  selectionClearSignal: _selectionClearSignal,
-                  onSelectionPointerDown: _handleSelectionPointerDown,
-                  onSelectionStartRequested: clearSelection,
                 )
-            else if (state.chapterContent.isNotEmpty)
-              ReaderParagraphs(
-                content: state.chapterContent,
-                chapterIndex: _paginatedChapterIndex >= 0
-                    ? _paginatedChapterIndex
-                    : state.currentChapterIndex,
-                chapterTitle:
-                    _paginatedChapterTitle ?? state.currentChapter?.title,
-                fontSize: state.fontSize,
-                lineHeight: state.lineHeight,
-                paragraphSpacing: widget.paragraphSpacing,
-                textColor: textColor,
-                // [UI-fix v2.0.4 | 2026-08-08] 字距 em→px；字重接线 — Qoder
-                letterSpacing: widget.letterSpacing * state.fontSize,
-                fontFamily: _resolveReaderFontFamily(context),
-                fontWeight: _fontWeightFor(widget.textBold),
-                fontStyle: _fontStyleFor(widget.italic),
-                // [UI-fix v2.0.3 | 2026-08-08] selectText 开关接入滚动回退渲染 — Qoder
-                selectText: widget.selectText,
-                // 回退渲染同样按章节全局坐标切 span（段间换行计 1 字符）
-                highlightMatches: scrollHighlightMatches,
-              )
-            else if (!state.isLoading)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(48),
-                  child: Text(
-                    AppStrings.noContent,
-                    style: TextStyle(
-                      fontSize: state.fontSize,
-                      color: textColor.withValues(alpha: 0.5),
+              else if (!state.isLoading)
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(48),
+                    child: Text(
+                      AppStrings.noContent,
+                      style: TextStyle(
+                        fontSize: state.fontSize,
+                        color: textColor.withValues(alpha: 0.5),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            const SizedBox(height: 80),
-          ],
+              const SizedBox(height: 80),
+            ],
+          ),
         ),
       ),
     );

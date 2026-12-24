@@ -139,4 +139,30 @@ void main() {
       );
     });
   });
+
+  group('markingContextAround 前后文片段', () {
+    test('P3-9 提供绝对终点时按章节真实终点取 after（CRLF 跨段）', () {
+      // 章节原文段间是 \r\n（2 字符），提取文本只含 \n（1 字符）：
+      // 选区 'AA\nBB' 长度 5，章节绝对区间 [0, 6)。
+      const content = 'AA\r\nBBCC';
+      expect(
+        markingContextAround(
+          content,
+          0,
+          'AA\nBB'.length,
+          selectedEnd: 6,
+        ).after,
+        'CC',
+        reason: 'after 必须从章节真实终点 6 起（而不是 0+5）',
+      );
+    });
+
+    test('未提供绝对终点时保持按长度推算的旧行为', () {
+      const content = 'AA\r\nBBCC';
+      expect(
+        markingContextAround(content, 0, 'AA\nBB'.length).after,
+        'BCC',
+      );
+    });
+  });
 }

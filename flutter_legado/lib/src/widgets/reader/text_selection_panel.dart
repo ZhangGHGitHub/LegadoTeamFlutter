@@ -112,15 +112,23 @@ Map<String, dynamic> buildBookHighlightJson({
 }
 
 /// 选区前后文片段（锚点消歧用；各最多 24 个 UTF-16 单元）
+///
+/// [selectedEnd] 提供时以绝对半开终点为准（R56 P3-9）：跨段/CRLF 选区
+/// 提取文本只含 `\n`（1 字符）而章节正文段间是 `\r\n`（2 字符），按文本
+/// 长度推算会把 after 片段起点算早。
 ({String before, String after}) markingContextAround(
   String content,
   int position,
-  int selectedLength,
-) {
+  int selectedLength, {
+  int? selectedEnd,
+}) {
   if (content.isEmpty) return (before: '', after: '');
   const span = 24;
   final start = position.clamp(0, content.length);
-  final end = (start + selectedLength).clamp(0, content.length);
+  final end = (selectedEnd ?? (start + selectedLength)).clamp(
+    0,
+    content.length,
+  );
   return (
     before: content.substring((start - span).clamp(0, content.length), start),
     after: content.substring(end, (end + span).clamp(0, content.length)),
@@ -143,6 +151,7 @@ Future<void> openMarkingForSelection(
   required bool fineSelection,
   int? selectionStart,
   int? absoluteChapterPos,
+  int? absoluteChapterEnd,
   int? chapterIndex,
   String? chapterTitle,
   VoidCallback? onBeforeOpen,
@@ -178,6 +187,9 @@ Future<void> openMarkingForSelection(
     state.chapterContent,
     position,
     trimmedSelected.length,
+    // [R56 P3-9] 字符级选区已知绝对半开终点时直接采用，避免 CRLF/跨段
+    // 提取文本与章节原文长度不一致导致 after 片段偏 1 个字符。
+    selectedEnd: absoluteChapterEnd,
   );
   final navigator = Navigator.of(context, rootNavigator: true);
   final navigatorContext = navigator.context;
@@ -444,18 +456,15 @@ class _TextSelectionPanelState extends ConsumerState<TextSelectionPanel> {
                       onSelectionChanged: (selection, cause) {
                         _maybeSelectHaptic(cause);
                         final text = widget.text;
-                        // 用户在面板内重新划选：不再使用正文选区的绝对偏移
-                        _useInitialSelection = false;
+                        // [R56 P2-5] 折叠点击（点一下文本块）不是新的字符
+                        // 选区：不得据此关闭初始选区（旧实现先置
+                        // `_useInitialSelection=false` 并清空 `_userSelected`，
+                        // 一次误触就让操作对象静默退回整段）。
                         if (!selection.isValid || selection.isCollapsed) {
-                          if (_userSelected.isNotEmpty ||
-                              _userSelectionStart != null) {
-                            setState(() {
-                              _userSelected = '';
-                              _userSelectionStart = null;
-                            });
-                          }
                           return;
                         }
+                        // 用户在面板内重新划选：不再使用正文选区的绝对偏移
+                        _useInitialSelection = false;
                         final start = selection.start.clamp(0, text.length);
                         final end = selection.end.clamp(0, text.length);
                         setState(() {
@@ -668,6 +677,10 @@ class _TextSelectionPanelState extends ConsumerState<TextSelectionPanel> {
             // [R49] 正文字符级选区：章节绝对偏移直接进笔记锚点
             absoluteChapterPos: _useInitialSelection
                 ? widget.initialSelectionChapterPos
+                : null,
+            // [R56 P3-9] 绝对半开终点（跨段/CRLF 前后文片段对齐）
+            absoluteChapterEnd: _useInitialSelection
+                ? widget.initialSelectionChapterEnd
                 : null,
             chapterIndex: widget.chapterIndex,
             chapterTitle: widget.chapterTitle,
@@ -971,6 +984,7 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     int? selectionStartInParagraph,
     Rect? selectionBounds,
     bool? modalBarrier,
+    bool selectionHaptic = true,
     VoidCallback? onExecuted,
   }) {
     // [批1a | 2026-10-31] selectVibrator 接线（对标参考版
@@ -979,8 +993,11 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     // 全栈工程师
     // [R49 阶段B] 仍保持「每次起选恰好 1 次」：手柄拖动另有节流振动，
     // 但不再叠加第二次起选振动（reader_wiring_1a_test 断言）。
+    // [R56 P3-3] 手柄拖拽松手重弹浮条不算起选（selectionHaptic=false），
+    // 不再多打一次振动。
     final container = ProviderScope.containerOf(context);
-    if (container.read(readerAdvConfigProvider)?.selectVibrator ?? false) {
+    if (selectionHaptic &&
+        (container.read(readerAdvConfigProvider)?.selectVibrator ?? false)) {
       HapticFeedback.selectionClick();
     }
     final overlay = Overlay.of(context, rootOverlay: true);
@@ -1240,6 +1257,8 @@ class ReaderSelectionToolbar extends ConsumerWidget {
             fineSelection: selectionStartChapterPos != null,
             // [R49] 笔记锚点直接用章节绝对起点，不再按段落文本反查
             absoluteChapterPos: selectionStartChapterPos,
+            // [R56 P3-9] 绝对半开终点（跨段/CRLF 前后文片段对齐）
+            absoluteChapterEnd: selectionEndChapterPos,
             chapterIndex: chapterIndex,
             chapterTitle: chapterTitle,
             onBeforeOpen: executed,
@@ -1323,43 +1342,12 @@ class _ReaderToolbarParams {
 
   /// 旧路径为 true（全屏点击屏障）；字符级选区路径为 false（TapRegion）
   final bool modalBarrier;
-
-  _ReaderToolbarParams copyWith({
-    Offset? anchor,
-    String? text,
-    int? chapterPos,
-    int? chapterIndex,
-    String? chapterTitle,
-    String? selectedText,
-    int? selectionStartChapterPos,
-    int? selectionEndChapterPos,
-    String? paragraphText,
-    int? paragraphChapterPos,
-    int? selectionStartInParagraph,
-    Rect? selectionBounds,
-  }) {
-    return _ReaderToolbarParams(
-      anchor: anchor ?? this.anchor,
-      text: text ?? this.text,
-      chapterPos: chapterPos ?? this.chapterPos,
-      chapterIndex: chapterIndex ?? this.chapterIndex,
-      chapterTitle: chapterTitle ?? this.chapterTitle,
-      selectedText: selectedText ?? this.selectedText,
-      selectionStartChapterPos:
-          selectionStartChapterPos ?? this.selectionStartChapterPos,
-      selectionEndChapterPos:
-          selectionEndChapterPos ?? this.selectionEndChapterPos,
-      paragraphText: paragraphText ?? this.paragraphText,
-      paragraphChapterPos: paragraphChapterPos ?? this.paragraphChapterPos,
-      selectionStartInParagraph:
-          selectionStartInParagraph ?? this.selectionStartInParagraph,
-      selectionBounds: selectionBounds ?? this.selectionBounds,
-      modalBarrier: modalBarrier,
-    );
-  }
 }
 
-/// [R49] 浮条控制器：收起 / 就地更新（选区拖动后重弹即 dismiss + show）
+/// [R49] 浮条控制器：收起（选区拖动后重弹走 dismiss + show）
+///
+/// [R56 P3-1] 移除了无调用方的 `update()`：原 `_ReaderToolbarParams.copyWith`
+/// 全字段 `??`，无法把可空字段改回 null，保留会误导后续「就地更新」调用方。
 class ReaderSelectionToolbarHandle {
   ReaderSelectionToolbarHandle._(this._params);
 
@@ -1399,34 +1387,6 @@ class ReaderSelectionToolbarHandle {
         ..dispose();
     }
     _params.dispose();
-  }
-
-  /// 就地更新浮条内容/锚点（不重建 OverlayEntry）
-  void update({
-    Offset? anchor,
-    String? text,
-    int? chapterPos,
-    String? selectedText,
-    int? selectionStartChapterPos,
-    int? selectionEndChapterPos,
-    String? paragraphText,
-    int? paragraphChapterPos,
-    int? selectionStartInParagraph,
-    Rect? selectionBounds,
-  }) {
-    if (_dismissed) return;
-    _params.value = _params.value.copyWith(
-      anchor: anchor,
-      text: text,
-      chapterPos: chapterPos,
-      selectedText: selectedText,
-      selectionStartChapterPos: selectionStartChapterPos,
-      selectionEndChapterPos: selectionEndChapterPos,
-      paragraphText: paragraphText,
-      paragraphChapterPos: paragraphChapterPos,
-      selectionStartInParagraph: selectionStartInParagraph,
-      selectionBounds: selectionBounds,
-    );
   }
 }
 

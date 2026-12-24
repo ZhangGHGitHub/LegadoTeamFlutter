@@ -416,6 +416,13 @@ class ReaderTextContent extends StatefulWidget {
   /// 起选前广播清理保证同一时刻只有一处选区（与参考版单选区语义一致）。
   final VoidCallback? onSelectionStartRequested;
 
+  /// [R56 P2-3] 本实例无选区时的按下通报（带指针 id）
+  ///
+  /// 滚动模式整章 = N 个实例：选区在其它 chunk 时，本实例旧实现直接早退
+  /// 不通报，父级无从在当前按下立即清理（拖拽/快速滚动路径不触发 tapDown
+  /// 兜底）。父级收到后若选区确实活跃则清选区并抑制本次点击。
+  final ValueChanged<int>? onSelectionOutsidePointerDown;
+
   const ReaderTextContent({
     super.key,
     required this.pageInfo,
@@ -440,6 +447,7 @@ class ReaderTextContent extends StatefulWidget {
     this.selectionClearSignal,
     this.onSelectionPointerDown,
     this.onSelectionStartRequested,
+    this.onSelectionOutsidePointerDown,
   });
 
   @override
@@ -628,7 +636,13 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     if (_selection.value == next) return;
     _selection.value = next;
     _syncSelectionActive();
-    _scheduleHandleSync();
+    // [R56 P2-4] 清选区时立即置空手柄热区几何：旧实现等帧末 postFrame，
+    // 同帧内旧热区仍可命中（长按起选会被误判为按在手柄上而吞掉）。
+    if (next == null) {
+      _syncHandleGeometryNow();
+    } else {
+      _scheduleHandleSync();
+    }
   }
 
   void _clearSelection() {
@@ -666,6 +680,23 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     });
   }
 
+  /// [R56 P2-4] 立即按当前选区重算手柄热区几何（清选区/拖拽收尾用）
+  ///
+  /// 与 [_scheduleHandleSync] 的区别是同步生效，不拖到帧末；拖拽进行中
+  /// 不调用（手势已捕获，热区无需跟随，维持「拖动不重建」）。
+  void _syncHandleGeometryNow() {
+    final selection = _selection.value;
+    final next = (selection == null || selection.isCollapsed)
+        ? null
+        : _computeSelectionGeometry(selection);
+    if (next == null && _handleGeometry == null) return;
+    if (!mounted) {
+      _handleGeometry = next;
+      return;
+    }
+    setState(() => _handleGeometry = next);
+  }
+
   /// 长按起选：定位到按压点所在行/字符，按词边界扩成整词
   void _startSelectionAt(Offset globalPosition) {
     // 按在手柄热区上时交给手柄拖拽，不重新起选
@@ -692,7 +723,41 @@ class ReaderTextContentState extends State<ReaderTextContent> {
       _setSelection(null);
       return;
     }
-    _setSelection(readerSelectionForWordAt(hit.handle.map, hit.localOffset));
+    _setSelection(_wordSelectionAt(hit.handle, hit.localOffset));
+  }
+
+  /// [R56 P3-4] 长按落点的词级选区（空白/占位符吸附邻近文本）
+  ///
+  /// 词间空白与行内图片占位符按单字符成词，但提取文本为空（只留灰块与
+  /// 手柄却不弹浮条）。此时在同行内向左右找最近的可选文本字符，按该字符
+  /// 的词边界选区（参考版吸附邻近文本）。
+  ReaderTextSelection? _wordSelectionAt(_LineHandle handle, int localOffset) {
+    final map = handle.map;
+    final selection = readerSelectionForWordAt(map, localOffset);
+    if (selection == null) return null;
+    if (readerSelectionText(pageInfo, selection).trim().isNotEmpty) {
+      return selection;
+    }
+    final text = map.text;
+    if (text.isEmpty) return selection;
+    final local = localOffset.clamp(0, text.length - 1);
+    bool isTextChar(int index) {
+      final ch = text[index];
+      if (ch == readerImagePlaceholderChar) return false;
+      return ch.trim().isNotEmpty;
+    }
+
+    for (var i = local - 1; i >= 0; i--) {
+      if (!isTextChar(i)) continue;
+      final snapped = readerSelectionForWordAt(map, i);
+      if (snapped != null) return snapped;
+    }
+    for (var i = local + 1; i < text.length; i++) {
+      if (!isTextChar(i)) continue;
+      final snapped = readerSelectionForWordAt(map, i);
+      if (snapped != null) return snapped;
+    }
+    return selection;
   }
 
   /// 长按被取消（他人赢得手势竞技场）
@@ -814,6 +879,10 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     final root = _contentStackKey.currentContext?.findRenderObject();
     if (root is! RenderBox) return;
     final logical = pointer - grabOffset;
+    // [R56 P3-5] 拖出页面上下边界时保持端点不变（参考版 pageAt(x,y)==null）：
+    // 否则状态栏/页脚处会按最近行映射，从页底直接跳到页首。
+    final cursorY = logical.dy - kReaderSelectionHandleRadius;
+    if (cursorY < 0 || cursorY > root.size.height) return;
     final hit = _hitTestPage(
       root.localToGlobal(
         Offset(logical.dx, logical.dy - kReaderSelectionHandleRadius),
@@ -845,14 +914,16 @@ class ReaderTextContentState extends State<ReaderTextContent> {
 
   void _endHandleDrag() {
     _handleDrag.value = null;
-    _scheduleHandleSync();
+    _syncHandleGeometryNow();
     // 松手后按新选区重新弹出浮条（参考 ReaderCanvasSurface.kt:1380-1388）
-    _showSelectionToolbar();
+    // [R56 P3-3] 重弹浮条不是「起选」：手柄拖动已有节流振动，不再叠一次
+    // 起选振动（selectVibrator 开启时松手不得多打一次）。
+    _showSelectionToolbar(selectionHaptic: false);
   }
 
   void _cancelHandleDrag() {
     _handleDrag.value = null;
-    _scheduleHandleSync();
+    _syncHandleGeometryNow();
   }
 
   /// 手柄拖动振动（selectVibrator 开启时节流 60ms）
@@ -878,7 +949,10 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   // ===== 浮条（非模态） =====
 
   /// 按当前选区弹出浮条：动作作用于选区文本，锚定选区矩形
-  void _showSelectionToolbar() {
+  ///
+  /// [selectionHaptic] 为 false 时跳过 `selectVibrator` 起选振动（手柄拖动
+  /// 松手重弹浮条复用，避免一次拖动多打一次振动，见 R56 P3-3）。
+  void _showSelectionToolbar({bool selectionHaptic = true}) {
     final selection = _selection.value;
     if (selection == null || selection.isCollapsed) return;
     final selectedText = readerSelectionText(pageInfo, selection);
@@ -902,6 +976,13 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     final paragraphText = paragraph == null
         ? null
         : _paragraphPlainText(paragraph);
+    // [R56 P3-6] 跨页切片的段落：面板文本只含本页切片行，章节基线必须取
+    // 切片首行正文起点（para.startIndex 是整段起点，整段被上一页切过时
+    // 面板内重新划选会整体左移）。
+    final sliceRange = paragraph == null
+        ? null
+        : _paragraphSliceChapterRange(paragraph);
+    final paragraphStart = sliceRange?.start ?? paragraph?.startIndex;
     final localStart = (paragraph == null || paragraphText == null)
         ? null
         : _localIndexInParagraph(
@@ -909,6 +990,7 @@ class ReaderTextContentState extends State<ReaderTextContent> {
             paragraphText,
             selection,
             selectedText,
+            sliceRange: sliceRange,
           );
     _dismissToolbar();
     _toolbar = ReaderSelectionToolbar.show(
@@ -916,22 +998,40 @@ class ReaderTextContentState extends State<ReaderTextContent> {
       anchor: anchor,
       // 兼容字段：整段文本（"更多"面板的段落上下文/选区文本缺失时回退）
       text: paragraphText ?? selectedText,
-      chapterPos: paragraph?.startIndex ?? selection.start,
+      chapterPos: paragraphStart ?? selection.start,
       chapterIndex: chapterIndex,
       chapterTitle: chapterTitle,
       selectedText: selectedText,
       selectionStartChapterPos: selection.start,
       selectionEndChapterPos: selection.endExclusive,
       paragraphText: paragraphText,
-      paragraphChapterPos: paragraph?.startIndex,
+      paragraphChapterPos: paragraphStart,
       selectionStartInParagraph: localStart,
       selectionBounds: bounds,
+      selectionHaptic: selectionHaptic,
       // [R49 回修 P1-1] 执行动作 / 进「更多」面板后由浮条回调清页面选区
       // （设计 §5.5）；`onDismiss` 只收 Overlay，外部点击/抓手柄仍保留选区。
       onExecuted: () {
         if (mounted) _clearSelection();
       },
     );
+  }
+
+  /// [R56 P3-6] 本页切片段落的章节区间（首行正文起点 / 末行正文终点，半开）
+  ///
+  /// 段落跨页切分后 [ParagraphInfo.startIndex]/[endIndex] 指向整段，而
+  /// `lines` 只含本页切片；面板的线性换算需要按切片自己的正文起止基线。
+  ({int start, int end})? _paragraphSliceChapterRange(ParagraphInfo para) {
+    int? start;
+    int? end;
+    for (final line in para.lines) {
+      final map = ReaderLineSelectionMap(line);
+      if (!map.isSelectable) continue;
+      start ??= map.bodyStart;
+      end = map.bodyEnd;
+    }
+    if (start == null || end == null || end < start) return null;
+    return (start: start, end: end);
   }
 
   /// 选区起点所在段落
@@ -965,17 +1065,21 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     ParagraphInfo para,
     String paragraphText,
     ReaderTextSelection selection,
-    String selectedText,
-  ) {
+    String selectedText, {
+    ({int start, int end})? sliceRange,
+  }) {
     for (final line in para.lines) {
       if (line.inlineImages.isNotEmpty || line.chapterOffsets != null) {
         return null;
       }
     }
-    if (selection.start < para.startIndex) return null;
-    if (selection.endExclusive > para.endIndex) return null;
+    // [R56 P3-6] 按本页切片基线（缺省回落整段 startIndex/endIndex）
+    final rangeStart = sliceRange?.start ?? para.startIndex;
+    final rangeEnd = sliceRange?.end ?? para.endIndex;
+    if (selection.start < rangeStart) return null;
+    if (selection.endExclusive > rangeEnd) return null;
     final indent = paragraphText.length - paragraphText.trimLeft().length;
-    final local = indent + (selection.start - para.startIndex);
+    final local = indent + (selection.start - rangeStart);
     if (local < 0) return null;
     if (local + selectedText.length > paragraphText.length) return null;
     if (paragraphText.substring(local, local + selectedText.length) !=
@@ -1003,7 +1107,13 @@ class ReaderTextContentState extends State<ReaderTextContent> {
       widget.onSelectionPointerDown?.call(true);
       return;
     }
-    if (_selection.value == null && _toolbar == null) return;
+    if (_selection.value == null && _toolbar == null) {
+      // [R56 P2-3] 本实例无选区时也上报：滚动模式下选区可能在别的 chunk，
+      // 父级收到后按实时活跃状态清理并抑制本次点击（旧实现在此早退，
+      // 跨 chunk 按下/拖拽不清选区，下一次点击被吞）。
+      widget.onSelectionOutsidePointerDown?.call(event.pointer);
+      return;
+    }
     // 非手柄按下：清选区；翻页/点击门控由父级保持到本次手势结束。
     _clearSelection();
     widget.onSelectionPointerDown?.call(false);

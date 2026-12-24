@@ -65,6 +65,9 @@ class ReaderTextSelection {
   /// 端点均为含端，故合法选区的长度至少为 1；只有外部构造出
   /// `endExclusive <= start` 的异常区间才算折叠（设计文档里的
   /// `anchor == focus` 在含端语义下是合法的单字符选区，不视为折叠）。
+  ///
+  /// [R56 P3-12] 含端语义下正常构造恒为 false（保留分支仅作异常区间防御，
+  /// 调用方不得用它判断「单字符选区」）。
   bool get isCollapsed => endExclusive <= start;
 
   /// 选区覆盖的章节字符数

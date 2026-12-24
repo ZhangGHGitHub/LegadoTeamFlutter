@@ -25,6 +25,7 @@ import 'package:flutter_legado/src/constants/pref_keys.dart';
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/providers/reader/reader_notifier.dart';
+import 'package:flutter_legado/src/screens/reader_config_panel.dart';
 import 'package:flutter_legado/src/screens/reader_screen.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_page_view.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_text_content.dart';
@@ -674,5 +675,107 @@ void main() {
       greaterThan(beforeOffset),
       reason: '选区清除后正文空白拖动必须恢复滚动',
     );
+  });
+
+  // ===== [R56 P2-3] 滚动模式跨 chunk/标题区按下与滚动清选区 =====
+
+  Future<void> enableScroll(tester, container) async {
+    container
+        .read(readerNotifierProvider.notifier)
+        .updatePageTurnMode(PageTurnMode.scroll);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('滚动模式：标题区按下立即清选区且不弹菜单（P2-3）', (tester) async {
+    _mockPrefs();
+    final (container, _) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    await enableScroll(tester, container);
+
+    final scrollContent = _scrollContentFinder();
+    await _selectFirstLine(tester, content: scrollContent);
+    final state = tester.state<ReaderTextContentState>(scrollContent);
+    expect(state.debugSelection, isNotNull);
+
+    final title = find.text('第一章').hitTestable().first;
+    final gesture = await tester.startGesture(tester.getCenter(title));
+    await tester.pump();
+    expect(
+      state.debugSelection,
+      isNull,
+      reason: '标题区（不属于任何 chunk）按下必须立即清选区',
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(state.debugSelection, isNull);
+    expect(container.read(readerNotifierProvider).showControls, isFalse);
+  });
+
+  testWidgets('滚动模式：滚动开始即清选区（P2-3）', (tester) async {
+    _mockPrefs();
+    final (container, _) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    await enableScroll(tester, container);
+
+    final scrollContent = _scrollContentFinder();
+    await _selectFirstLine(tester, content: scrollContent);
+    final state = tester.state<ReaderTextContentState>(scrollContent);
+    expect(state.debugSelection, isNotNull);
+
+    final scrollable = tester.state<ScrollableState>(
+      find.byType(Scrollable).first,
+    );
+    expect(scrollable.position.maxScrollExtent, greaterThan(100));
+    scrollable.position.jumpTo(100);
+    await tester.pump();
+    expect(
+      state.debugSelection,
+      isNull,
+      reason: '滚动开始（ScrollStartNotification）必须清选区',
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('滚动模式：在其它 chunk 上按下清选区（P2-3）', (tester) async {
+    _mockPrefs();
+    final (container, _) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    await enableScroll(tester, container);
+
+    // 加大页底边距让分页 chunk 变矮，第二个 chunk 进入首屏可见区
+    final cfg =
+        (container.read(readerAdvConfigProvider) ??
+                await ReaderAdvancedConfig.load())
+            .copy();
+    cfg.pageMarginBottom = 400;
+    container.read(readerAdvConfigProvider.notifier).apply(cfg);
+    await tester.pumpAndSettle();
+
+    final chunks = find.byType(ReaderTextContent);
+    expect(chunks, findsAtLeastNWidgets(2), reason: '此配置下应有多个滚动 chunk');
+    final secondRect = tester.getRect(chunks.at(1));
+    expect(
+      secondRect.top,
+      lessThan(1200),
+      reason: '前置条件：第二个 chunk 必须在首屏可见（marginBottom=400）',
+    );
+
+    final firstState = tester.state<ReaderTextContentState>(chunks.first);
+    await _selectFirstLine(tester, content: chunks.first);
+    expect(firstState.debugSelection, isNotNull);
+
+    final gesture = await tester.startGesture(
+      Offset(secondRect.center.dx, secondRect.top + 6),
+    );
+    await tester.pump();
+    expect(
+      firstState.debugSelection,
+      isNull,
+      reason: '在其它 chunk 上按下必须清掉原 chunk 的选区（P2-3）',
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(firstState.debugSelection, isNull);
+    expect(container.read(readerNotifierProvider).showControls, isFalse);
   });
 }
