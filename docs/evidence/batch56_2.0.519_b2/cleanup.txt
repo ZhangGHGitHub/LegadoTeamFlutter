@@ -1,0 +1,19 @@
+## cmd uimode night auto
+Night mode: auto
+Night mode: auto
+## force-stop
+ps count: 0
+## focus
+  mCurrentFocus=null
+  mCurrentFocus=null
+  mCurrentFocus=Window{6c3f3e3 u0 com.microsoft.launcher/com.microsoft.launcher.Launcher}
+## sdcard xml cleanup
+ls: /sdcard/*.xml: No such file or directory
+## package version
+    versionCode=520 minSdk=24 targetSdk=36
+    versionName=2.0.519
+    lastUpdateTime=2026-12-25 03:56:42
+      firstInstallTime=2026-11-15 08:15:16
+## backup dir
+ls: /data/user/0/io.legado.flutter_legado/app_flutter/backup/: Permission denied
+uid=2000(shell) gid=2000(shell) groups=2000(shell),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),1078(ext_data_rw),1079(ext_obb_rw),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:shell:s0

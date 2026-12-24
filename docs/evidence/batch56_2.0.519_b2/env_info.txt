@@ -1,0 +1,24 @@
+## adb devices
+List of devices attached
+192.168.100.63:5555    device product:r9q model:SM_G9900 device:r9q transport_id:1
+
+## os
+15
+x86_64
+Physical size: 1080x1920
+Physical density: 480
+## package
+    versionCode=520 minSdk=24 targetSdk=36
+    versionName=2.0.519
+    lastUpdateTime=2026-12-25 03:56:42
+      firstInstallTime=2026-11-15 08:15:16
+## focus
+  mCurrentFocus=null
+  mCurrentFocus=null
+  mCurrentFocus=Window{72c565a u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}
+## display
+DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=0, uniqueId='local:4619827820427265280', physicalPort=0, orientation=0, logicalFrame=Rect(0, 0 - 1080, 1920), physicalFrame=Rect(0, 0 - 1080, 1920), deviceWidth=1080, deviceHeight=1920}
+DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=7, uniqueId='local:4619827052952829958', physicalPort=6, orientation=0, logicalFrame=Rect(0, 0 - 1080, 1920), physicalFrame=Rect(0, 0 - 1080, 1920), deviceWidth=1080, deviceHeight=1920}
+DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=8, uniqueId='local:4619827621058019847', physicalPort=7, orientation=0, logicalFrame=Rect(0, 0 - 1080, 1920), physicalFrame=Rect(0, 0 - 1080, 1920), deviceWidth=1080, deviceHeight=1920}
+## mode
+Night mode: auto
