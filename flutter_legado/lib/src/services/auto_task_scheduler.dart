@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../utils/auto_task_protocol.dart';
+import 'auto_task_run_state.dart';
 import 'book_api.dart';
 
 /// 定时任务应用内调度器（全局单例，服务层无依赖注入）
@@ -49,6 +50,12 @@ class AutoTaskScheduler with WidgetsBindingObserver {
 
   BookApi? _api;
 
+  /// 运行结果写回 DB 后的列表刷新回调（R51：调度触发的运行要让列表可见）
+  ///
+  /// 由 app.dart 装配注入（`autoTaskNotifierProvider` 静默刷新）；
+  /// 服务层保持无 Riverpod 依赖，未注入时仅写库。
+  Future<void> Function()? _onRunStatePersisted;
+
   /// 当前挂起的调度 Timer（对标 JobScheduler pending job）
   Timer? _timer;
 
@@ -66,8 +73,12 @@ class AutoTaskScheduler with WidgetsBindingObserver {
   ///
   /// 注入 BookApi 并注册生命周期观察（后台恢复时重算调度），
   /// 随后执行一次 [refresh]（对齐原版 App.kt 启动触发点）。
-  void attach(BookApi api) {
+  void attach(
+    BookApi api, {
+    Future<void> Function()? onRunStatePersisted,
+  }) {
     _api = api;
+    _onRunStatePersisted = onRunStatePersisted;
     WidgetsBinding.instance.addObserver(this);
     _bindJobChannel();
     refresh();
@@ -84,6 +95,7 @@ class AutoTaskScheduler with WidgetsBindingObserver {
     _timer = null;
     _running = false;
     _api = null;
+    _onRunStatePersisted = null;
     WidgetsBinding.instance.removeObserver(this);
   }
 
@@ -275,6 +287,7 @@ class AutoTaskScheduler with WidgetsBindingObserver {
         await refresh(afterBatch: true);
         return;
       }
+      var persistedAny = false;
       for (final rule in due) {
         // 单任务失败不影响整批（对标 runTask 逐任务 try/catch 持久化）
         try {
@@ -292,15 +305,37 @@ class AutoTaskScheduler with WidgetsBindingObserver {
             );
             continue;
           }
-          await api.autoTaskExecuteWithId(
+          final result = await api.autoTaskExecuteWithId(
             protocolJson: protocol.protocolJson!,
             taskId: id,
           );
-          debugPrint('[AutoTaskScheduler] 任务执行完成: ${rule['name']}');
+          // [R51] 调度触发的运行结果同样写回 DB（对齐上游
+          // AutoTaskRunner 每次执行后 updateRunState），否则列表不可见。
+          final persisted = await persistAutoTaskRunState(
+            api: api,
+            taskId: id,
+            runAtMs: DateTime.now().millisecondsSinceEpoch,
+            success: result['success'] as bool? ?? false,
+            message: (result['message']?.toString() ?? '').trim(),
+            details: (result['details']?.toString() ?? '').trim(),
+          );
+          if (persisted) persistedAny = true;
+          debugPrint(
+            '[AutoTaskScheduler] 任务执行完成: ${rule['name']}'
+            '${persisted ? '' : '（运行结果写库失败）'}',
+          );
         } catch (e) {
           debugPrint(
             '[AutoTaskScheduler] 任务执行失败: ${rule['name']} — $e',
           );
+        }
+      }
+      // [R51] 写库后刷新任务列表（best-effort：回调失败不影响调度）
+      if (persistedAny) {
+        try {
+          await _onRunStatePersisted?.call();
+        } catch (e) {
+          debugPrint('[AutoTaskScheduler] 运行结果刷新回调失败: $e');
         }
       }
       // 批次完成：以当前时间为基准调度下一轮（对标 refresh(afterBatch=true)）

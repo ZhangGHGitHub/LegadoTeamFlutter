@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide ChangeNotifierProvider;
 
+import '../../services/auto_task_run_state.dart';
 import '../../services/book_api.dart';
 import '../providers.dart';
 import 'auto_task_state.dart';
@@ -216,6 +217,9 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
   /// `TaskAction` 的 PascalCase 标签（此前直接传 camelCase `taskType`，FFI
   /// 必然报 `unknown variant`）；无法组包时把原因写进任务运行结果，不写全局
   /// error（全局 error 会把列表页替换成错误页，对齐 R48 口径）。
+  /// [fix R51] 运行结果除更新内存态外，还经 [persistAutoTaskRunState]
+  /// best-effort 写回 DB（对齐上游 `AutoTask.updateRunState`），刷新/重进
+  /// 页面后仍可见；写回失败不吞结果、不写全局 error。
   Future<void> runNow(String id) async {
     final rustApi = _rustApi;
     if (rustApi == null) {
@@ -225,6 +229,9 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
     try {
       final task = state.tasks.where((t) => t.id == id).firstOrNull;
       if (task == null) return;
+      final now = DateTime.now();
+      final runAt = _formatTime(now);
+      final runAtMs = now.millisecondsSinceEpoch;
       final protocol = buildAutoTaskProtocol(
         taskType: task.taskType,
         script: task.script,
@@ -233,16 +240,25 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
         final reason = AppStrings.autoTaskUnsupportedType(
           protocol.unsupportedType ?? '',
         );
+        final log = '[FAIL] $reason';
         state = state.copyWith(
           tasks: state.tasks.map((t) {
             if (t.id != id) return t;
             return t.withRunResult(
-              runAt: _formatNow(),
+              runAt: runAt,
               success: false,
               error: reason,
-              log: '[FAIL] $reason',
+              log: log,
             );
           }).toList(),
+        );
+        await persistAutoTaskRunState(
+          api: rustApi,
+          taskId: id,
+          runAtMs: runAtMs,
+          success: false,
+          message: reason,
+          details: log,
         );
         return;
       }
@@ -258,7 +274,7 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
         tasks: state.tasks.map((t) {
           if (t.id == id) {
             return t.withRunResult(
-              runAt: _formatNow(),
+              runAt: runAt,
               success: success,
               result: success && message.isNotEmpty ? message : null,
               error: success || message.isEmpty ? null : message,
@@ -268,6 +284,14 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
           return t;
         }).toList(),
       );
+      await persistAutoTaskRunState(
+        api: rustApi,
+        taskId: id,
+        runAtMs: runAtMs,
+        success: success,
+        message: message,
+        details: details,
+      );
     } catch (e) {
       state = state.copyWith(
         error: AppStrings.autoTaskRunFailed(errorMessage(e)),
@@ -275,9 +299,8 @@ class AutoTaskNotifier extends Notifier<AutoTaskState> {
     }
   }
 
-  /// 格式化当前时间为 'yyyy-MM-dd HH:mm:ss'
-  String _formatNow() {
-    final dt = DateTime.now();
+  /// 格式化时间为 'yyyy-MM-dd HH:mm:ss'
+  String _formatTime(DateTime dt) {
     String two(int n) => n.toString().padLeft(2, '0');
     return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
         '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';

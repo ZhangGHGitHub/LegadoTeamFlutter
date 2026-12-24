@@ -551,6 +551,190 @@ void main() {
         expect(readState(c).error, isNull);
       });
     });
+
+    // ═══════════════════════════════════════════════════════════
+    // R51：运行结果写回 DB（方案 B，经 autoTaskFindRuleById + autoTaskUpdateRule）
+    // ═══════════════════════════════════════════════════════════
+    group('R51 运行结果落库', () {
+      test('成功：基于 DB 最新行回写四列，保留并发编辑字段', () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {
+                'id': 't1',
+                'name': '旧名字',
+                'enable': true,
+                'comment': 'backup',
+                'cron': '0 * * * *',
+              },
+            ]);
+        // DB 最新行（运行期间用户已编辑 name/cron/script）
+        when(() => mockApi.autoTaskFindRuleById(id: 't1')).thenAnswer(
+          (_) async => {
+            'id': 't1',
+            'name': '并发编辑后的名字',
+            'enable': true,
+            'cron': '*/5 * * * *',
+            'comment': 'backup',
+            'script': 'print(2)',
+            'header': '{"a":"b"}',
+            'customOrder': 7,
+            'enabledCookieJar': true,
+            'lastRunAt': 1000,
+            'lastResult': '旧结果',
+            'lastError': '旧错误',
+            'lastLog': '旧日志',
+          },
+        );
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((_) async => {
+          'task_id': 't1',
+          'success': true,
+          'message': '2',
+          'duration_ms': 12,
+          'details': '[OK] Elapsed: 12ms\n- 2',
+        });
+        String? written;
+        when(() => mockApi.autoTaskUpdateRule(
+              ruleJson: any(named: 'ruleJson'),
+            )).thenAnswer((inv) async {
+          written = inv.namedArguments[#ruleJson] as String;
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        expect(written, isNotNull);
+        final json = jsonDecode(written!) as Map<String, dynamic>;
+        // 并发编辑字段保留（来自最新 DB 行而非内存旧快照）
+        expect(json['name'], equals('并发编辑后的名字'));
+        expect(json['cron'], equals('*/5 * * * *'));
+        expect(json['script'], equals('print(2)'));
+        expect(json['header'], equals('{"a":"b"}'));
+        expect(json['customOrder'], equals(7));
+        // 运行态四列：成功清 lastError，写 lastResult/lastLog/lastRunAt(ms)
+        expect(json['lastRunAt'], isA<int>());
+        expect(json['lastRunAt'], greaterThan(1000));
+        expect(json['lastResult'], equals('2'));
+        expect(json.containsKey('lastError'), isFalse);
+        expect(json['lastLog'], equals('[OK] Elapsed: 12ms\n- 2'));
+        expect(json.containsKey('lastSuccess'), isFalse);
+        // 内存态同步
+        final task = readState(c).tasks.first;
+        expect(task.lastSuccess, isTrue);
+        expect(task.lastResult, equals('2'));
+        expect(readState(c).error, isNull);
+      });
+
+      test('失败：lastError 写 message，lastResult 清空，lastLog 写 details',
+          () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {
+                'id': 't1',
+                'name': 'Task',
+                'taskType': 'refreshToc',
+                'cron': '',
+              },
+            ]);
+        when(() => mockApi.autoTaskFindRuleById(id: 't1')).thenAnswer(
+          (_) async => {
+            'id': 't1',
+            'name': 'Task',
+            'enable': true,
+            'cron': '',
+            'comment': 'refreshToc',
+            'lastRunAt': 1000,
+            'lastResult': '上次成功结果',
+          },
+        );
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((_) async => {
+          'task_id': 't1',
+          'success': false,
+          'message': '刷新目录缺少 bookUrl 参数',
+          'details': '[FAIL] Elapsed: 1ms\n- 刷新目录缺少 bookUrl 参数',
+        });
+        String? written;
+        when(() => mockApi.autoTaskUpdateRule(
+              ruleJson: any(named: 'ruleJson'),
+            )).thenAnswer((inv) async {
+          written = inv.namedArguments[#ruleJson] as String;
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        final json = jsonDecode(written!) as Map<String, dynamic>;
+        expect(json['lastError'], equals('刷新目录缺少 bookUrl 参数'));
+        expect(json.containsKey('lastResult'), isFalse);
+        expect(
+          json['lastLog'],
+          equals('[FAIL] Elapsed: 1ms\n- 刷新目录缺少 bookUrl 参数'),
+        );
+        expect(json['lastRunAt'], isA<int>());
+        expect(readState(c).error, isNull);
+      });
+
+      test('写库失败（best-effort）：不吞执行结果、不写全局 error', () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {'id': 't1', 'name': 'Task', 'taskType': 'backup', 'cron': ''},
+            ]);
+        when(() => mockApi.autoTaskFindRuleById(id: 't1'))
+            .thenThrow(Exception('FFI find failed'));
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((_) async => {
+          'task_id': 't1',
+          'success': false,
+          'message': '未实现',
+          'details': '[FAIL] Elapsed: 0ms\n- 未实现',
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        final task = readState(c).tasks.first;
+        expect(task.lastSuccess, isFalse);
+        expect(task.lastError, equals('未实现'));
+        expect(readState(c).error, isNull);
+      });
+
+      test('任务运行期间被删除：findRuleById 为 null 时不写库', () async {
+        final mockApi = MockRustApi();
+        when(() => mockApi.autoTaskListRules()).thenAnswer((_) async => [
+              {'id': 't1', 'name': 'Task', 'taskType': 'backup', 'cron': ''},
+            ]);
+        when(() => mockApi.autoTaskFindRuleById(id: 't1'))
+            .thenAnswer((_) async => null);
+        when(() => mockApi.autoTaskExecuteWithId(
+              protocolJson: any(named: 'protocolJson'),
+              taskId: any(named: 'taskId'),
+            )).thenAnswer((_) async => {
+          'success': true,
+          'message': 'ok',
+          'details': '',
+        });
+        final c = ffiContainer(mockApi);
+        await readNotifier(c).loadTasks();
+
+        await readNotifier(c).runNow('t1');
+
+        verifyNever(() => mockApi.autoTaskUpdateRule(
+              ruleJson: any(named: 'ruleJson'),
+            ));
+        expect(readState(c).tasks.first.lastSuccess, isTrue);
+        expect(readState(c).error, isNull);
+      });
+    });
   });
 
   group('AutoTaskNotifier FFI 专属方法', () {

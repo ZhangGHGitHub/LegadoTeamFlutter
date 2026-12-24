@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide Provider, ChangeNotifierProvider;
 
 import 'src/models/models.dart';
+import 'src/providers/auto_task/auto_task_notifier.dart';
 import 'src/providers/backup_restore_refresh.dart';
 import 'src/providers/bookshelf/bookshelf_notifier.dart';
 import 'src/providers/privacy/privacy_notifier.dart';
@@ -273,7 +274,13 @@ class _LegadoAppState extends ConsumerState<LegadoApp> {
     // [UI-fix v2.0.3 | 2026-08-08] 定时任务应用内调度器启动装配
     //（Task #146，对齐原版 App.kt 启动时 AutoTaskScheduler.refresh；
     // 引擎已在 main.dart 先行初始化，此处可直接注入 BookApi） — QoderCN
-    AutoTaskScheduler.instance.attach(ref.read(bookApiProvider));
+    // [R51] 调度执行结果写回 DB 后静默刷新 notifier，让列表立即可见
+    AutoTaskScheduler.instance.attach(
+      ref.read(bookApiProvider),
+      onRunStatePersisted: () => ref
+          .read(autoTaskNotifierProvider.notifier)
+          .loadTasks(silent: true),
+    );
     // [批40] 自动备份调度：启动首帧后判定一次，之后回前台（resumed）再判定
     //（对齐原版 MainActivity.onResume → Backup.autoBack）
     AutoBackupScheduler.attach(ref.read(bookApiProvider));
