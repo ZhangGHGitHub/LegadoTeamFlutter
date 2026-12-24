@@ -18,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/constants/pref_keys.dart';
 import 'package:flutter_legado/src/providers/theme/theme_notifier.dart';
+import 'package:flutter_legado/src/providers/ui_settings/ui_settings_notifier.dart';
 import 'package:flutter_legado/src/screens/theme_config_screen.dart';
 
 void main() {
@@ -323,6 +324,41 @@ void main() {
     // 点按「春」（koharu）→ paletteId 更新并持久化
     await tester.tap(find.text('春'));
     await tester.pumpAndSettle();
+    expect(container.read(themeNotifierProvider).paletteId, equals('koharu'));
+  });
+
+  testWidgets('R55 ④ 动态取色卡位于预设行首：点按接通 wallpaperColorFollow，选普通调色板后关闭', (
+    tester,
+  ) async {
+    await tester.pumpWidget(wrap());
+    await tester.pumpAndSettle();
+
+    expect(find.text('动态取色'), findsOneWidget);
+    expect(
+      container.read(uiSettingsProvider).wallpaperColorFollow,
+      isFalse,
+    );
+
+    await tester.tap(find.text('动态取色'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(uiSettingsProvider).wallpaperColorFollow,
+      isTrue,
+    );
+
+    // 点按普通调色板 → 退出动态取色并切换 paletteId
+    await tester.dragUntilVisible(
+      find.text('春'),
+      find.byType(ListView),
+      const Offset(0, -120),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('春'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(uiSettingsProvider).wallpaperColorFollow,
+      isFalse,
+    );
     expect(container.read(themeNotifierProvider).paletteId, equals('koharu'));
   });
 

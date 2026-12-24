@@ -14,6 +14,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -761,9 +762,30 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                       // 13 套内置 MD3 preset 选择器（UI_MD3_PLAN.md Batch 1，
                       // [队列⑦a A2] 13 色卡横滑一行形态；paletteId 持久化，
                       // 与自定义主题并存——第九节并存模型）
+                      // [R55 ④] 行首补「动态取色」（参考版 3.26.19 预设行第 0 项，
+                      // 接通既有 dynamic_color + wallpaperColorFollow 开关）
                       _BuiltinPaletteGrid(
                         selectedId: themeState.paletteId,
-                        onSelected: themeNotifier.setPaletteId,
+                        dynamicSelected: ui.wallpaperColorFollow,
+                        onDynamicSelected: () async {
+                          await ref
+                              .read(uiSettingsProvider.notifier)
+                              .setWallpaperColorFollow(true);
+                          if (mounted) {
+                            setState(() => _wallpaperColorFollow = true);
+                          }
+                        },
+                        onSelected: (id) async {
+                          if (ui.wallpaperColorFollow) {
+                            await ref
+                                .read(uiSettingsProvider.notifier)
+                                .setWallpaperColorFollow(false);
+                            if (mounted) {
+                              setState(() => _wallpaperColorFollow = false);
+                            }
+                          }
+                          await themeNotifier.setPaletteId(id);
+                        },
                       ),
                     ],
                   ),
@@ -3148,19 +3170,23 @@ class _ModeSegment extends StatelessWidget {
 }
 
 /// 内置 MD3 调色板横滑选择行（UI_MD3_PLAN.md Batch 1「内置 13 主题」区，
-/// 阶段D 2.0.270 起 13 套：def「默认」为默认选中，wh 黑白等 12 套保留）
+/// 阶段D 2.0.270 起 13 套：def「自定义」为默认选中，wh 黑白等 12 套保留）
 ///
 /// [队列⑦a A2] 形态对齐参考 ThemeColorSelector（ThemeConfigScreen.kt:1020，
 /// LazyRow 横滑一行 + Arrangement.spacedBy(16.dp) :1031-1032）。
-/// 每张卡片左半为亮色预览、右半为暗色预览（tonal 配对），底部显示
-/// 中文主题名；选中项 2dp 主色描边 + 40dp 主色圆角底对勾。点按经
-/// [ThemeNotifier] 全局实时生效并持久化 paletteId。
+/// [R55 ②] 卡内双色圆形色板（64dp 方卡 + 48dp 双半圆 + 24dp primary 圆心）。
+/// [R55 ④] 行首补「动态取色」卡（参考版预设行第 0 项，接通既有
+/// dynamic_color + wallpaperColorFollow）。
 class _BuiltinPaletteGrid extends StatelessWidget {
   final String selectedId;
+  final bool dynamicSelected;
+  final VoidCallback onDynamicSelected;
   final ValueChanged<String> onSelected;
 
   const _BuiltinPaletteGrid({
     required this.selectedId,
+    required this.dynamicSelected,
+    required this.onDynamicSelected,
     required this.onSelected,
   });
 
@@ -3172,11 +3198,16 @@ class _BuiltinPaletteGrid extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
+          _DynamicPaletteCard(
+            selected: dynamicSelected,
+            onSelected: onDynamicSelected,
+          ),
           for (var i = 0; i < Md3Palettes.all.length; i += 1) ...[
-            if (i > 0) const SizedBox(width: 16),
+            const SizedBox(width: 16),
             _PaletteCard(
               palette: Md3Palettes.all[i],
-              selected: Md3Palettes.all[i].id == selectedId,
+              selected:
+                  !dynamicSelected && Md3Palettes.all[i].id == selectedId,
               onSelected: () => onSelected(Md3Palettes.all[i].id),
             ),
           ],
@@ -3212,11 +3243,72 @@ class _PaletteCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
     final roles = brightness == Brightness.dark ? palette.dark : palette.light;
-    final primary = Color(roles.primary);
-    final secondary = Color(roles.secondaryContainer);
-    final tertiary = Color(roles.tertiaryContainer);
-    final cardBg = Color(roles.surfaceContainer);
+    return _PaletteSwatchCard(
+      label: AppStrings.md3PaletteName(palette.id),
+      primary: Color(roles.primary),
+      secondary: Color(roles.secondaryContainer),
+      tertiary: Color(roles.tertiaryContainer),
+      cardBg: Color(roles.surfaceContainer),
+      selected: selected,
+      onSelected: onSelected,
+    );
+  }
+}
 
+/// [R55 ④] 动态取色卡（参考版预设行第 0 项）：直接用系统 Material You 色板
+/// 渲染双色圆（无壁纸色板时回退当前主题色）。
+class _DynamicPaletteCard extends StatelessWidget {
+  final bool selected;
+  final VoidCallback onSelected;
+
+  const _DynamicPaletteCard({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DynamicColorBuilder(
+      builder: (lightDynamic, darkDynamic) {
+        final dynamicScheme = isDark ? darkDynamic : lightDynamic;
+        return _PaletteSwatchCard(
+          label: AppStrings.dynamicColor,
+          primary: dynamicScheme?.primary ?? scheme.primary,
+          secondary: dynamicScheme?.secondaryContainer ?? scheme.secondaryContainer,
+          tertiary: dynamicScheme?.tertiaryContainer ?? scheme.tertiaryContainer,
+          cardBg: dynamicScheme?.surfaceContainer ?? scheme.surfaceContainer,
+          selected: selected,
+          onSelected: onSelected,
+        );
+      },
+    );
+  }
+}
+
+/// 调色板色板卡通用外观（[R55 ②] 对齐参考 ThemeColorButton）。
+class _PaletteSwatchCard extends StatelessWidget {
+  final String label;
+  final Color primary;
+  final Color secondary;
+  final Color tertiary;
+  final Color cardBg;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  const _PaletteSwatchCard({
+    required this.label,
+    required this.primary,
+    required this.secondary,
+    required this.tertiary,
+    required this.cardBg,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     return SizedBox(
       width: 64,
       child: InkWell(
@@ -3294,13 +3386,13 @@ class _PaletteCard extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              // 调色板 label 为引擎数据值（生成器产物 + 传给 Rust 的 themeName），
-              // 界面显示名按 id 走 AppStrings 本地化（L10N 批3）
-              AppStrings.md3PaletteName(palette.id),
+              label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: selected ? primary : Theme.of(context).colorScheme.onSurface,
+                color: selected
+                    ? primary
+                    : Theme.of(context).colorScheme.onSurface,
               ),
             ),
           ],

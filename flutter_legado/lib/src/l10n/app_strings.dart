@@ -5831,6 +5831,8 @@ class AppStrings {
   static String get mangaPageSettings => _get('翻页设置', 'Page settings');
 
   // ----- MD3 调色板显示名（md3_colors 的 label 为引擎数据值，UI 走本映射） -----
+  /// [R55 ④] 动态取色（Material You 壁纸取色，参考版外观页预设行首项）
+  static String get dynamicColor => _get('动态取色', 'Dynamic color');
   static String md3PaletteName(String id) => switch (id) {
         'wh' => _get('黑白', 'Black & White'),
         'gr' => _get('草野', 'Grassland'),
