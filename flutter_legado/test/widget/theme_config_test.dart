@@ -157,9 +157,16 @@ void main() {
     expect(find.text('启用护眼模式'), findsOneWidget);
     expect(find.text('深色模式时自动开启'), findsOneWidget);
 
-    // 「容器设置」组（原详情与圆角的卡片圆角/分隔线两行）。注意页内顺序：
-    // 容器设置 位于 模糊效果 之上（书籍详情页→护眼模式→容器设置→模糊效果），
-    // 单向下滚的 dragUntilVisible 必须先断言靠上的组，否则滚过后再找上方组会失败
+    // 「模糊效果」组（[R55 ⑤] 顺序对齐参考版：位于护眼模式之后、容器设置之前）
+    await tester.dragUntilVisible(
+      find.text('模糊效果'),
+      find.byType(ListView),
+      const Offset(0, -120),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('模糊效果'), findsOneWidget);
+
+    // 「容器设置」组（原详情与圆角的卡片圆角/分隔线两行）
     await tester.dragUntilVisible(
       find.text('容器设置'),
       find.byType(ListView),
@@ -169,30 +176,104 @@ void main() {
     expect(find.text('容器设置'), findsOneWidget);
     expect(find.text('显示分隔线'), findsOneWidget);
 
-    // 「模糊效果」组（原"毛玻璃"改名，位于容器设置之后）
+    // [R55 ⑤] 分区结构对齐参考版 3.26.19：仅 6 个分区标题；原「主题引擎」
+    // 与自定义主题白天/夜间两区不再作为主页面分区（自定义主题迁至
+    // CustomThemeScreen，从「主题管理」对话框进入），页尾新增
+    // 「恢复默认主题配置」。
+    expect(find.text('主题引擎'), findsNothing);
     await tester.dragUntilVisible(
-      find.text('模糊效果'),
+      find.text('恢复默认主题配置'),
       find.byType(ListView),
       const Offset(0, -120),
     );
     await tester.pumpAndSettle();
-    expect(find.text('模糊效果'), findsOneWidget);
+    expect(find.text('恢复默认主题配置'), findsOneWidget);
+    expect(find.text(r'自定义主题 · 白天'), findsNothing);
+    expect(find.text(r'自定义主题 · 夜间'), findsNothing);
+  });
 
-    // 自定义主题 · 白天 / 夜间（与内置主题并存的双区结构）
-    await tester.dragUntilVisible(
-      find.text(r'自定义主题 · 白天'),
-      find.byType(ListView),
-      const Offset(0, -120),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('自定义主题 · 白天'), findsOneWidget);
-    await tester.dragUntilVisible(
-      find.text(r'自定义主题 · 夜间'),
-      find.byType(ListView),
-      const Offset(0, -120),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('自定义主题 · 夜间'), findsOneWidget);
+  group('R55 ⑤ 分区结构与页尾恢复默认', () {
+    Future<void> scrollTo(WidgetTester tester, Finder target) async {
+      await tester.dragUntilVisible(
+        target,
+        find.byType(ListView).first,
+        const Offset(0, -160),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('模糊效果默认仅 1 项（启用毛玻璃），开启后展开顶栏/悬浮底栏模糊', (
+      tester,
+    ) async {
+      await tester.pumpWidget(wrap());
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('模糊效果'));
+      expect(find.text('启用毛玻璃'), findsOneWidget);
+      expect(find.text('顶栏模糊'), findsNothing);
+      expect(find.text('悬浮底栏模糊'), findsNothing);
+
+      await tester.tap(find.text('启用毛玻璃'));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('顶栏模糊'));
+      expect(find.text('顶栏模糊'), findsOneWidget);
+      expect(find.text('悬浮底栏模糊'), findsOneWidget);
+    });
+
+    testWidgets('主界面「顶栏与底栏」单卡打开对话框，7 项配置均可访问', (tester) async {
+      await tester.pumpWidget(wrap());
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('顶栏与底栏'));
+      expect(find.text('顶栏不透明度'), findsNothing);
+
+      await tester.tap(find.text('顶栏与底栏'));
+      await tester.pumpAndSettle();
+      expect(find.text('顶栏按钮样式'), findsOneWidget);
+      expect(find.text('合并顶栏按钮'), findsOneWidget);
+      expect(find.text('顶栏不透明度'), findsOneWidget);
+      expect(find.text('悬浮底栏'), findsOneWidget);
+      expect(find.text('底栏不透明度'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('主题管理对话框提供自定义主题子页入口', (tester) async {
+      await tester.pumpWidget(wrap());
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('主题管理'));
+      await tester.tap(find.text('主题管理'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('theme-config-custom-theme')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('theme-config-custom-theme')));
+      await tester.pumpAndSettle();
+      expect(find.text('自定义主题'), findsOneWidget);
+      expect(find.text(r'自定义主题 · 白天'), findsOneWidget);
+    });
+
+    testWidgets('页尾「恢复默认主题配置」确认后重置主题模式与调色板', (tester) async {
+      await tester.pumpWidget(wrap());
+      await tester.pumpAndSettle();
+      await container
+          .read(themeNotifierProvider.notifier)
+          .setThemeMode(ThemeMode.dark);
+      await container
+          .read(themeNotifierProvider.notifier)
+          .setPaletteId('koharu');
+      await tester.pumpAndSettle();
+
+      await scrollTo(tester, find.text('恢复默认主题配置'));
+      await tester.tap(find.text('恢复默认主题配置'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('theme-config-reset-confirm')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('theme-config-reset-confirm')));
+      await tester.pumpAndSettle();
+
+      final state = container.read(themeNotifierProvider);
+      expect(state.themeMode, ThemeMode.system);
+      expect(state.paletteId, 'def');
+    });
   });
 
   group('外观预览（R50 恢复，对齐参考版 3.26.19）', () {

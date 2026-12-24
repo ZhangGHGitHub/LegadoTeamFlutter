@@ -244,6 +244,11 @@ class ThemeColorsState {
 class ThemeColorsNotifier extends Notifier<ThemeColorsState> {
   final SettingsService _settings = SettingsService();
 
+  /// 用户写入代数：启动异步 [_load] 期间发生任何设置动作（setBgImage/
+  /// setColor/applyColors）时使旧的加载结果作废，避免慢加载把刚应用的主题
+  /// 颜色/背景覆盖回旧值（与 ThemeNotifier._mutationGeneration 同模式）。
+  int _mutationGeneration = 0;
+
   /// 读取整数字体色槽位：缺键或异常按 0（未设置）处理，兼容旧数据
   Future<int> _loadTextColor(String key) async =>
       await _settings.getIntPrefOrNull(key) ?? 0;
@@ -263,7 +268,8 @@ class ThemeColorsNotifier extends Notifier<ThemeColorsState> {
 
   /// 启动时异步加载持久化的自定义颜色与背景图
   Future<void> _load() async {
-    state = ThemeColorsState(
+    final generation = _mutationGeneration;
+    final loaded = ThemeColorsState(
       primary: await _loadLegacyColor(PrefKeys.cPrimary),
       accent: await _loadLegacyColor(PrefKeys.cAccent),
       background: await _loadLegacyColor(PrefKeys.cBackground),
@@ -279,10 +285,13 @@ class ThemeColorsNotifier extends Notifier<ThemeColorsState> {
       bgImage: await _settings.getStringPref(PrefKeys.bgImage),
       bgImageNight: await _settings.getStringPref(PrefKeys.bgImageN),
     );
+    if (generation != _mutationGeneration) return;
+    state = loaded;
   }
 
   /// 设置日间/夜间背景图片路径（空串或 null = 清除；对齐原版 decorView 背景图）
   Future<void> setBgImage({String? day, String? night}) async {
+    _mutationGeneration++;
     final nextDay = day ?? state.bgImage;
     final nextNight = night ?? state.bgImageNight;
     state = state.withBgImage(day: nextDay, night: nextNight);
@@ -307,6 +316,7 @@ class ThemeColorsNotifier extends Notifier<ThemeColorsState> {
   /// 0 在参考版语义里代表「未设置」（色盘重置写透明 #00000000），因此
   /// 0 与 null 一样按清除处理，避免把「未设置」当成透明黑色落盘。
   Future<void> setColor(String key, int? value) async {
+    _mutationGeneration++;
     state = state.withValue(key, value);
     if (value == null || value == 0) {
       await _settings.removePref(key);
@@ -322,6 +332,7 @@ class ThemeColorsNotifier extends Notifier<ThemeColorsState> {
   /// getInstance；state 赋值移到全部持久化完成之后，持久化异常时
   /// 不更新内存状态，保证状态与存储不撕裂 — Qoder
   Future<void> applyColors(Map<String, int?> colors) async {
+    _mutationGeneration++;
     var next = state;
     for (final entry in colors.entries) {
       next = next.withValue(entry.key, entry.value);

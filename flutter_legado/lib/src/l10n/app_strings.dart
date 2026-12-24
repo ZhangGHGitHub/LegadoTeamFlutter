@@ -1728,6 +1728,18 @@ class AppStrings {
   static String get saveNightTheme => _get('保存夜间主题', 'Save night theme');
   static String get saveNightThemeDesc => _get('将当前夜间颜色保存到主题列表', 'Save the current night colors to the theme list');
   static String get bgImageWallpaperFooter => _get('背景图片将作为全局窗口壁纸显示（分组列表卡片保持不透明底）', 'The background image is shown as a global window wallpaper (group list cards keep an opaque background)');
+  // ----- [R55 ⑤] 外观页分区对齐参考版 3.26.19 新增文案 -----
+  static String get customThemeTitle => _get('自定义主题', 'Custom theme');
+  static String get topBottomBar => _get('顶栏与底栏', 'Top and bottom bars');
+  static String get topBottomBarDesc => _get('顶栏按钮样式、顶栏/底栏显示与不透明度', 'Top bar button style, top/bottom bar visibility and opacity');
+  static String get backgroundImageDesc => _get('日间/夜间背景图与背景虚化', 'Day/night background images and blur');
+  static String get backgroundImageDay => _get('日间背景图片', 'Day background image');
+  static String get backgroundImageNight => _get('夜间背景图片', 'Night background image');
+  static String get resetThemeConfig => _get('恢复默认主题配置', 'Restore default theme configuration');
+  static String get resetThemeConfigDesc => _get('恢复外观页设置，不影响已保存主题和封面', 'Reset appearance settings without affecting saved themes or covers');
+  static String get resetThemeConfigConfirm => _get('将恢复外观页中的主题、界面布局、背景图片、应用字体和导航图标等配置。已保存的主题、封面图集和书籍封面不会被删除。', 'This will reset theme, layout, background image, app font, and navigation icon settings on the appearance page. Saved themes, cover albums, and book covers will not be deleted.');
+  static String get resetThemeConfigSuccess => _get('已恢复默认主题配置', 'Default theme configuration restored');
+  static String get customThemeEntryDesc => _get('自定义主题 · 白天 / 夜间颜色、背景图与透明导航栏', 'Custom theme day/night colors, background images and transparent nav bar');
   static String get dayBgTooDark => _get('白天背景不能太暗', 'Day background can not be too dark!');
   static String get nightBgTooBright => _get('夜间背景不能太亮', 'Night background can not be too bright!');
   static String get launcherIcon => _get('启动图标', 'Launcher icon');

@@ -125,15 +125,20 @@ void main() {
     '${id.replaceAll('/', Platform.pathSeparator)}',
   );
 
-  testWidgets('字体设置行位于主题管理之后、导出主题之前，默认显示未设置', (tester) async {
+  testWidgets('字体设置行位于纯黑深色模式之后、主题管理之前，默认显示未设置', (tester) async {
     await pumpPage(tester);
 
     expect(find.text('字体设置'), findsOneWidget);
     expect(find.text('未设置（跟随系统默认字体）'), findsOneWidget);
 
+    // [R55 ⑤] 通用组顺序对齐参考版 3.26.19：纯黑深色模式 → 字体设置 →
+    // 主题风格（配色风格）→ 切换图标 → 字体大小 → 主题管理 → 背景图片
     final fontSettingY = tester.getTopLeft(find.text('字体设置')).dy;
-    expect(fontSettingY, greaterThan(tester.getTopLeft(find.text('主题管理')).dy));
-    expect(fontSettingY, lessThan(tester.getTopLeft(find.text('导出主题')).dy));
+    expect(
+      fontSettingY,
+      greaterThan(tester.getTopLeft(find.text('纯黑深色模式')).dy),
+    );
+    expect(fontSettingY, lessThan(tester.getTopLeft(find.text('主题管理')).dy));
   });
 
   testWidgets('已设置状态显示字体文件名', (tester) async {

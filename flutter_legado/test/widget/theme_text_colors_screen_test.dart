@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/constants/pref_keys.dart';
 import 'package:flutter_legado/src/providers/theme/theme_colors_notifier.dart';
+import 'package:flutter_legado/src/screens/custom_theme_screen.dart';
 import 'package:flutter_legado/src/screens/theme_config_screen.dart';
 import 'package:flutter_legado/src/theme/app_theme.dart';
 import 'package:flutter_legado/src/theme/md3_colors.dart';
@@ -52,7 +53,13 @@ void main() {
 
   /// 与生产 app.dart 同构：MaterialApp 的主题由 themeColorsProvider 解析，
   /// 字体色改变会真实驱动 ColorScheme 重建。
-  Widget wrap({ThemeMode themeMode = ThemeMode.system}) {
+  ///
+  /// [R55 ⑤] 自定义主题白天/夜间两区已迁至 CustomThemeScreen，默认挂载该页；
+  /// 需验证外观主页（主题管理）时传 home: const ThemeConfigScreen()。
+  Widget wrap({
+    ThemeMode themeMode = ThemeMode.system,
+    Widget home = const CustomThemeScreen(),
+  }) {
     return UncontrolledProviderScope(
       container: container,
       child: Consumer(
@@ -72,7 +79,7 @@ void main() {
             theme: themeFor(Brightness.light),
             darkTheme: themeFor(Brightness.dark),
             themeMode: themeMode,
-            home: const ThemeConfigScreen(),
+            home: home,
           );
         },
       ),
@@ -82,8 +89,9 @@ void main() {
   Future<void> pumpPage(
     WidgetTester tester, {
     ThemeMode themeMode = ThemeMode.system,
+    Widget home = const CustomThemeScreen(),
   }) async {
-    await tester.pumpWidget(wrap(themeMode: themeMode));
+    await tester.pumpWidget(wrap(themeMode: themeMode, home: home));
     await tester.pumpAndSettle();
   }
 
@@ -265,7 +273,7 @@ void main() {
         },
       ]),
     });
-    await pumpPage(tester);
+    await pumpPage(tester, home: const ThemeConfigScreen());
 
     await scrollTo(tester, find.text('主题管理'));
     await tester.tap(find.text('主题管理'));
@@ -407,12 +415,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(themeColorsProvider).primaryTextColor, 0);
 
-    await tester.dragUntilVisible(
-      find.text('主题管理'),
-      find.byType(ListView).first,
-      const Offset(0, 300),
-    );
-    await tester.pumpAndSettle();
+    // 切回外观主页（CustomThemeScreen 无主题管理入口）应用保存项
+    await pumpPage(tester, home: const ThemeConfigScreen());
+    await scrollTo(tester, find.text('主题管理'));
     await tester.tap(find.text('主题管理'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('theme-config-item-0')));

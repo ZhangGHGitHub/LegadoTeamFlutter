@@ -49,6 +49,7 @@ import '../utils/multi_pane_layout.dart';
 import '../widgets/eye_protection_config_sheet.dart';
 import '../widgets/ios_widgets.dart';
 import '../widgets/setting_slider_row.dart';
+import 'custom_theme_screen.dart';
 import 'main_navigation_settings_sheet.dart';
 
 /// 主题设置页面（对齐原版 ThemeConfigFragment）
@@ -88,8 +89,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
   // ===== 日间/夜间组状态 =====
   String _bgImage = '';
   String _bgImageNight = '';
-  bool _transparentNavBar = false;
-  bool _transparentNavBarNight = false;
 
   /// 启动图标可选值（对齐原版 arrays.xml icon_names）
   static const _launcherIcons = [
@@ -112,12 +111,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
     AppStrings.launcherIcon5,
     AppStrings.launcherIcon6,
   ];
-
-  /// Android 专属项统一灰字标注（与阅读设置面板刘海项先例一致）
-  static String get _androidOnly => AppStrings.androidOnlyLabel;
-
-  /// [批13] 字体色行副标题：提示与动态取色叠加时的对比度风险（不改映射）
-  static String get _fontColorHint => AppStrings.fontColorDynamicHint;
 
   @override
   void initState() {
@@ -158,14 +151,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
     );
     final bgImage = await _settings.getStringPref(PrefKeys.bgImage);
     final bgImageNight = await _settings.getStringPref(PrefKeys.bgImageN);
-    final transparentNavBar = await _settings.getBoolPref(
-      PrefKeys.transparentNavBar,
-      defaultValue: false,
-    );
-    final transparentNavBarNight = await _settings.getBoolPref(
-      PrefKeys.transparentNavBarNight,
-      defaultValue: false,
-    );
     // [P2.4] 低成本孤儿清理：删除 theme_backgrounds 四个槽位
     // （large_light/large_dark/item_light/item_dark）下未被引用的自有图片与
     // 中断残留 tmp（[设置批2b-1b-2b] 起包含项目图槽位）；非自有命名不动。
@@ -246,8 +231,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
       _wallpaperColorAutoUpdate = wallpaperColorAutoUpdate;
       _bgImage = bgImage;
       _bgImageNight = bgImageNight;
-      _transparentNavBar = transparentNavBar;
-      _transparentNavBarNight = transparentNavBarNight;
       _loading = false;
     });
   }
@@ -690,11 +673,263 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
     );
   }
 
+  /// [R55 ⑤] 参考版「主界面」的「顶栏与底栏」跳转卡：把我方原 7 行顶栏/
+  /// 底栏配置（顶栏按钮样式/合并顶栏/大顶栏/顶栏不透明度/显示底栏/悬浮底栏/
+  /// 底栏不透明度）收进一个对话框，功能全部保留。
+  Future<void> _showTopBottomBarDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final ui = ref.watch(uiSettingsProvider);
+          final notifier = ref.read(uiSettingsProvider.notifier);
+          return AlertDialog(
+            title: Text(AppStrings.topBottomBar),
+            contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+            content: SizedBox(
+              width: 360,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IosListTile(
+                      title: AppStrings.topBarButtonStyle,
+                      subtitle: _topBarStyleLabel(ui.topBarButtonStyle),
+                      onTap: _showTopBarStylePicker,
+                    ),
+                    SettingSwitchRow(
+                      title: AppStrings.mergeTopBarButtons,
+                      subtitle: AppStrings.topBarCapsuleDesc,
+                      value: ui.mergeTopBarActions,
+                      onChanged: notifier.setMergeTopBarActions,
+                    ),
+                    SettingSwitchRow(
+                      title: AppStrings.largeTopBar,
+                      subtitle: AppStrings.largeTopBarDesc,
+                      value: ui.useFlexibleTopAppBar,
+                      onChanged: notifier.setUseFlexibleTopAppBar,
+                    ),
+                    IosListTile(
+                      title: AppStrings.topBarOpacity,
+                      subtitle: AppStrings.currentPercent(ui.topBarOpacity),
+                      onTap: _showTopBarOpacityDialog,
+                    ),
+                    SettingSwitchRow(
+                      title: AppStrings.showBottomBar,
+                      subtitle: AppStrings.showBottomBarDesc,
+                      value: ui.showBottomView,
+                      onChanged: notifier.setShowBottomView,
+                    ),
+                    SettingSwitchRow(
+                      title: AppStrings.floatingBottomBarSection,
+                      subtitle: AppStrings.floatingBottomBarSectionDesc,
+                      value: ui.useFloatingBottomBar,
+                      onChanged: notifier.setUseFloatingBottomBar,
+                    ),
+                    IosListTile(
+                      title: AppStrings.bottomBarOpacity,
+                      subtitle: AppStrings.currentPercent(ui.bottomBarOpacity),
+                      onTap: _showBottomBarOpacityDialog,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(AppStrings.modeOff),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// [R55 ⑤] 参考版「背景图片」无标题跳转卡：日/夜全局背景图 + 背景虚化。
+  Future<void> _showAppBackgroundSheet() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final ui = ref.watch(uiSettingsProvider);
+          final notifier = ref.read(uiSettingsProvider.notifier);
+          return AlertDialog(
+            title: Text(AppStrings.backgroundImages),
+            contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+            content: SizedBox(
+              width: 360,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IosListTile(
+                      title: AppStrings.backgroundImageDay,
+                      subtitle: _bgImage.isEmpty
+                          ? AppStrings.notSetLabel
+                          : _bgImage,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _showBgImageDialog(PrefKeys.bgImage);
+                      },
+                    ),
+                    IosListTile(
+                      title: AppStrings.backgroundImageNight,
+                      subtitle: _bgImageNight.isEmpty
+                          ? AppStrings.notSetLabel
+                          : _bgImageNight,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _showBgImageDialog(PrefKeys.bgImageN);
+                      },
+                    ),
+                    SettingSliderRow(
+                      title: AppStrings.backgroundBlurDay,
+                      subtitle: AppStrings.backgroundBlurDesc,
+                      value: ui.bgImageBlurring,
+                      min: 0,
+                      max: 100,
+                      onChanged: (v) =>
+                          notifier.setBgImageBlurring(night: false, value: v),
+                    ),
+                    SettingSliderRow(
+                      title: AppStrings.backgroundBlurNight,
+                      subtitle: AppStrings.backgroundBlurDesc,
+                      value: ui.bgImageDarkBlurring,
+                      min: 0,
+                      max: 100,
+                      onChanged: (v) =>
+                          notifier.setBgImageBlurring(night: true, value: v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(AppStrings.modeOff),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// [R55 ⑤] 页尾「恢复默认主题配置」（对齐参考版 3.26.19）：重置外观页
+  /// 设置（主题模式/调色板/布局/容器/模糊/自定义颜色/全局背景图/应用字体/
+  /// 沉浸式栏/启动图标），不影响已保存主题与封面。
+  Future<void> _resetThemeConfig() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(AppStrings.resetThemeConfig),
+        content: Text(AppStrings.resetThemeConfigConfirm),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(AppStrings.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('theme-config-reset-confirm'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(AppStrings.resetLabel),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final themeNotifier = ref.read(themeNotifierProvider.notifier);
+    final uiNotifier = ref.read(uiSettingsProvider.notifier);
+    final colorsNotifier = ref.read(themeColorsProvider.notifier);
+    await themeNotifier.setThemeMode(ThemeMode.system);
+    await themeNotifier.setPaletteId(Md3Palettes.defaultId);
+    await themeNotifier.setFontScale(0);
+    await colorsNotifier.applyColors({
+      for (final key in _themeColorKeys) key: null,
+    });
+    await colorsNotifier.setBgImage(day: '');
+    await colorsNotifier.setBgImage(night: '');
+    await uiNotifier.setWallpaperColorFollow(false);
+    await uiNotifier.setThemeAmoled(false);
+    await uiNotifier.setThemeStyle('none');
+    await uiNotifier.setThemeContrastLevel('0.0');
+    await uiNotifier.setEnableBlur(false);
+    await uiNotifier.setTopBarBlurRadius(24);
+    await uiNotifier.setTopBarBlurAlpha(73);
+    await uiNotifier.setBottomBarBlurRadius(8);
+    await uiNotifier.setBottomBarBlurAlpha(40);
+    await uiNotifier.setContainerOpacity(100);
+    await uiNotifier.setAppColumnBackgroundOpacity(100);
+    await uiNotifier.setEnableContainerBackgroundImage(false);
+    await uiNotifier.setLargeContainerBackgroundImage(
+      night: false,
+      storedPath: '',
+    );
+    await uiNotifier.setLargeContainerBackgroundImage(
+      night: true,
+      storedPath: '',
+    );
+    await uiNotifier.setItemBackgroundImage(night: false, storedPath: '');
+    await uiNotifier.setItemBackgroundImage(night: true, storedPath: '');
+    await uiNotifier.setBgImageBlurring(night: false, value: 0);
+    await uiNotifier.setBgImageBlurring(night: true, value: 0);
+    await uiNotifier.setGlassCardBackgroundOpacity(100);
+    await uiNotifier.setDisableSplicedColumnGroupCornerRadius(false);
+    await uiNotifier.setOverrideBaseCardCornerRadius(false);
+    await uiNotifier.setBaseCardCornerRadius(16);
+    await uiNotifier.setOverrideBaseCardBorder(false);
+    await uiNotifier.setBaseCardBorderWidth(1);
+    await uiNotifier.setBaseCardBorderColor(0);
+    await uiNotifier.setBaseCardBorderColorNight(0);
+    await uiNotifier.setEnableItemDivider(false);
+    await uiNotifier.setItemDividerWidth(1);
+    await uiNotifier.setItemDividerLength(80);
+    await uiNotifier.setItemDividerColor(0);
+    await uiNotifier.setTopBarButtonStyle(TopBarButtonStyle.tonal);
+    await uiNotifier.setMergeTopBarActions(false);
+    await uiNotifier.setUseFlexibleTopAppBar(true);
+    await uiNotifier.setTopBarOpacity(100);
+    await uiNotifier.setLabelVisibilityMode(BottomBarLabelMode.auto);
+    await uiNotifier.setBottomBarOpacity(100);
+    await uiNotifier.setUseFloatingBottomBar(false);
+    await uiNotifier.setShowBottomView(true);
+    await uiNotifier.setTabletInterface(TabletInterfaceMode.auto);
+    await uiNotifier.setMultiPaneMode(MultiPaneMode.auto);
+    await uiNotifier.setBookInfoFollowCoverColor(true);
+    await uiNotifier.setBookInfoCoverBackground(
+      isDefaultCover: false,
+      value: 'on',
+    );
+    await uiNotifier.setBookInfoCoverBackground(
+      isDefaultCover: true,
+      value: 'on',
+    );
+    await ref.read(appFontProvider.notifier).clear();
+    await ref.read(systemBarProvider.notifier).setTransparentStatusBar(true);
+    await ref.read(systemBarProvider.notifier).setImmNavigationBar(true);
+    await _settings.setIntPref(PrefKeys.barElevation, 0);
+    await _settings.setStringPref(PrefKeys.launcherIcon, 'iconMain');
+    if (!mounted) return;
+    setState(() {
+      _bgImage = '';
+      _bgImageNight = '';
+      _wallpaperColorFollow = false;
+      _wallpaperColorAutoUpdate = true;
+      _transparentStatusBar = true;
+      _immNavigationBar = true;
+      _barElevation = 0;
+      _launcherIcon = 'iconMain';
+    });
+    _toast(AppStrings.resetThemeConfigSuccess);
+  }
+
   @override
   Widget build(BuildContext context) {
     final themeState = ref.watch(themeNotifierProvider);
     final themeNotifier = ref.read(themeNotifierProvider.notifier);
-    final colors = ref.watch(themeColorsProvider);
     final ui = ref.watch(uiSettingsProvider);
     // [应用字体入口 2026-11-11] 应用界面字体状态（与阅读正文字体分离）
     final appFont = ref.watch(appFontProvider);
@@ -789,36 +1024,15 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                       ),
                     ],
                   ),
-                  // === 分组 2「主题引擎」（我方 MD3 参数化：paletteStyle +
-                  // 对比度；参考版无对应分组——参考"主题风格"=compose 引擎
-                  // 开关，属参考独有，仅登记不实现）。[队列⑦c A3] AMOLED 纯黑
-                  // 移出本组，改入通用组首位（对齐参考 纯黑深色模式 首位） ===
-                  IosSectionHeader(AppStrings.themeEngine),
-                  IosGroup(
-                    children: [
-                      IosListTile(
-                        title: AppStrings.colorStyle,
-                        subtitle: _styleLabel(ui.themeStyle),
-                        onTap: _showThemeStylePicker,
-                      ),
-                      if (ui.themeStyle != 'none')
-                        IosListTile(
-                          title: AppStrings.contrast,
-                          subtitle: _contrastLabel(ui.themeContrastLevel),
-                          onTap: _showContrastPicker,
-                        ),
-                    ],
-                  ),
+                  // === [R55 ⑤] 「主题引擎」原分区并入下方无标题通用组（对齐参考
+                  // 版 3.26.19 仅 6 个分区标题；配色风格/对比度保留在「主题风格」
+                  // 相邻位置，功能不丢）。原分组 2 标题移除 ===
 
                   // === 分组 3 通用（无分组标题，对齐参考版未分组通用组；
-                  // 参考顺序 纯黑→切换图标→字体大小→主题管理→字体设置→
-                  // 背景图片；字体设置已实现（2026-11-11，独立应用字体，
-                  // 不影响阅读正文）；参考独有 自定义颜色/compose 引擎/
-                  // 预见性返回手势仍仅登记不实现） ===
-                  // [队列⑦c A3] 通用组排序：纯黑深色模式（自主题引擎移入，
-                  // 对齐参考 纯黑 首位）→ 切换图标 → 字体大小 → 主题管理
-                  // （原主题列表改名）→ 导出/导入主题（原顶部分区并入）→ 其余
-                  // 我方项保持原有相对顺序
+                  // [R55 ⑤] 顺序对齐参考版：纯黑深色模式 → 字体设置 →
+                  // 主题风格（我方配色风格/对比度）→ 切换图标 → 字体大小 →
+                  // 主题管理 → 背景图片；其后保留我方独有能力（导出/导入、
+                  // 启动界面样式、沉浸式栏、底栏图集、跟随壁纸配色） ===
                   IosGroup(
                     children: [
                       // 纯黑深色模式（参考 pure_black=纯黑深色模式；原"AMOLED
@@ -831,6 +1045,26 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                             .read(uiSettingsProvider.notifier)
                             .setThemeAmoled(v),
                       ),
+                      // 字体设置（参考版外观页「字体设置」，位于纯黑之后、
+                      // 主题风格之前；日/夜共用，仅影响 App 界面文字）
+                      IosListTile(
+                        title: AppStrings.fontSettings,
+                        subtitle: _appFontSubtitle(appFont),
+                        onTap: _showAppFontDialog,
+                      ),
+                      // [R55 ⑤] 主题风格（参考 compose_engine；我方配色风格 +
+                      // 对比度，原「主题引擎」分区的两行，保留入口不丢功能）
+                      IosListTile(
+                        title: AppStrings.colorStyle,
+                        subtitle: _styleLabel(ui.themeStyle),
+                        onTap: _showThemeStylePicker,
+                      ),
+                      if (ui.themeStyle != 'none')
+                        IosListTile(
+                          title: AppStrings.contrast,
+                          subtitle: _contrastLabel(ui.themeContrastLevel),
+                          onTap: _showContrastPicker,
+                        ),
                       // 切换图标（参考 change_icon=切换图标，摘要
                       // change_icon_summary=切换软件显示在桌面的图标；
                       // Android/iOS 支持，Windows 等桌面端整项隐藏）
@@ -856,19 +1090,19 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                         ),
                       ),
                       // 主题管理（参考 theme_pack=主题管理；原"主题列表"改名，
-                      // 副标题保留；参考完整主题包管理屏属参考独有，仅登记）
+                      // 副标题保留；[R55 ⑤] 对话框内新增「自定义主题」入口）
                       IosListTile(
                         title: AppStrings.themeManagement,
                         subtitle: AppStrings.themeManagementDesc,
                         onTap: _showThemeListDialog,
                       ),
-                      // 字体设置（参考版外观页「字体设置」，位于主题管理之后、
-                      // 背景图片之前；日/夜共用，仅影响 App 界面文字。参考版
-                      // 与阅读正文字体分离——正文仍由阅读设置/字体页管理）
+                      // [R55 ⑤] 背景图片（参考版无标题跳转卡「背景图片」：
+                      // 日/夜全局背景图 + 背景虚化，面板内复用既有能力）
                       IosListTile(
-                        title: AppStrings.fontSettings,
-                        subtitle: _appFontSubtitle(appFont),
-                        onTap: _showAppFontDialog,
+                        icon: Symbols.wallpaper_rounded,
+                        title: AppStrings.backgroundImages,
+                        subtitle: AppStrings.backgroundImageDesc,
+                        onTap: _showAppBackgroundSheet,
                       ),
                       // 导出/导入主题（[B3-C1 A3] 复用 ThemeColorsNotifier +
                       // ThemeNotifier，全部经主题槽位，无硬编码色值）
@@ -977,52 +1211,15 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                         subtitle: AppStrings.homeAndNavigationDesc,
                         onTap: () => MainNavigationSettingsSheet.show(context),
                       ),
+                      // [R55 ⑤] 参考版「主界面」仅 6 项，其中「顶栏与底栏」
+                      // 为单张跳转卡（TopBottomBarSettingsSheet）。我方将原
+                      // 顶栏按钮样式/合并顶栏/大顶栏/顶栏不透明度/显示底栏/
+                      // 悬浮底栏/底栏不透明度 7 行收进同一「顶栏与底栏」对话框，
+                      // 现有功能全部保留（收进对话框，不删除）。
                       IosListTile(
-                        title: AppStrings.topBarButtonStyle,
-                        subtitle: _topBarStyleLabel(ui.topBarButtonStyle),
-                        onTap: _showTopBarStylePicker,
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.mergeTopBarButtons,
-                        subtitle: AppStrings.topBarCapsuleDesc,
-                        value: ui.mergeTopBarActions,
-                        onChanged: (v) => ref
-                            .read(uiSettingsProvider.notifier)
-                            .setMergeTopBarActions(v),
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.largeTopBar,
-                        subtitle: AppStrings.largeTopBarDesc,
-                        value: ui.useFlexibleTopAppBar,
-                        onChanged: (v) => ref
-                            .read(uiSettingsProvider.notifier)
-                            .setUseFlexibleTopAppBar(v),
-                      ),
-                      IosListTile(
-                        title: AppStrings.topBarOpacity,
-                        subtitle: AppStrings.currentPercent(ui.topBarOpacity),
-                        onTap: _showTopBarOpacityDialog,
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.showBottomBar,
-                        subtitle: AppStrings.showBottomBarDesc,
-                        value: ui.showBottomView,
-                        onChanged: (v) => ref
-                            .read(uiSettingsProvider.notifier)
-                            .setShowBottomView(v),
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.floatingBottomBarSection,
-                        subtitle: AppStrings.floatingBottomBarSectionDesc,
-                        value: ui.useFloatingBottomBar,
-                        onChanged: (v) => ref
-                            .read(uiSettingsProvider.notifier)
-                            .setUseFloatingBottomBar(v),
-                      ),
-                      IosListTile(
-                        title: AppStrings.bottomBarOpacity,
-                        subtitle: AppStrings.currentPercent(ui.bottomBarOpacity),
-                        onTap: _showBottomBarOpacityDialog,
+                        title: AppStrings.topBottomBar,
+                        subtitle: AppStrings.topBottomBarDesc,
+                        onTap: _showTopBottomBarDialog,
                       ),
                       // 大屏导航形态（参考 main_activity 组 tabletInterface=平板界面；
                       // 四档 自动/始终/仅横屏/关闭）
@@ -1129,6 +1326,46 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                             ),
                           ),
                         ],
+                      ],
+                    ],
+                  ),
+
+                  // === 分组 7「模糊效果」（参考 R.string.blur_effects=模糊效果；
+                  // [队列⑦c A3] 原"毛玻璃"改组名对齐参考；我方 启用毛玻璃 +
+                  // 顶栏/悬浮底栏模糊参数，参考 启用控件模糊/启用渐变模糊 开关
+                  // 结构属参考独有，仅登记；默认关——低端机掉帧保护） ===
+                  IosSectionHeader(AppStrings.blurEffectsSection),
+                  // [B3-C1 A6] 每区独立圆角卡（IosGroup 卡片模式）
+                  IosGroup(
+                    children: [
+                      SettingSwitchRow(
+                        title: AppStrings.enableBlur,
+                        subtitle: AppStrings.enableBlurDesc,
+                        value: ui.enableBlur,
+                        onChanged: (v) => ref
+                            .read(uiSettingsProvider.notifier)
+                            .setEnableBlur(v),
+                      ),
+                      // [R55 ⑤] 对齐参考版 AnimatedVisibility(enableBlur)：关闭时
+                      // 仅显示总开关（参考 1 项）；开启后才展开顶栏/悬浮底栏模糊
+                      // 参数（我方保留能力，不删除）。
+                      if (ui.enableBlur) ...[
+                        IosListTile(
+                          title: AppStrings.topBarBlur,
+                          subtitle: AppStrings.blurDetailValue(
+                            ui.topBarBlurRadius,
+                            ui.topBarBlurAlpha,
+                          ),
+                          onTap: _showTopBarBlurDialog,
+                        ),
+                        IosListTile(
+                          title: AppStrings.floatingBottomBarBlur,
+                          subtitle: AppStrings.blurDetailValue(
+                            ui.bottomBarBlurRadius,
+                            ui.bottomBarBlurAlpha,
+                          ),
+                          onTap: _showBottomBarBlurDialog,
+                        ),
                       ],
                     ],
                   ),
@@ -1434,222 +1671,24 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                     ],
                   ),
 
-                  // === 分组 7「模糊效果」（参考 R.string.blur_effects=模糊效果；
-                  // [队列⑦c A3] 原"毛玻璃"改组名对齐参考；我方 启用毛玻璃 +
-                  // 顶栏/悬浮底栏模糊参数，参考 启用控件模糊/启用渐变模糊 开关
-                  // 结构属参考独有，仅登记；默认关——低端机掉帧保护） ===
-                  IosSectionHeader(AppStrings.blurEffectsSection),
-                  // [B3-C1 A6] 每区独立圆角卡（IosGroup 卡片模式）
-                  IosGroup(
-                    children: [
-                      SettingSwitchRow(
-                        title: AppStrings.enableBlur,
-                        subtitle: AppStrings.enableBlurDesc,
-                        value: ui.enableBlur,
-                        onChanged: (v) => ref
-                            .read(uiSettingsProvider.notifier)
-                            .setEnableBlur(v),
-                      ),
-                      IosListTile(
-                        title: AppStrings.topBarBlur,
-                        subtitle: ui.enableBlur
-                            ? AppStrings.blurDetailValue(ui.topBarBlurRadius, ui.topBarBlurAlpha)
-                            : AppStrings.enableBlurFirst,
-                        onTap: ui.enableBlur ? _showTopBarBlurDialog : null,
-                      ),
-                      IosListTile(
-                        title: AppStrings.floatingBottomBarBlur,
-                        subtitle: ui.enableBlur
-                            ? AppStrings.blurDetailValue(
-                              ui.bottomBarBlurRadius,
-                              ui.bottomBarBlurAlpha,
-                            )
-                            : AppStrings.enableBlurFirst,
-                        onTap: ui.enableBlur ? _showBottomBarBlurDialog : null,
-                      ),
-                    ],
-                  ),
+                  // === [R55 ⑤] 自定义主题·白天/夜间两区已迁至独立子页
+                  // CustomThemeScreen（参考版 3.26.19 外观页仅 6 分区；自定义
+                  // 主题色从「主题管理」→「自定义主题」入口进入） ===
 
-                  // === 自定义主题·白天（对齐原版 day category，themeConfigList
-                  // 功能完整保留——UI_MD3_PLAN.md 第九节） ===
-                  IosSectionHeader(AppStrings.customThemeDay),
-                  // [B3-C1 A6] 每区独立圆角卡（IosGroup 卡片模式）
+                  // === 页尾「恢复默认主题配置」（参考版 3.26.19 页尾独立卡；
+                  // 恢复外观页设置，不影响已保存主题和封面） ===
                   IosGroup(
                     children: [
-                      _colorTile(PrefKeys.cPrimary, AppStrings.primaryColor, colors),
-                      _colorTile(PrefKeys.cAccent, AppStrings.accentColor, colors),
-                      // [批13] 字体色两行：顺序对齐参考 CustomThemeScreen
-                      // CustomColorSettings（主题色→次要主题色→主要字体色→
-                      // 次要字体色→背景色→标签容器色）。第 6 槽我方是底部
-                      // 操作栏色、参考是标签容器色，构成不同见状态类注释。
-                      _colorTile(
-                        PrefKeys.cPrimaryText,
-                        AppStrings.primaryTextColor,
-                        colors,
-                        subtitle: _fontColorHint,
-                      ),
-                      _colorTile(
-                        PrefKeys.cSecondaryText,
-                        AppStrings.secondaryTextColor,
-                        colors,
-                        subtitle: _fontColorHint,
-                      ),
-                      _colorTile(
-                        PrefKeys.cBackground,
-                        AppStrings.bgColor,
-                        colors,
-                        isBackground: true,
-                      ),
-                      _colorTile(PrefKeys.cBBackground, AppStrings.navBarColor, colors),
                       IosListTile(
-                        icon: Symbols.wallpaper_rounded,
-                        title: AppStrings.backgroundImages,
-                        subtitle: _bgImage.isEmpty ? AppStrings.notSetLabel : _bgImage,
-                        onTap: () => _showBgImageDialog(PrefKeys.bgImage),
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.transparentNavBar,
-                        subtitle: _androidOnly,
-                        value: _transparentNavBar,
-                        onChanged: (v) {
-                          setState(() => _transparentNavBar = v);
-                          _settings.setBoolPref(PrefKeys.transparentNavBar, v);
-                        },
-                      ),
-                      IosListTile(
-                        icon: Symbols.save_rounded,
-                        title: AppStrings.saveDayTheme,
-                        subtitle: AppStrings.saveDayThemeDesc,
-                        onTap: () => _saveTheme(isNight: false),
+                        title: AppStrings.resetThemeConfig,
+                        subtitle: AppStrings.resetThemeConfigDesc,
+                        onTap: _resetThemeConfig,
                       ),
                     ],
                   ),
-
-                  // === 自定义主题·夜间（对齐原版 night category）===
-                  IosSectionHeader(AppStrings.customThemeNight),
-                  // [B3-C1 A6] 每区独立圆角卡（IosGroup 卡片模式）
-                  IosGroup(
-                    children: [
-                      _colorTile(
-                        PrefKeys.cNPrimary,
-                        AppStrings.primaryColor,
-                        colors,
-                        isNight: true,
-                      ),
-                      _colorTile(
-                        PrefKeys.cNAccent,
-                        AppStrings.accentColor,
-                        colors,
-                        isNight: true,
-                      ),
-                      // [批13] 夜间字体色为 0 时逐字段继承日间（不改写偏好值，
-                      // 由 ThemeColorsState 解析），行内仍显示「默认」以便用户
-                      // 显式选择夜间独立值
-                      _colorTile(
-                        PrefKeys.cNPrimaryText,
-                        AppStrings.primaryTextColor,
-                        colors,
-                        isNight: true,
-                        subtitle: _fontColorHint,
-                      ),
-                      _colorTile(
-                        PrefKeys.cNSecondaryText,
-                        AppStrings.secondaryTextColor,
-                        colors,
-                        isNight: true,
-                        subtitle: _fontColorHint,
-                      ),
-                      _colorTile(
-                        PrefKeys.cNBackground,
-                        AppStrings.bgColor,
-                        colors,
-                        isNight: true,
-                        isBackground: true,
-                      ),
-                      _colorTile(
-                        PrefKeys.cNBBackground,
-                        AppStrings.navBarColor,
-                        colors,
-                        isNight: true,
-                      ),
-                      IosListTile(
-                        icon: Symbols.wallpaper_rounded,
-                        title: AppStrings.backgroundImages,
-                        subtitle: _bgImageNight.isEmpty ? AppStrings.notSetLabel : _bgImageNight,
-                        onTap: () => _showBgImageDialog(PrefKeys.bgImageN),
-                      ),
-                      SettingSwitchRow(
-                        title: AppStrings.transparentNavBar,
-                        subtitle: _androidOnly,
-                        value: _transparentNavBarNight,
-                        onChanged: (v) {
-                          setState(() => _transparentNavBarNight = v);
-                          _settings.setBoolPref(
-                            PrefKeys.transparentNavBarNight,
-                            v,
-                          );
-                        },
-                      ),
-                      IosListTile(
-                        icon: Symbols.save_rounded,
-                        title: AppStrings.saveNightTheme,
-                        subtitle: AppStrings.saveNightThemeDesc,
-                        onTap: () => _saveTheme(isNight: true),
-                      ),
-                    ],
-                  ),
-                  IosSectionFooter(AppStrings.bgImageWallpaperFooter),
                 ],
               ),
             ),
-    );
-  }
-
-  /// 颜色配置行（值为空时显示"默认"，否则显示色块）
-  ///
-  /// [批13] 0 与 null 都按「未设置」展示：字体色槽位以 0 表示未设置
-  /// （参考版重置写透明 #00000000），旧备份/参考版备份里的 0 值不应被
-  /// 画成透明色块。每行带 `theme-color-<key>` ValueKey 便于测试定位。
-  Widget _colorTile(
-    String key,
-    String title,
-    ThemeColorsState colors, {
-    bool isNight = false,
-    bool isBackground = false,
-    String? subtitle,
-  }) {
-    final value = colors.valueOf(key);
-    final isUnset = value == null || value == 0;
-    return IosListTile(
-      key: ValueKey('theme-color-$key'),
-      icon: Symbols.palette_rounded,
-      title: title,
-      subtitle: subtitle,
-      value: isUnset ? AppStrings.defaultLabel : null,
-      trailing: isUnset
-          ? null
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: Color(value),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-      onTap: () => _showColorPicker(
-        key,
-        title,
-        isNight: isNight,
-        isBackground: isBackground,
-      ),
     );
   }
 
@@ -1689,8 +1728,8 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
 
   /// 卡片边框/分隔线颜色选择（预设色板 + HEX 输入 + 恢复默认=0）
   ///
-  /// 与 [_showColorPicker] 同源色板，但结果写回 UiSettings（而非
-  /// ThemeColorsNotifier），0 表示跟随主题/默认色。HEX 支持
+  /// 与自定义主题子页（CustomThemeScreen）同源色板，但结果写回 UiSettings
+  /// （而非 ThemeColorsNotifier），0 表示跟随主题/默认色。HEX 支持
   /// `#RRGGBB`/`#AARRGGBB`（# 可省略），非法输入禁用确定并提示。
   Future<void> _showContainerColorPicker({
     required String title,
@@ -1709,80 +1748,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
     );
     if (selected == null || !mounted) return;
     await onSelected(selected);
-  }
-
-  /// 预设色板选择器（对齐原版 ColorPreference preset 对话框 + 背景明暗校验）
-  Future<void> _showColorPicker(
-    String key,
-    String title, {
-    required bool isNight,
-    required bool isBackground,
-  }) async {
-    final selected = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: 300,
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final c in kContainerColorPresets)
-                InkWell(
-                  // [批13] 稳定 Key 供 widget 测试点选真实色值
-                  key: ValueKey('theme-color-preset-$c'),
-                  onTap: () => Navigator.pop(ctx, c),
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: Color(c),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Theme.of(ctx).colorScheme.outlineVariant,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          // 对齐原版长按恢复默认：清除自定义值
-          TextButton(
-            onPressed: () {
-              ref.read(themeColorsProvider.notifier).setColor(key, null);
-              Navigator.pop(ctx);
-            },
-            child: Text(AppStrings.restoreDefault),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(AppStrings.cancel),
-          ),
-        ],
-      ),
-    );
-    // [UI-fix v2.0.5 | 2026-08-08] 异步对话框返回后统一补 mounted 防护，
-    // 避免页面已销毁时继续使用 ref/setState — Qoder
-    if (selected == null || !mounted) return;
-    // 对齐原版 onColorSelected 背景明暗校验（白天背景过暗/夜间背景过亮拒绝）
-    if (isBackground) {
-      final isLight =
-          ThemeData.estimateBrightnessForColor(Color(selected)) ==
-          Brightness.light;
-      if (!isNight && !isLight) {
-        _toast(AppStrings.dayBgTooDark);
-        return;
-      }
-      if (isNight && isLight) {
-        _toast(AppStrings.nightBgTooBright);
-        return;
-      }
-    }
-    await ref.read(themeColorsProvider.notifier).setColor(key, selected);
   }
 
   /// 启动图标选择（对齐原版 launcherIcon ListPreference，仅 Android 生效）
@@ -2007,6 +1972,20 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
                   ),
           ),
           actions: [
+            // [R55 ⑤] 自定义主题子页入口（原外观页 自定义主题·白天/夜间 两区
+            // 迁至 CustomThemeScreen，功能与入口保留在「主题管理」对话框）
+            TextButton(
+              key: const ValueKey('theme-config-custom-theme'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const CustomThemeScreen(),
+                  ),
+                );
+              },
+              child: Text(AppStrings.customThemeTitle),
+            ),
             TextButton(
               key: const ValueKey('theme-package-import'),
               onPressed: () => _importThemePackage(list, setDialogState),
@@ -2135,54 +2114,6 @@ class _ThemeConfigScreenState extends ConsumerState<ThemeConfigScreen> {
     if (raw is! String || raw.isEmpty) return null;
     if (!ThemeBackgroundImageStore.isUsableSync(raw)) return null;
     return ThemeBackgroundImageStore.resolveSync(raw);
-  }
-
-  /// 保存当前日/夜颜色为命名主题（对齐原版 saveDayTheme/saveNightTheme）
-  Future<void> _saveTheme({required bool isNight}) async {
-    final controller = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isNight ? AppStrings.saveNightTheme : AppStrings.saveDayTheme),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(hintText: AppStrings.themeName),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(AppStrings.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: Text(AppStrings.confirm),
-          ),
-        ],
-      ),
-    );
-    if (name == null || name.isEmpty || !mounted) return;
-    final colors = ref.read(themeColorsProvider);
-    final list = await _loadThemeList();
-    list.add({
-      'name': name,
-      'isNight': isNight,
-      'primary': isNight ? colors.primaryNight : colors.primary,
-      'accent': isNight ? colors.accentNight : colors.accent,
-      'background': isNight ? colors.backgroundNight : colors.background,
-      'bottomBackground': isNight
-          ? colors.bottomBackgroundNight
-          : colors.bottomBackground,
-      // [批13] 字体色槽位以 0 落盘（0=未设置，对齐参考版语义与导入兼容）
-      'primaryText': isNight
-          ? colors.primaryTextColorNight
-          : colors.primaryTextColor,
-      'secondaryText': isNight
-          ? colors.secondaryTextColorNight
-          : colors.secondaryTextColor,
-    });
-    await _settings.setStringPref(_themeListKey, jsonEncode(list));
-    _toast(AppStrings.themeSavedNamed(name));
   }
 
   // ===== [批14 | 全栈工程师 + UI] 主题包 zip：单条导出 / 导入 =====
