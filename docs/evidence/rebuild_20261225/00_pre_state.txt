@@ -1,0 +1,12 @@
+== arm64-v8a ==
+a3cb757827d884f33dfa5f74d7e96ddde0d053b8d9427a660a7ac194076de0e6 *flutter_legado/android/app/src/main/jniLibs/arm64-v8a/liblegado_ffi.so
+2026-12-25 02:46:46.184676400 +0800 55127360
+{"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-25T02:48:14.3716812+08:00","rustFingerprint":"2c28da5e37d27f3523217e6f5978b95c424614bf4988e94a4bf6489e57870994"}
+== armeabi-v7a ==
+55cd64c89bd9981da50d07a23d8bfa4011ca391148f65287fa772a3eb79cbd27 *flutter_legado/android/app/src/main/jniLibs/armeabi-v7a/liblegado_ffi.so
+2026-12-24 21:02:37.459441100 +0800 36485192
+{"contentHash":192145144,"mode":"release","quickjs":false,"builtAt":"2026-12-24T21:03:48.6817652+08:00","rustFingerprint":"3bb5e71e74d5fcecae28ff01ba6875ffc2b7a3b339ca440ddccb65feaa0c4031"}
+== x86_64 ==
+749365ffe902d72052de23c873fad9084be8c38e1a7b1efa069d33678bd0950c *flutter_legado/android/app/src/main/jniLibs/x86_64/liblegado_ffi.so
+2026-12-25 02:48:13.827547600 +0800 55656760
+{"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-25T02:48:14.4100140+08:00","rustFingerprint":"2c28da5e37d27f3523217e6f5978b95c424614bf4988e94a4bf6489e57870994"}
