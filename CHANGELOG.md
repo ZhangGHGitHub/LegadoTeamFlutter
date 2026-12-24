@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.519] - 2026-12-25
+
+### Fixed
+- [UI] **主题预设卡的双色圆形色板未渲染**（2.0.518 验收 B2）：`ClipOval > Row > Expanded(ColoredBox)`
+  中的 `ColoredBox` 没有 child，在 Stack 的宽松高度约束下高度塌缩为 0，左右双色半圆完全不绘制
+  （只剩 24dp 单色圆心）。改为 `ClipOval` 内显式 `SizedBox(48, 48)` + `Row(crossAxisAlignment: stretch)`，
+  两半各 24×48。补尺寸断言用例（修复前 `Expected Size(48,48) Actual Size(48,0)`）。
+
 ## [2.0.518] - 2026-12-25
 
 ### Added
