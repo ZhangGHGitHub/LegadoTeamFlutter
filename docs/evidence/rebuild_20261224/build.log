@@ -1,0 +1,119 @@
+START 21:00:08
+21:00:08 === Legado Rust Android Build ===
+21:00:08 Mode:      release
+21:00:08 NDK:       D:\Android\ndk\28.2.13676358
+21:00:08 Toolchain: D:\Android\ndk\28.2.13676358\toolchains\llvm\prebuilt\windows-x86_64\bin
+21:00:08 Targets:   aarch64, armv7, x86_64
+21:00:08 
+21:00:08    Patched missing binding: rquickjs-sys-0.15.0\bindings\aarch64-linux-android.rs
+21:00:08    Patched missing binding: rquickjs-sys-0.15.0\bindings\x86_64-linux-android.rs
+21:00:08 FRB content hash: 192145144
+21:00:13 Rust source fingerprint: 3bb5e71e74d5fcec...
+21:00:13 >> Ensuring Rust targets installed...
+info: component rust-std for target aarch64-linux-android is up to date
+info: component rust-std for target armv7-linux-androideabi is up to date
+info: component rust-std for target x86_64-linux-android is up to date
+21:00:13 
+21:00:13 >> Building aarch64-linux-android (arm64-v8a)...
+21:00:14    Compiling syn v3.0.3
+21:00:14    Compiling serde_json v1.0.157
+21:00:14    Compiling rquickjs-sys v0.15.0
+21:00:14    Compiling cookie v0.18.3
+21:00:14    Compiling convert_case v0.12.0
+21:00:16    Compiling rquickjs-core v0.15.0
+21:00:16    Compiling thiserror-impl v2.0.21
+21:00:16    Compiling serde_derive v1.0.229
+21:00:16    Compiling cssparser-macros v0.7.1
+21:00:16    Compiling async-trait v0.1.91
+21:00:17    Compiling cssparser v0.38.0
+21:00:17    Compiling thiserror v2.0.21
+21:00:17    Compiling selectors v0.41.0
+21:00:17    Compiling jsonpath-rust v0.7.5
+21:00:18    Compiling tungstenite v0.29.0
+21:00:18    Compiling rquickjs-macro v0.15.0
+21:00:18    Compiling rar v0.4.0
+21:00:19    Compiling scraper v0.29.0
+21:00:19    Compiling serde v1.0.229
+21:00:20    Compiling legado-core v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-core)
+21:00:20    Compiling serde_urlencoded v0.7.1
+21:00:20    Compiling cookie_store v0.22.1
+21:00:20    Compiling tokio-tungstenite v0.29.0
+21:00:21    Compiling lopdf v0.47.0
+21:00:21    Compiling reqwest v0.12.28
+21:00:23    Compiling axum v0.8.9
+21:00:25    Compiling legado-net v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-net)
+21:00:28    Compiling legado-parser v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-parser)
+21:00:30    Compiling legado-book v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-book)
+21:00:30    Compiling legado-db v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-db)
+21:00:37    Compiling rquickjs v0.15.0
+21:00:38    Compiling legado-js v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-js)
+21:00:42    Compiling legado-fetcher v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-fetcher)
+21:00:45    Compiling legado-server v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-server)
+21:01:12    Compiling legado-ffi v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-ffi)
+21:01:44     Finished `release` profile [optimized] target(s) in 1m 31s
+21:01:44    OK
+21:01:44 
+21:01:44 >> Building armv7-linux-androideabi (armeabi-v7a)...
+21:01:45    Compiling serde_json v1.0.157
+21:01:45    Compiling cookie v0.18.3
+21:01:45    Compiling legado-core v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-core)
+21:01:45    Compiling cookie_store v0.22.1
+21:01:45    Compiling jsonpath-rust v0.7.5
+21:01:45    Compiling axum v0.8.9
+21:01:46    Compiling reqwest v0.12.28
+21:01:49    Compiling legado-parser v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-parser)
+21:01:49    Compiling legado-net v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-net)
+21:01:50    Compiling legado-db v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-db)
+21:01:50    Compiling legado-book v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-book)
+21:01:51    Compiling legado-js v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-js)
+21:01:56    Compiling legado-fetcher v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-fetcher)
+21:01:57    Compiling legado-server v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-server)
+21:02:13    Compiling legado-ffi v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-ffi)
+21:02:37     Finished `release` profile [optimized] target(s) in 52.95s
+21:02:37    OK
+21:02:37 
+21:02:37 >> Building x86_64-linux-android (x86_64)...
+21:02:38    Compiling thiserror v2.0.21
+21:02:38    Compiling serde_json v1.0.157
+21:02:38    Compiling serde v1.0.229
+21:02:38    Compiling cookie v0.18.3
+21:02:38    Compiling cssparser v0.38.0
+21:02:38    Compiling rquickjs-sys v0.15.0
+21:02:38    Compiling rar v0.4.0
+21:02:38    Compiling tungstenite v0.29.0
+21:02:38    Compiling lopdf v0.47.0
+21:02:38    Compiling serde_urlencoded v0.7.1
+21:02:38    Compiling selectors v0.41.0
+21:02:39    Compiling legado-core v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-core)
+21:02:39    Compiling cookie_store v0.22.1
+21:02:39    Compiling scraper v0.29.0
+21:02:40    Compiling jsonpath-rust v0.7.5
+21:02:40    Compiling reqwest v0.12.28
+21:02:40    Compiling tokio-tungstenite v0.29.0
+21:02:40    Compiling axum v0.8.9
+21:02:44    Compiling legado-parser v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-parser)
+21:02:44    Compiling legado-net v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-net)
+21:02:45    Compiling legado-book v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-book)
+21:02:46    Compiling legado-db v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-db)
+21:02:50    Compiling rquickjs-core v0.15.0
+21:02:53    Compiling rquickjs v0.15.0
+21:02:53    Compiling legado-js v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-js)
+21:02:56    Compiling legado-fetcher v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-fetcher)
+21:02:58    Compiling legado-server v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-server)
+21:03:19    Compiling legado-ffi v0.2.0 (D:\OH-WorkSpace\LegadoTeam\legado\rust\legado-ffi)
+21:03:48     Finished `release` profile [optimized] target(s) in 1m 10s
+21:03:48    OK
+21:03:48 
+21:03:48 >> Copying .so files to Flutter jniLibs...
+21:03:48    arm64-v8a\liblegado_ffi.so (52.5 MB)
+21:03:48    armeabi-v7a\liblegado_ffi.so (34.8 MB)
+21:03:48    x86_64\liblegado_ffi.so (53.2 MB)
+21:03:48 
+21:03:48 === Build complete! ===
+21:03:48 Output: D:\OH-WorkSpace\LegadoTeam\legado\flutter_legado\android\app\src\main\jniLibs
+21:03:48 
+21:03:48 Next steps:
+21:03:48   cd ..\flutter_legado
+21:03:48   flutter build apk --debug
+21:03:48   # or: .\scripts\build-apk.ps1
+END 21:03:48 elapsedSec=220.7 exit=0

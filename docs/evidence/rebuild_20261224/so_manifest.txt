@@ -1,0 +1,25 @@
+# so_manifest.txt — 三 ABI 产物清单（2026-12-24，rebuild_20261224）
+#
+# 构建命令：pwsh -NoProfile -ExecutionPolicy Bypass -File rust/scripts/build-android.ps1 -Mode release -Targets "aarch64,armv7,x86_64"
+# 构建脚本 pwsh 版本：7.7.1
+# NDK：D:\Android\ndk\28.2.13676358（r28c）
+# 触发原因：0cda01ecb0 升级 cookie 0.18.3 / serde_json 1.0.157 / rquickjs 0.15.0（QuickJS-ng 0.18.0）
+# Rust 源码指纹：3bb5e71e74d5fcecae28ff01ba6875ffc2b7a3b339ca440ddccb65feaa0c4031
+# 源码 HEAD：0cda01ecb0（rust/ 最新改动）；构建时仓库 HEAD：11ce351277
+#
+# 构建耗时（log 时间戳）：aarch64 1m31s（21:00:13→21:01:44）/ armv7 52.95s（21:01:44→21:02:37）/ x86_64 1m10s（21:02:37→21:03:48），总 220.7s
+#
+# ABI	path	size_bytes	mtime_local	sha256	ELF
+arm64-v8a	flutter_legado\android\app\src\main\jniLibs\arm64-v8a\liblegado_ffi.so	55066232	2026-12-24 21:01:44.401942200 +0800	b13de5fbaea5185264849493463738ad30db19960c7613b02663a549705f138c	ELF64 LE AArch64
+armeabi-v7a	flutter_legado\android\app\src\main\jniLibs\armeabi-v7a\liblegado_ffi.so	36485192	2026-12-24 21:02:37.459441100 +0800	55cd64c89bd9981da50d07a23d8bfa4011ca391148f65287fa772a3eb79cbd27	ELF32 LE ARM
+x86_64	flutter_legado\android\app\src\main\jniLibs\x86_64\liblegado_ffi.so	55743696	2026-12-24 21:03:48.279764600 +0800	19f7cb61e4124be061d27a6b39f2925b0dffe843419f3c356770a90fa0e67700	ELF64 LE x86-64
+
+# 交叉核对：jniLibs 副本与 rust/target/<triple>/release/liblegado_ffi.so 的 sha256
+# arm64-v8a: MATCH  b13de5fbaea51852…
+# armeabi-v7a: MATCH 55cd64c89bd9981d…
+# x86_64: MATCH  19f7cb61e4124be0…
+
+# .meta 内容
+arm64-v8a: {"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-24T21:03:48.6593715+08:00","rustFingerprint":"3bb5e71e74d5fcecae28ff01ba6875ffc2b7a3b339ca440ddccb65feaa0c4031"}
+armeabi-v7a: {"contentHash":192145144,"mode":"release","quickjs":false,"builtAt":"2026-12-24T21:03:48.6817652+08:00","rustFingerprint":"3bb5e71e74d5fcecae28ff01ba6875ffc2b7a3b339ca440ddccb65feaa0c4031"}
+x86_64: {"contentHash":192145144,"mode":"release","quickjs":true,"builtAt":"2026-12-24T21:03:48.6970629+08:00","rustFingerprint":"3bb5e71e74d5fcecae28ff01ba6875ffc2b7a3b339ca440ddccb65feaa0c4031"}

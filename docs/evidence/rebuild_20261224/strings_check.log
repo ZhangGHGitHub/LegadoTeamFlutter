@@ -1,0 +1,14 @@
+== 原始字节子串计数（非 strings 解码）
+== 判据：rquickjs 0.15 / QuickJS-ng 0.18.0 标记进入 quickjs 启用 ABI；armv7 按脚本约定预跳过 quickjs（quickjs:false）
+
+-- arm64-v8a  size=55066232  sha256=b13de5fbaea5185264849493463738ad30db19960c7613b02663a549705f138c  ELF64 LE AArch64
+   rquickjs=1151  quickjs=1838  0.18.0=1
+
+-- armeabi-v7a  size=36485192  sha256=55cd64c89bd9981da50d07a23d8bfa4011ca391148f65287fa772a3eb79cbd27  ELF32 LE ARM
+   rquickjs=0  quickjs=15  0.18.0=0
+   （预期：build-android.ps1 对 armv7 预跳过 quickjs，.meta quickjs:false）
+
+-- x86_64  size=55743696  sha256=19f7cb61e4124be061d27a6b39f2925b0dffe843419f3c356770a90fa0e67700  ELF64 LE x86-64
+   rquickjs=1156  quickjs=1848  0.18.0=1
+
+RESULT: rquickjs 标记 HIT（arm64-v8a / x86_64），armv7 无 quickjs 符合脚本约定
