@@ -288,6 +288,55 @@ void main() {
     );
   });
 
+  testWidgets('故障1c：慢速起手（长按赢竞技场）拖手柄仍可拖且不得翻页（R54）', (
+    tester,
+  ) async {
+    _mockPrefs();
+    final (container, api) = await _pumpReader(tester);
+    addTearDown(container.dispose);
+
+    await _selectFirstLine(tester);
+    await _settleSelection(tester);
+    final state = _liveContentState(tester);
+    expect(state.debugSelection, isNotNull);
+    final before = state.debugSelection!;
+    final beforePage = _pageState(tester).currentPageIndex;
+    final from = tester.getCenter(_endHandle);
+
+    // 慢速拖动：按下后 500ms 内位移未越过长按 pre-accept slop（8dp），
+    // 段落长按先赢得竞技场 → 手柄 pan 被淘汰（真机 R54：57px/1500ms 无效）。
+    // 修复后由长按回调续接手柄拖拽：选区随拖动扩展，且翻页层全程被门控。
+    final gesture = await tester.startGesture(from);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    for (var step = 1; step <= 6; step++) {
+      await gesture.moveBy(const Offset(10, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(state.debugSelection, isNotNull, reason: '第 $step 步：慢拖不得清选区');
+      expect(state.debugHandleCount, 2, reason: '第 $step 步：两只手柄仍在');
+    }
+    final after = state.debugSelection!;
+    expect(
+      after.endInclusive,
+      greaterThan(before.endInclusive),
+      reason: '慢拖手柄应扩展选区（修复前整段手势空转、选区不变）',
+    );
+    expect(after.start, before.start, reason: '起点不受终点拖动影响');
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      _pageState(tester).currentPageIndex,
+      beforePage,
+      reason: '慢拖手柄同样不得被裸 Listener 当作翻页',
+    );
+    expect(api.added, isEmpty);
+    expect(state.debugSelection, isNotNull, reason: '松手后选区仍在');
+    expect(state.debugHandleCount, 2, reason: '两只手柄仍在');
+    expect(find.byKey(const ValueKey('reader-selection-handle-end')), findsOneWidget);
+  });
+
   testWidgets('A7：选区态在正文横拖整个手势都不得翻页，结束后门控释放', (tester) async {
     _mockPrefs();
     final (container, _) = await _pumpReader(tester);

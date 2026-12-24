@@ -1,0 +1,48 @@
+12-25 02:36:12.320  2998  2998 I flutter : [R54DBG] pointerDown {t:0, {pos: 148.0,235.3, onHandle: true, sel: 543-543, touchSlop: 8.0, panSlop: 16.0, dpr: 3.0, geom: start=Instance of 'Rect' end=Instance of 'Rect'}}
+12-25 02:36:12.576  2998  2998 I flutter : [R54DBG] longPressCancel {t:256, {onHandle: true, sel: 543-543}}
+12-25 02:36:12.576  2998  2998 I flutter : [R54DBG] panStart {t:256, {side: end, pos: 148.0,235.3, sel: 543-543, hasGeom: true, touchSlop: 8.0, panSlop: 16.0, dpr: 3.0}}
+12-25 02:36:12.576  2998  2998 I flutter : [R54DBG] panUpdate {t:256, {side: end, pos: 156.2,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.585  2998  2998 I flutter : [R54DBG] panUpdate {t:265, {side: end, pos: 156.4,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.594  2998  2998 I flutter : [R54DBG] panUpdate {t:274, {side: end, pos: 156.7,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.601  2998  2998 I flutter : [R54DBG] panUpdate {t:281, {side: end, pos: 157.0,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.610  2998  2998 I flutter : [R54DBG] panUpdate {t:290, {side: end, pos: 157.2,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.619  2998  2998 I flutter : [R54DBG] panUpdate {t:299, {side: end, pos: 157.5,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.627  2998  2998 I flutter : [R54DBG] panUpdate {t:307, {side: end, pos: 157.8,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.635  2998  2998 I flutter : [R54DBG] panUpdate {t:315, {side: end, pos: 158.0,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.643  2998  2998 I flutter : [R54DBG] panUpdate {t:323, {side: end, pos: 158.3,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.652  2998  2998 I flutter : [R54DBG] panUpdate {t:332, {side: end, pos: 158.5,235.3, selBefore: 543-543, selAfter: 543-543}}
+12-25 02:36:12.660  2998  2998 I flutter : [R54DBG] setSelection {t:340, {from: 543-543, to: 543-544}}
+12-25 02:36:12.660  2998  2998 I flutter : [R54DBG] panUpdate {t:340, {side: end, pos: 158.8,235.3, selBefore: 543-543, selAfter: 543-544}}
+12-25 02:36:12.668  2998  2998 I flutter : [R54DBG] panUpdate {t:348, {side: end, pos: 159.1,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.677  2998  2998 I flutter : [R54DBG] panUpdate {t:357, {side: end, pos: 159.3,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.685  2998  2998 I flutter : [R54DBG] panUpdate {t:365, {side: end, pos: 159.6,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.693  2998  2998 I flutter : [R54DBG] panUpdate {t:373, {side: end, pos: 159.9,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.702  2998  2998 I flutter : [R54DBG] panUpdate {t:382, {side: end, pos: 160.1,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.710  2998  2998 I flutter : [R54DBG] panUpdate {t:390, {side: end, pos: 160.4,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.718  2998  2998 I flutter : [R54DBG] panUpdate {t:398, {side: end, pos: 160.7,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.727  2998  2998 I flutter : [R54DBG] panUpdate {t:407, {side: end, pos: 160.9,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.734  2998  2998 I flutter : [R54DBG] panUpdate {t:414, {side: end, pos: 161.2,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.742  2998  2998 I flutter : [R54DBG] panUpdate {t:422, {side: end, pos: 161.4,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.752  2998  2998 I flutter : [R54DBG] panUpdate {t:432, {side: end, pos: 161.7,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.760  2998  2998 I flutter : [R54DBG] panUpdate {t:440, {side: end, pos: 162.0,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.767  2998  2998 I flutter : [R54DBG] panUpdate {t:447, {side: end, pos: 162.2,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.777  2998  2998 I flutter : [R54DBG] panUpdate {t:457, {side: end, pos: 162.5,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.784  2998  2998 I flutter : [R54DBG] panUpdate {t:464, {side: end, pos: 162.8,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.792  2998  2998 I flutter : [R54DBG] panUpdate {t:472, {side: end, pos: 163.0,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.802  2998  2998 I flutter : [R54DBG] panUpdate {t:482, {side: end, pos: 163.3,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.810  2998  2998 I flutter : [R54DBG] panUpdate {t:490, {side: end, pos: 163.6,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.817  2998  2998 I flutter : [R54DBG] panUpdate {t:497, {side: end, pos: 163.8,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.827  2998  2998 I flutter : [R54DBG] panUpdate {t:507, {side: end, pos: 164.1,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.834  2998  2998 I flutter : [R54DBG] panUpdate {t:514, {side: end, pos: 164.3,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.844  2998  2998 I flutter : [R54DBG] panUpdate {t:524, {side: end, pos: 164.6,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.852  2998  2998 I flutter : [R54DBG] panUpdate {t:532, {side: end, pos: 164.9,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.859  2998  2998 I flutter : [R54DBG] panUpdate {t:539, {side: end, pos: 165.1,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.869  2998  2998 I flutter : [R54DBG] panUpdate {t:549, {side: end, pos: 165.4,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.877  2998  2998 I flutter : [R54DBG] panUpdate {t:557, {side: end, pos: 165.7,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.884  2998  2998 I flutter : [R54DBG] panUpdate {t:564, {side: end, pos: 165.9,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.894  2998  2998 I flutter : [R54DBG] panUpdate {t:574, {side: end, pos: 166.2,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.902  2998  2998 I flutter : [R54DBG] panUpdate {t:582, {side: end, pos: 166.5,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.909  2998  2998 I flutter : [R54DBG] panUpdate {t:589, {side: end, pos: 166.7,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.919  2998  2998 I flutter : [R54DBG] panUpdate {t:599, {side: end, pos: 167.0,235.3, selBefore: 543-544, selAfter: 543-544}}
+12-25 02:36:12.919  2998  2998 I flutter : [R54DBG] pointerUp {t:599, {pos: 167.0,235.3, sel: 543-544}}
+12-25 02:36:12.919  2998  2998 I flutter : [R54DBG] panEnd {t:599, {sel: 543-544}}

@@ -1,0 +1,44 @@
+12-25 02:35:41.515  2998  2998 I flutter : [R54DBG] pointerDown {t:0, {pos: 125.0,204.0, onHandle: false, sel: null, touchSlop: 8.0, panSlop: 16.0, dpr: 3.0, geom: null}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] longPressStart {t:500, {pos: 125.0,204.0, onHandle: false, bail: false, selBefore: null, hasGeom: false, rootPointerOnHandle: false}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] clearSelection {t:-1, {from: null, longPressOnHandle: false}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] clearSelection {t:-1, {from: null, longPressOnHandle: false}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] clearSelection {t:-1, {from: null, longPressOnHandle: false}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] clearSelection {t:501, {from: null, longPressOnHandle: false}}
+12-25 02:35:42.016  2998  2998 I flutter : [R54DBG] setSelection {t:501, {from: null, to: 543-543}}
+12-25 02:35:42.022  2998  2998 I flutter : [R54DBG] longPressMove {t:507, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.031  2998  2998 I flutter : [R54DBG] longPressMove {t:515, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.039  2998  2998 I flutter : [R54DBG] longPressMove {t:524, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.047  2998  2998 I flutter : [R54DBG] longPressMove {t:532, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.056  2998  2998 I flutter : [R54DBG] longPressMove {t:540, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.064  2998  2998 I flutter : [R54DBG] longPressMove {t:549, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.072  2998  2998 I flutter : [R54DBG] longPressMove {t:557, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.081  2998  2998 I flutter : [R54DBG] longPressMove {t:565, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.089  2998  2998 I flutter : [R54DBG] longPressMove {t:574, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.097  2998  2998 I flutter : [R54DBG] longPressMove {t:582, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.106  2998  2998 I flutter : [R54DBG] longPressMove {t:590, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.115  2998  2998 I flutter : [R54DBG] longPressMove {t:600, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.123  2998  2998 I flutter : [R54DBG] longPressMove {t:607, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.131  2998  2998 I flutter : [R54DBG] longPressMove {t:616, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.139  2998  2998 I flutter : [R54DBG] longPressMove {t:624, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.148  2998  2998 I flutter : [R54DBG] longPressMove {t:632, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.155  2998  2998 I flutter : [R54DBG] longPressMove {t:640, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.165  2998  2998 I flutter : [R54DBG] longPressMove {t:649, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.173  2998  2998 I flutter : [R54DBG] longPressMove {t:658, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.180  2998  2998 I flutter : [R54DBG] longPressMove {t:665, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.190  2998  2998 I flutter : [R54DBG] longPressMove {t:674, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.197  2998  2998 I flutter : [R54DBG] longPressMove {t:682, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.205  2998  2998 I flutter : [R54DBG] longPressMove {t:690, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.215  2998  2998 I flutter : [R54DBG] longPressMove {t:699, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.222  2998  2998 I flutter : [R54DBG] longPressMove {t:707, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.231  2998  2998 I flutter : [R54DBG] longPressMove {t:715, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.240  2998  2998 I flutter : [R54DBG] longPressMove {t:725, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.247  2998  2998 I flutter : [R54DBG] longPressMove {t:732, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.256  2998  2998 I flutter : [R54DBG] longPressMove {t:740, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.265  2998  2998 I flutter : [R54DBG] longPressMove {t:750, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.272  2998  2998 I flutter : [R54DBG] longPressMove {t:757, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.281  2998  2998 I flutter : [R54DBG] longPressMove {t:766, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.289  2998  2998 I flutter : [R54DBG] longPressMove {t:774, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.298  2998  2998 I flutter : [R54DBG] longPressMove {t:782, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.305  2998  2998 I flutter : [R54DBG] longPressMove {t:790, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.315  2998  2998 I flutter : [R54DBG] longPressMove {t:799, {pos: 125.0,204.0, bail: slop, dist: 0.0}}
+12-25 02:35:42.315  2998  2998 I flutter : [R54DBG] pointerUp {t:800, {pos: 125.0,204.0, sel: 543-543}}

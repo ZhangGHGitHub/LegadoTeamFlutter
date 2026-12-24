@@ -672,6 +672,14 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     _longPressOnHandle = _isInHandleHitRegion(globalPosition);
     if (_longPressOnHandle) {
       _longPressOrigin = null;
+      // [R54] 慢速拖动时 500ms 内位移未越过 touchSlop，段落长按先赢得竞技场
+      // → 手柄 pan 被淘汰（onPanCancel），此后的 MOVE 只会走长按回调。
+      // 这里把同一手势接成手柄拖拽：起手位置即长按起点（按下点），后续
+      // onLongPressMoveUpdate 续接 `_updateHandleDrag`、松手由
+      // onLongPressEnd 收尾。否则整个慢拖手势空转（实机 57px/1500ms 选区
+      // 不变），而快拖走 pan、慢拖走长按两条路径行为不一致。
+      final side = _handleSideAt(globalPosition);
+      if (side != null) _beginHandleDrag(side, globalPosition);
       return;
     }
     // [R49 阶段C] 先广播清理其它正文实例的旧选区（滚动模式整章 N 个
@@ -694,12 +702,22 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   /// 置位，并保持到下一次按下/清选区——同一手势内后续的长按取消回调
   /// 一律不得动选区。
   void _cancelLongPress() {
-    if (_longPressOnHandle) return;
+    if (_longPressOnHandle) {
+      // [R54] 手柄起手的长按被取消（指针取消等）时一并收尾拖拽状态
+      if (_handleDrag.value != null) _cancelHandleDrag();
+      return;
+    }
     _clearSelection();
   }
 
   /// 长按拖动：超过 kTouchSlop 后按字符级扩展端点
   void _extendSelectionTo(Offset globalPosition) {
+    // [R54] 手柄起手的长按（慢速拖动）：后续移动续接手柄拖拽，不按长按
+    // 起点的字符级扩展处理（`_longPressOrigin` 此时为 null）。
+    if (_handleDrag.value != null) {
+      _updateHandleDrag(globalPosition);
+      return;
+    }
     final origin = _longPressOrigin;
     if (origin == null) return;
     if ((globalPosition - origin).distance < kTouchSlop) {
@@ -735,6 +753,9 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   /// 3. **起手不落点**：圆心 = 行底 + 7dp，行与行零间隙首尾相接，按下点
   ///    必然落在下一行矩形内；此处若按原始坐标落点会立刻跳一行（设计
   ///    §5.5 / 参考版 `handleHasMoved` 守卫）。
+  ///
+  /// [R54] 起手有两个入口：手柄 pan 赢得竞技场（快拖）与长按在手柄上
+  /// 起手（慢拖，`_startSelectionAt` 接入）。两者都传按下点，行为一致。
   void _beginHandleDrag(_HandleSide side, Offset globalPosition) {
     final selection = _selection.value;
     final geometry = _handleGeometry;
@@ -997,6 +1018,28 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     final local = root.globalToLocal(globalPosition);
     final (startRect, endRect) = _resolveHandleHitRects(geometry);
     return startRect.contains(local) || endRect.contains(local);
+  }
+
+  /// 全局坐标命中的手柄侧别（重叠时取圆心更近的一只）
+  ///
+  /// [R54] 慢速拖动由段落长按起手，没有手柄 `GestureDetector` 的 pan 识别器
+  /// 提供 side，这里按同一套热区几何反查，保证「抓哪只就是哪只」。
+  _HandleSide? _handleSideAt(Offset globalPosition) {
+    final geometry = _handleGeometry;
+    if (geometry == null) return null;
+    final root = _contentStackKey.currentContext?.findRenderObject();
+    if (root is! RenderBox || !root.hasSize) return null;
+    final local = root.globalToLocal(globalPosition);
+    final (startRect, endRect) = _resolveHandleHitRects(geometry);
+    final inStart = startRect.contains(local);
+    final inEnd = endRect.contains(local);
+    if (inStart && !inEnd) return _HandleSide.start;
+    if (inEnd && !inStart) return _HandleSide.end;
+    if (!inStart && !inEnd) return null;
+    return (local - geometry.start.circleCenter).distanceSquared <=
+            (local - geometry.end.circleCenter).distanceSquared
+        ? _HandleSide.start
+        : _HandleSide.end;
   }
 
   /// 按全局坐标找最近行，并换算行内字符下标
@@ -1375,7 +1418,14 @@ class ReaderTextContentState extends State<ReaderTextContent> {
                   _startSelectionAt(details.globalPosition),
               onLongPressMoveUpdate: (details) =>
                   _extendSelectionTo(details.globalPosition),
-              onLongPressEnd: (_) => _showSelectionToolbar(),
+              onLongPressEnd: (_) {
+                // [R54] 长按在手柄上起手（慢拖）时由手柄拖拽收尾（含重弹浮条）
+                if (_handleDrag.value != null) {
+                  _endHandleDrag();
+                } else {
+                  _showSelectionToolbar();
+                }
+              },
               onLongPressCancel: _cancelLongPress,
               child: paragraphContent,
             );
