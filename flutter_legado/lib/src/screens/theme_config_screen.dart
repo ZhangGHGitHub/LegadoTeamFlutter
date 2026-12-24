@@ -3270,16 +3270,23 @@ class _PaletteSwatchCard extends StatelessWidget {
                           alignment: Alignment.center,
                           children: [
                             // 左半 tertiaryContainer / 右半 secondaryContainer
+                            // 显式 48×48 + stretch：Stack 传下的是宽松约束，
+                            // 无子 ColoredBox 在宽松高度下会塌缩为 0（验收 B2）
                             ClipOval(
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: ColoredBox(color: tertiary),
-                                  ),
-                                  Expanded(
-                                    child: ColoredBox(color: secondary),
-                                  ),
-                                ],
+                              child: SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: ColoredBox(color: tertiary),
+                                    ),
+                                    Expanded(
+                                      child: ColoredBox(color: secondary),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                             // 中央 24dp primary 圆心

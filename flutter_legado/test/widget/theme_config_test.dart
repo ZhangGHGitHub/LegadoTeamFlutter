@@ -20,6 +20,7 @@ import 'package:flutter_legado/src/constants/pref_keys.dart';
 import 'package:flutter_legado/src/providers/theme/theme_notifier.dart';
 import 'package:flutter_legado/src/providers/ui_settings/ui_settings_notifier.dart';
 import 'package:flutter_legado/src/screens/theme_config_screen.dart';
+import 'package:flutter_legado/src/theme/md3_colors.dart';
 
 void main() {
   late ProviderContainer container;
@@ -441,6 +442,48 @@ void main() {
       isFalse,
     );
     expect(container.read(themeNotifierProvider).paletteId, equals('koharu'));
+  });
+
+  testWidgets('R55 ② 预设卡双色圆双半圆具有 48×48 实际渲染尺寸（验收 B2 回归）', (
+    tester,
+  ) async {
+    await tester.pumpWidget(wrap());
+    await tester.pumpAndSettle();
+
+    // 定位「草野」预设卡（限定在该卡 InkWell 内，避免命中页面其它 ClipOval）
+    final card = find.ancestor(
+      of: find.text('草野'),
+      matching: find.byType(InkWell),
+    );
+    expect(card, findsOneWidget);
+
+    // 双色圆本身必须是 48×48：修复前 Row 高度受 Stack 宽松约束塌缩为 0，
+    // 节点虽在但渲染尺寸为 48×0，半圆不可见（验收 B2 FAIL 根因）。
+    final clipOval = find.descendant(of: card, matching: find.byType(ClipOval));
+    expect(clipOval, findsOneWidget);
+    expect(tester.getSize(clipOval), const Size(48, 48));
+
+    // 左右两半各自 24×48，非零高度才能真正绘制
+    final halves = find.descendant(
+      of: clipOval,
+      matching: find.byType(ColoredBox),
+    );
+    expect(halves, findsNWidgets(2));
+    for (final element in halves.evaluate()) {
+      final renderObject = element.renderObject;
+      expect(renderObject, isA<RenderBox>());
+      expect((renderObject! as RenderBox).size, const Size(24, 48));
+    }
+
+    // 左半 tertiaryContainer、右半 secondaryContainer（草野亮色）
+    expect(
+      tester.widget<ColoredBox>(halves.at(0)).color,
+      Color(Md3Palettes.gr.light.tertiaryContainer),
+    );
+    expect(
+      tester.widget<ColoredBox>(halves.at(1)).color,
+      Color(Md3Palettes.gr.light.secondaryContainer),
+    );
   });
 
   testWidgets('字体大小对话框可设置倍数并跟随系统重置', (tester) async {
