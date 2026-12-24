@@ -3015,12 +3015,17 @@ class _ThemePreviewCard extends StatelessWidget {
 
 /// 主题模式三选分段控件（跟随系统 / 浅色 / 深色）。
 ///
-/// [队列⑦c A3] 对齐参考 ThemeModeSelector（ThemeConfigScreen.kt:974-1012，
+/// [队列⑦c A3] 对齐参考 ThemeModeSelector（ThemeConfigScreen.kt:1004-1041，
 /// 3 个相连 ToggleButton，material 引擎分支文案 跟随系统/浅色/深色，
 /// flow_sys/light_mode/dark_mode）。此前 2026-08-13 裁决"主题模式仅放
 /// 「我的」枢纽"，本次 A3 任务指令"IA 对齐参考版"予以覆盖，恢复页内选择器；
 /// 复用既有 ThemeState.themeMode 与 ThemeNotifier.setThemeMode（经
 /// SettingsService 持久化），非新增功能。
+///
+/// [R55 ①] 对齐参考版 3.26.19 实机：每段带图标（跟随系统=对比度
+/// BrightnessMedium、浅色=太阳 LightMode、深色=月亮 DarkMode），首段
+/// 权重 1.2/1/1，相邻段间距缩小、外侧大圆角/内侧小圆角（connected
+/// ToggleButton 形态）。
 class _ThemeModeSelector extends StatelessWidget {
   final ThemeMode selected;
   final ValueChanged<ThemeMode> onChanged;
@@ -3030,20 +3035,40 @@ class _ThemeModeSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    const modes = ThemeMode.values;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
-          for (final mode in ThemeMode.values)
+          for (var i = 0; i < modes.length; i++)
             Expanded(
+              // 参考版权重 1.2f / 1f / 1f（ThemeConfigScreen.kt:1019）
+              flex: i == 0 ? 6 : 5,
               child: _ModeSegment(
-                label: switch (mode) {
+                label: switch (modes[i]) {
                   ThemeMode.system => AppStrings.themeSystem,
                   ThemeMode.light => AppStrings.themeLight,
                   ThemeMode.dark => AppStrings.themeDark,
                 },
-                selected: mode == selected,
-                onTap: () => onChanged(mode),
+                icon: switch (modes[i]) {
+                  ThemeMode.system => Icons.brightness_medium,
+                  ThemeMode.light => Icons.light_mode,
+                  ThemeMode.dark => Icons.dark_mode,
+                },
+                borderRadius: switch (i) {
+                  0 => const BorderRadius.horizontal(
+                    left: Radius.circular(18),
+                    right: Radius.circular(10),
+                  ),
+                  _ when i == modes.length - 1 =>
+                    const BorderRadius.horizontal(
+                      left: Radius.circular(10),
+                      right: Radius.circular(18),
+                    ),
+                  _ => BorderRadius.circular(10),
+                },
+                selected: modes[i] == selected,
+                onTap: () => onChanged(modes[i]),
                 selectedBg: scheme.primary,
                 selectedFg: scheme.onPrimary,
                 normalBg: scheme.surfaceContainerHighest,
@@ -3057,9 +3082,11 @@ class _ThemeModeSelector extends StatelessWidget {
 }
 
 /// 主题模式选择器单段（相连三段，圆角矩形 + 选中主色底，对齐参考 3 相连
-/// ToggleButton 形态）
+/// ToggleButton 形态；[R55 ①] 补图标）
 class _ModeSegment extends StatelessWidget {
   final String label;
+  final IconData icon;
+  final BorderRadius borderRadius;
   final bool selected;
   final VoidCallback onTap;
   final Color selectedBg;
@@ -3069,6 +3096,8 @@ class _ModeSegment extends StatelessWidget {
 
   const _ModeSegment({
     required this.label,
+    required this.icon,
+    required this.borderRadius,
     required this.selected,
     required this.onTap,
     required this.selectedBg,
@@ -3079,25 +3108,36 @@ class _ModeSegment extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg = selected ? selectedFg : normalFg;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Material(
         color: selected ? selectedBg : normalBg,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: borderRadius,
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Center(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? selectedFg : normalFg,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 18, color: fg),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
