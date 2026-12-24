@@ -236,6 +236,37 @@ fn outcome_to_check_result(source_url: &str, outcome: SourceCheckOutcome) -> Che
     }
 }
 
+/// 同步校验单个书源并写回校验产物（R53-A：自动任务 `UpdateSources` 复用）
+///
+/// 与批量流式校验 [`run_check_sources_stream`] 的写回语义一致：校验后按
+/// 本次判定写回 `bookSourceGroup` / `bookSourceComment`（CAS 乐观锁）与
+/// `respondTime`。返回 `(校验结果, 失败原因)`；失败原因为 `None` 表示校验通过。
+pub(crate) fn check_source_with_write_back(
+    source: &BookSource,
+) -> LegadoResult<(CheckResult, Option<String>)> {
+    let config = SourceCheckConfig::default();
+    let deps = check_deps()?;
+    let started = std::time::Instant::now();
+    let outcome =
+        crate::runtime::block_on(async { run_source_check(&deps, source, &config, None).await });
+    let mut result = outcome_to_check_result(&source.book_source_url, outcome.clone());
+    result.total_time_ms = started.elapsed().as_millis() as i64;
+    write_back_check_groups(source, &outcome, config.w_source_comment);
+    write_back_respond_time(source, &outcome, &config, result.total_time_ms);
+    let failure = if outcome.is_failed() {
+        Some(
+            outcome
+                .failure
+                .clone()
+                .filter(|message| !message.trim().is_empty())
+                .unwrap_or_else(|| outcome.invalid_group_text()),
+        )
+    } else {
+        None
+    };
+    Ok((result, failure))
+}
+
 // ─── 校验结果 DTO（FFI 契约面） ───────────────────────────────────────────────
 
 /// 书源校验结果（FFI 契约 §2.3 `checkSource` / `CheckProgress.result`）

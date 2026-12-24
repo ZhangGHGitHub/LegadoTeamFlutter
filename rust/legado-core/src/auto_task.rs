@@ -103,6 +103,25 @@ impl TaskProtocol {
     }
 }
 
+/// 内置动作的宿主执行器（R53-A）
+///
+/// `legado-core` 无数据库/网络/备份链路：四类内置动作（刷新目录 / 缓存新增章节 /
+/// 更新书源 / 备份）由宿主（`legado-ffi` 的 `FfiTaskExecutor`）实现本 trait
+/// 并注入 [`AutoTaskRunner::execute_with_id_and_executor`]。
+///
+/// 返回 `Ok(说明文本)` 表示成功，`Err(中文原因)` 表示失败；必需参数（`bookUrl`）
+/// 由 [`AutoTaskRunner`] 在调用执行器前统一校验，保持既有失败文案不变。
+pub trait TaskActionExecutor {
+    /// 刷新目录（`bookUrl` 必填）
+    fn refresh_toc(&self, protocol: &TaskProtocol) -> Result<String, String>;
+    /// 缓存新增章节（`bookUrl` 必填）
+    fn cache_chapters(&self, protocol: &TaskProtocol) -> Result<String, String>;
+    /// 更新书源（可选 `sourceUrl`；缺省 = 全部书源）
+    fn update_sources(&self, protocol: &TaskProtocol) -> Result<String, String>;
+    /// 备份（可选 `path`；缺省 = 宿主默认备份目录）
+    fn backup(&self, protocol: &TaskProtocol) -> Result<String, String>;
+}
+
 /// 任务执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskResult {
@@ -117,23 +136,49 @@ pub struct TaskResult {
 pub struct AutoTaskRunner;
 
 impl AutoTaskRunner {
-    /// 执行任务协议
+    /// 执行任务协议（无宿主执行器：内置动作返回需宿主环境执行的失败）
     pub fn execute(protocol: &TaskProtocol) -> TaskResult {
         Self::execute_with_id(protocol, "")
     }
 
-    /// 带 ID 执行任务协议
+    /// 带 ID 执行任务协议（无宿主执行器）
     pub fn execute_with_id(protocol: &TaskProtocol, task_id: &str) -> TaskResult {
+        Self::execute_with_id_and_executor(protocol, task_id, &HostOnlyExecutor)
+    }
+
+    /// 执行任务协议（注入宿主执行器，R53-A）
+    pub fn execute_with_executor<E: TaskActionExecutor + ?Sized>(
+        protocol: &TaskProtocol,
+        executor: &E,
+    ) -> TaskResult {
+        Self::execute_with_id_and_executor(protocol, "", executor)
+    }
+
+    /// 带 ID 执行任务协议（注入宿主执行器，R53-A）
+    pub fn execute_with_id_and_executor<E: TaskActionExecutor + ?Sized>(
+        protocol: &TaskProtocol,
+        task_id: &str,
+        executor: &E,
+    ) -> TaskResult {
         let start = std::time::Instant::now();
         let (success, message) = match &protocol.action {
-            TaskAction::RefreshToc => Self::do_refresh_toc(protocol),
-            TaskAction::CacheChapters => Self::do_cache_chapters(protocol),
-            TaskAction::UpdateSources => Self::do_update_sources(protocol),
-            TaskAction::Backup => Self::do_backup(protocol),
-            // [R53] Notify 无真实通知通道：不再谎报「已发送」，明确标记失败
+            TaskAction::RefreshToc => match missing_book_url(protocol, "刷新目录缺少 bookUrl 参数")
+            {
+                Some(failure) => failure,
+                None => into_result(executor.refresh_toc(protocol)),
+            },
+            TaskAction::CacheChapters => {
+                match missing_book_url(protocol, "缓存新增章节缺少 bookUrl 参数") {
+                    Some(failure) => failure,
+                    None => into_result(executor.cache_chapters(protocol)),
+                }
+            }
+            TaskAction::UpdateSources => into_result(executor.update_sources(protocol)),
+            TaskAction::Backup => into_result(executor.backup(protocol)),
+            // Notify 无真实通知通道：不谎报「已发送」，明确标记失败
             TaskAction::Notify(msg) => (
                 false,
-                format!("发送通知尚未实现：当前仅自定义 JS 任务会真实执行（未发送通知：{msg}）"),
+                format!("发送通知需要宿主通知通道，核心层未发送通知（未发送通知：{msg}）"),
             ),
             TaskAction::Custom(js) => Self::do_custom_js(js),
         };
@@ -153,86 +198,6 @@ impl AutoTaskRunner {
         }
     }
 
-    /// 刷新目录动作（[R53] 占位实现，明确报未实现）
-    ///
-    /// 真实刷新需要书源网络请求 + 数据库写入，核心层两者都不可用；此处只做
-    /// `bookUrl` 协议校验。**不谎报成功**：此前返回 `(true, "TOC refreshed…")`
-    /// 会让用户以为目录已刷新（书没刷、`lastLog` 却写成功）；现统一返回
-    /// `false` + 中文未实现说明，由宿主 UI 按失败展示。
-    fn do_refresh_toc(protocol: &TaskProtocol) -> (bool, String) {
-        let book_url = protocol.params.get("bookUrl").cloned().unwrap_or_default();
-        if book_url.is_empty() {
-            return (false, "刷新目录缺少 bookUrl 参数".to_string());
-        }
-        (
-            false,
-            format!("刷新目录尚未实现：当前仅自定义 JS 任务会真实执行（未刷新目录：{book_url}）"),
-        )
-    }
-
-    /// 缓存新增章节动作（#497，对应 Kotlin AutoTaskProtocol 的 cache 子配置）
-    ///
-    /// [R53] 占位实现：此前注释称「实际下载缓存由宿主侧执行」，但宿主侧
-    /// （`auto_task_notifier.dart` / `auto_task_scheduler.dart`）执行后只记录
-    /// 结果、不做任何下载或缓存动作。真实缓存需要章节网络请求 + 存储写入，
-    /// 核心层不可用；现明确返回 `false` + 未实现说明，不再谎报成功。
-    fn do_cache_chapters(protocol: &TaskProtocol) -> (bool, String) {
-        let book_url = protocol.params.get("bookUrl").cloned().unwrap_or_default();
-        if book_url.is_empty() {
-            return (false, "缓存新增章节缺少 bookUrl 参数".to_string());
-        }
-        (
-            false,
-            format!(
-                "缓存新增章节尚未实现：当前仅自定义 JS 任务会真实执行（未缓存任何章节：{book_url}）"
-            ),
-        )
-    }
-
-    /// 更新书源动作（[R53] 占位实现，明确报未实现）
-    ///
-    /// 真实更新需走书源校验/订阅链（`source_check` / `rule_sub`），核心层无
-    /// 网络与数据库依赖；此前返回 `All sources update triggered` 属假成功。
-    fn do_update_sources(protocol: &TaskProtocol) -> (bool, String) {
-        let source_url = protocol
-            .params
-            .get("sourceUrl")
-            .cloned()
-            .unwrap_or_default();
-        if source_url.is_empty() {
-            (
-                false,
-                "更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新任何书源）".to_string(),
-            )
-        } else {
-            (
-                false,
-                format!(
-                    "更新书源尚未实现：当前仅自定义 JS 任务会真实执行（未更新书源：{source_url}）"
-                ),
-            )
-        }
-    }
-
-    /// 备份动作（[R53] 占位实现，明确报未实现）
-    ///
-    /// 此前的 `Backup completed to: …` **不写任何文件**，是最危险的假成功；
-    /// 真实备份需走宿主备份链（`backup_api`），核心层不持有存储路径。
-    fn do_backup(protocol: &TaskProtocol) -> (bool, String) {
-        let path = protocol.params.get("path").cloned().unwrap_or_default();
-        if path.is_empty() {
-            (
-                false,
-                "备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入任何备份文件）".to_string(),
-            )
-        } else {
-            (
-                false,
-                format!("备份尚未实现：当前仅自定义 JS 任务会真实执行（未写入备份文件：{path}）"),
-            )
-        }
-    }
-
     fn do_custom_js(js: &str) -> (bool, String) {
         if js.trim().is_empty() {
             return (false, "Custom JS script is empty".to_string());
@@ -245,6 +210,51 @@ impl AutoTaskRunner {
             "Custom JS must be executed via autoTaskExecute (QuickJS)".to_string(),
         )
     }
+}
+
+/// `Result<String, String>` → `(success, message)`
+fn into_result(result: Result<String, String>) -> (bool, String) {
+    match result {
+        Ok(message) => (true, message),
+        Err(message) => (false, message),
+    }
+}
+
+/// 校验必需参数 `bookUrl`（空/空白按缺失处理）；缺失返回既有失败文案
+fn missing_book_url(protocol: &TaskProtocol, message: &str) -> Option<(bool, String)> {
+    let missing = protocol
+        .params
+        .get("bookUrl")
+        .map(|url| url.trim().is_empty())
+        .unwrap_or(true);
+    missing.then(|| (false, message.to_string()))
+}
+
+/// 无宿主执行器时的内置动作兜底：明确报「需宿主环境执行」，不谎报成功
+struct HostOnlyExecutor;
+
+impl TaskActionExecutor for HostOnlyExecutor {
+    fn refresh_toc(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+        Err(host_only_message("刷新目录"))
+    }
+
+    fn cache_chapters(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+        Err(host_only_message("缓存新增章节"))
+    }
+
+    fn update_sources(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+        Err(host_only_message("更新书源"))
+    }
+
+    fn backup(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+        Err(host_only_message("备份"))
+    }
+}
+
+fn host_only_message(action: &str) -> String {
+    format!(
+        "{action}需要在宿主环境中执行（legado-core 无数据库/网络/备份链路，请通过 autoTaskExecute 调用）"
+    )
 }
 
 /// Cron 调度策略
@@ -1368,18 +1378,166 @@ mod tests {
 
     // ─── AutoTaskRunner 测试 ───────────────────────────────
 
-    /// [R53] 内置类型不再谎报成功：refreshToc 返回 false + 中文未实现说明
+    /// 模拟宿主执行器：四类动作都按协议参数返回成功说明
+    struct OkTaskExecutor;
+
+    impl TaskActionExecutor for OkTaskExecutor {
+        fn refresh_toc(&self, protocol: &TaskProtocol) -> Result<String, String> {
+            Ok(format!(
+                "mock-刷新目录:{}",
+                protocol
+                    .params
+                    .get("bookUrl")
+                    .map(String::as_str)
+                    .unwrap_or("")
+            ))
+        }
+
+        fn cache_chapters(&self, protocol: &TaskProtocol) -> Result<String, String> {
+            Ok(format!(
+                "mock-缓存新增章节:{}",
+                protocol
+                    .params
+                    .get("bookUrl")
+                    .map(String::as_str)
+                    .unwrap_or("")
+            ))
+        }
+
+        fn update_sources(&self, protocol: &TaskProtocol) -> Result<String, String> {
+            Ok(format!(
+                "mock-更新书源:{}",
+                protocol
+                    .params
+                    .get("sourceUrl")
+                    .map(String::as_str)
+                    .unwrap_or("全部")
+            ))
+        }
+
+        fn backup(&self, protocol: &TaskProtocol) -> Result<String, String> {
+            Ok(format!(
+                "mock-备份:{}",
+                protocol
+                    .params
+                    .get("path")
+                    .map(String::as_str)
+                    .unwrap_or("默认")
+            ))
+        }
+    }
+
+    /// 模拟宿主执行器：四类动作都返回中文失败原因
+    struct FailTaskExecutor;
+
+    impl TaskActionExecutor for FailTaskExecutor {
+        fn refresh_toc(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+            Err("mock 刷新目录失败".to_string())
+        }
+
+        fn cache_chapters(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+            Err("mock 缓存新增章节失败".to_string())
+        }
+
+        fn update_sources(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+            Err("mock 更新书源失败".to_string())
+        }
+
+        fn backup(&self, _protocol: &TaskProtocol) -> Result<String, String> {
+            Err("mock 备份失败".to_string())
+        }
+    }
+
+    /// R53-A：注入宿主执行器后 refreshToc 真实成功路径（details 带 [OK]）
     #[test]
-    fn test_runner_refresh_toc_not_implemented() {
+    fn test_runner_refresh_toc_with_executor_success() {
         let p = TaskProtocol::refresh_toc("https://example.com/book");
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
-        assert!(result.message.contains("自定义 JS"), "{}", result.message);
-        // 失败 → details 必须带 [FAIL] 前缀（宿主按此展示）
-        let details = result.details.expect("details 必须存在");
-        assert!(details.starts_with("[FAIL]"), "{details}");
-        assert!(details.contains("尚未实现"), "{details}");
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.message, "mock-刷新目录:https://example.com/book");
+        assert!(result.details.is_some());
+        let details = result.details.unwrap();
+        assert!(details.starts_with("[OK]"), "{details}");
+        assert!(details.contains("mock-刷新目录"), "{details}");
+    }
+
+    #[test]
+    fn test_runner_cache_chapters_with_executor_success() {
+        let p = TaskProtocol::cache_chapters("https://example.com/book/2");
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(
+            result.message,
+            "mock-缓存新增章节:https://example.com/book/2"
+        );
+        let details = result.details.unwrap();
+        assert!(details.starts_with("[OK]"), "{details}");
+    }
+
+    #[test]
+    fn test_runner_update_sources_with_executor_success() {
+        // 无 sourceUrl：执行器收到空参数（宿主按全部书源处理）
+        let p = TaskProtocol::update_sources();
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.message, "mock-更新书源:全部");
+        assert!(result.details.unwrap().starts_with("[OK]"));
+
+        let mut params = HashMap::new();
+        params.insert("sourceUrl".to_string(), "https://src".to_string());
+        let p = TaskProtocol {
+            action: TaskAction::UpdateSources,
+            params,
+        };
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.message, "mock-更新书源:https://src");
+    }
+
+    #[test]
+    fn test_runner_backup_with_executor_success() {
+        // 无 path：执行器按宿主默认路径处理
+        let p = TaskProtocol::backup();
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.message, "mock-备份:默认");
+        assert!(result.details.unwrap().starts_with("[OK]"));
+
+        let mut params = HashMap::new();
+        params.insert("path".to_string(), "/tmp/backup.zip".to_string());
+        let p = TaskProtocol {
+            action: TaskAction::Backup,
+            params,
+        };
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.message, "mock-备份:/tmp/backup.zip");
+    }
+
+    /// R53-A：执行器返回 Err → success=false + [FAIL] + 原因透传
+    #[test]
+    fn test_runner_executor_failure_marks_fail() {
+        let cases = [
+            (
+                TaskProtocol::refresh_toc("https://example.com/book"),
+                "mock 刷新目录失败",
+            ),
+            (
+                TaskProtocol::cache_chapters("https://example.com/book"),
+                "mock 缓存新增章节失败",
+            ),
+            (TaskProtocol::update_sources(), "mock 更新书源失败"),
+            (TaskProtocol::backup(), "mock 备份失败"),
+        ];
+        for (protocol, expected) in cases {
+            let result = AutoTaskRunner::execute_with_executor(&protocol, &FailTaskExecutor);
+            assert!(!result.success);
+            assert_eq!(result.message, expected);
+            let details = result.details.expect("details 必须存在");
+            assert!(details.starts_with("[FAIL]"), "{details}");
+            assert!(details.contains(expected), "{details}");
+            assert!(!result.message.contains("尚未实现"), "{}", result.message);
+        }
     }
 
     #[test]
@@ -1388,59 +1546,70 @@ mod tests {
             action: TaskAction::RefreshToc,
             params: HashMap::new(),
         };
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("缺少 bookUrl"));
-    }
-
-    #[test]
-    fn test_runner_update_sources_not_implemented() {
-        let p = TaskProtocol::update_sources();
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
-        // sourceUrl 参数存在时仍为同一失败语义（附带目标便于排查）
-        let mut params = HashMap::new();
-        params.insert("sourceUrl".to_string(), "https://src".to_string());
-        let p = TaskProtocol {
-            action: TaskAction::UpdateSources,
-            params,
-        };
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("https://src"), "{}", result.message);
-    }
-
-    #[test]
-    fn test_runner_backup_not_implemented() {
-        let p = TaskProtocol::backup();
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
-        // 指定 path 时也不得谎报「已写入」
-        let mut params = HashMap::new();
-        params.insert("path".to_string(), "/tmp/backup.zip".to_string());
-        let p = TaskProtocol {
-            action: TaskAction::Backup,
-            params,
-        };
-        let result = AutoTaskRunner::execute(&p);
+        // 缺参在调用执行器前即失败（即使有执行器也不调用）
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
         assert!(!result.success);
         assert!(
-            result.message.contains("/tmp/backup.zip"),
+            result.message.contains("缺少 bookUrl"),
+            "{}",
+            result.message
+        );
+        let details = result.details.expect("details 必须存在");
+        assert!(details.starts_with("[FAIL]"), "{details}");
+    }
+
+    #[test]
+    fn test_runner_refresh_toc_blank_url_rejected() {
+        let mut params = HashMap::new();
+        params.insert("bookUrl".to_string(), "   ".to_string());
+        let p = TaskProtocol {
+            action: TaskAction::RefreshToc,
+            params,
+        };
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
+        assert!(!result.success);
+        assert!(
+            result.message.contains("缺少 bookUrl"),
             "{}",
             result.message
         );
     }
 
+    /// 无宿主执行器时：内置动作明确报「需宿主环境执行」，不谎报成功
     #[test]
-    fn test_runner_notify_not_implemented() {
+    fn test_runner_builtin_without_executor_needs_host() {
+        let cases = [
+            (
+                TaskProtocol::refresh_toc("https://example.com/book"),
+                "刷新目录",
+            ),
+            (
+                TaskProtocol::cache_chapters("https://example.com/book"),
+                "缓存新增章节",
+            ),
+            (TaskProtocol::update_sources(), "更新书源"),
+            (TaskProtocol::backup(), "备份"),
+        ];
+        for (protocol, action_label) in cases {
+            let result = AutoTaskRunner::execute(&protocol);
+            assert!(!result.success);
+            assert!(result.message.contains("宿主环境"), "{}", result.message);
+            assert!(result.message.contains(action_label), "{}", result.message);
+            assert!(!result.message.contains("尚未实现"), "{}", result.message);
+            let details = result.details.expect("details 必须存在");
+            assert!(details.starts_with("[FAIL]"), "{details}");
+        }
+    }
+
+    #[test]
+    fn test_runner_notify_needs_host_channel() {
         let p = TaskProtocol::notify("Task done");
         let result = AutoTaskRunner::execute(&p);
         assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        assert!(!result.message.contains("尚未实现"), "{}", result.message);
         // 原始消息仍保留在说明里，便于用户核对
         assert!(result.message.contains("Task done"), "{}", result.message);
+        assert!(result.details.unwrap().starts_with("[FAIL]"));
     }
 
     #[test]
@@ -1466,9 +1635,19 @@ mod tests {
         let p = TaskProtocol::backup();
         let result = AutoTaskRunner::execute_with_id(&p, "task-123");
         assert_eq!(result.task_id, "task-123");
-        // [R53] 内置类型 backup 为占位实现 → 失败，但 task_id 透传不变
+        // 无宿主执行器 → 失败（需宿主环境），task_id 仍原样透传
         assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
+        assert!(result.message.contains("宿主环境"), "{}", result.message);
+        assert!(result.details.unwrap().starts_with("[FAIL]"));
+    }
+
+    #[test]
+    fn test_runner_execute_with_id_and_executor_preserves_id() {
+        let p = TaskProtocol::update_sources();
+        let result = AutoTaskRunner::execute_with_id_and_executor(&p, "task-456", &OkTaskExecutor);
+        assert_eq!(result.task_id, "task-456");
+        assert!(result.success, "{}", result.message);
+        assert!(result.details.unwrap().starts_with("[OK]"));
     }
 
     // ─── AutoTaskSchedulePolicy 测试 ───────────────────────
@@ -1851,23 +2030,13 @@ mod tests {
         assert_eq!(parsed.action, TaskAction::CacheChapters);
     }
 
-    /// [R53] cacheChapters 同为占位实现（宿主侧也不做任何下载/缓存）
-    #[test]
-    fn test_runner_cache_chapters_not_implemented() {
-        let p = TaskProtocol::cache_chapters("https://example.com/book");
-        let result = AutoTaskRunner::execute(&p);
-        assert!(!result.success);
-        assert!(result.message.contains("尚未实现"), "{}", result.message);
-        assert!(result.message.contains("自定义 JS"), "{}", result.message);
-    }
-
     #[test]
     fn test_runner_cache_chapters_missing_url() {
         let p = TaskProtocol {
             action: TaskAction::CacheChapters,
             params: HashMap::new(),
         };
-        let result = AutoTaskRunner::execute(&p);
+        let result = AutoTaskRunner::execute_with_executor(&p, &OkTaskExecutor);
         assert!(!result.success);
         assert!(result.message.contains("缺少 bookUrl"));
     }

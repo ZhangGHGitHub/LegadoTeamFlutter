@@ -1279,6 +1279,8 @@
 
 > ℹ️ **§2.32 补记（R53，2026-11-30）：内置动作当前均为「未实现」失败（方法/签名/计数不变）**
 >
+> > **历史记录（R53-B 阶段口径，已被下条 R53-A 补记取代）**：R53-A 起四类内置动作已接入真实执行链，不再返回「尚未实现」；本段保留作 R53-B 防假成功阶段的追溯依据。
+>
 > **行为语义**：`TaskProtocol` 的内置动作 `RefreshToc` / `CacheChapters` / `UpdateSources` / `Backup` / `Notify` 在 Rust 侧均为占位实现（核心层无网络、数据库、备份与通知通道）。此前返回 `success=true` + 「completed」文案属**假成功**（书没刷、源没更新、备份文件不存在，比直接报错更具误导性）；**现统一返回 `success=false` + 中文未实现说明**，`details` 以 `[FAIL]` 开头：
 >
 > - `RefreshToc`：`刷新目录尚未实现：当前仅自定义 JS 任务会真实执行（未刷新目录：<bookUrl>）`；缺参 → `刷新目录缺少 bookUrl 参数`
@@ -1292,6 +1294,21 @@
 > **宿主展示**：Dart `AutoTaskNotifier.runNow` 按上游语义把 `message` 写入 `lastError`、`details` 写入 `lastLog`、`lastSuccess=false`（R48 回退链 `lastLog → lastError → lastResult`），列表摘要因 `lastLog` 优先而显示 `[FAIL] Elapsed: … - 未实现说明`，不再显示成功。**书籍更新任务**（`bookUpdate` 生成器 → `RefreshToc` + `bookUrl`）同样落入未实现失败，属预期（此前亦未真正刷新，仅假报成功）。
 >
 > **契约计数**：方法签名与方法计数（14）不变；真实实现（逐类接 `getChapterList` / 章节缓存 / `sourceCheck` / `backup_api`）另行排期（R53 方案 A）。
+
+> ℹ️ **§2.32 补记（R53-A，2026-12-25）：四类内置动作接入真实执行链（方法/签名/计数不变）**
+>
+> **架构（方案 B：核心定义接口、宿主注入执行器）**：`legado-core` 仍不依赖数据库/网络/备份，新增 `TaskActionExecutor` trait 与 `AutoTaskRunner::execute_with_executor` / `execute_with_id_and_executor`（原 `execute` / `execute_with_id` 签名与行为保留：无宿主执行器时四类内置动作返回 `success=false` + `…需要在宿主环境中执行（legado-core 无数据库/网络/备份链路，请通过 autoTaskExecute 调用）`，绝不假成功）；`legado-ffi` 的 `auto_task_api::FfiTaskExecutor`（`legado-ffi/src/api/auto_task_api.rs`）实现四类动作并复用既有 FFI 链路。FFI 签名/方法计数（14）与 Dart 契约零变更；`autoTaskExecute` / `autoTaskExecuteWithId` 在 FFI 层对 `Custom` 仍截获走 QuickJS，其余动作经上述执行器分派。`details` 形态保持 `[OK]/[FAIL] Elapsed: Nms\n- <message>`。
+>
+> **动作语义与失败文案**（失败统一 `success=false` + `details` 以 `[FAIL]` 开头；成功 `details` 以 `[OK]` 开头；文案中不再出现「尚未实现」）：
+>
+> - `RefreshToc`：`bookUrl` 必填（缺参/全空白 → `刷新目录缺少 bookUrl 参数`）。按 `bookUrl` 查书，以 `book.origin` 为书源 URL 调用 `api::reader::refresh_toc`（既有目录抓取 + 落库链，含空目录保护）。可选 `respectCanUpdate`（`true`/`1`/`yes`）且 `book.canUpdate=false` → 成功跳过：`刷新目录跳过：<书名或 bookUrl> 已关闭目录更新`。失败：`刷新目录失败：书籍不存在: <bookUrl>` / `刷新目录失败：本地书籍不支持在线刷新目录: <bookUrl>`（本地书不重解析）/ `刷新目录失败：书籍未配置书源: <bookUrl>` / 链路错误前缀 `刷新目录失败：`。成功：`刷新目录完成：<显示名>: 共 N 章（新增 M 章）`（新增按刷新前后非卷章节数差，不为负）。
+> - `CacheChapters`：`bookUrl` 必填（缺参 → `缓存新增章节缺少 bookUrl 参数`）。**先刷新目录检测最新章节**（同样调用 `reader::refresh_toc`），再以刷新前后目录差集取「新增非卷章节」（`new_content_chapters`）逐章缓存：每章最多 3 次、失败间隔 1s（`cache_chapters_with_retry` + `CACHE_RETRY_DELAY_MS`）调用 `reader::get_chapter_content_full`（cache-first 抓取并写 `cached_chapters`）。无新增章 → 成功 `缓存新增章节完成：<显示名>: 无新增章节（共 N 章）`（不重复缓存旧章）；有新增 → 成功 `缓存新增章节完成：<显示名>: 新增缓存 M 章`；任一新增章最终失败 → `缓存新增章节失败：<显示名>: <首个错误>`（对齐 Kotlin `cacheChaptersWithRetry`）。**边界**：首次运行时若该书目录行尚未入库（刷新前为空集），刷新后的全部非卷章节都会视为「新增」并缓存（与 Kotlin `chaptersBefore` 为空口径一致）；本地书拒绝（`缓存新增章节失败：本地书籍无需缓存正文: <bookUrl>`）；不存在书 → `缓存新增章节失败：书籍不存在: <bookUrl>`。
+> - `UpdateSources`：可选 `sourceUrl`。**指定 `sourceUrl`**：仅校验该书源；不存在 → `更新书源失败：书源不存在: <sourceUrl>`；经 `source_check_api::check_source_with_write_back` 走既有 `source_check` 完整规则链（默认配置：关键词「我的」、整源超时 180s、搜索/发现/详情/目录/正文）并写回 `bookSourceGroup`/`bookSourceComment`（CAS 乐观锁）与 `respondTime`（与批量流式校验同口径）。通过 → `更新书源完成：<源名> 校验通过（<ms>ms）`；失败 → `success=false` + `更新书源失败：<源名>: <原因>`（写回副作用仍生效）。**无 `sourceUrl`**：按 DB 全部书源（不过滤禁用状态，与 `check_source` 列表口径一致）**串行校验全部**；无书源 → `更新书源失败：没有可更新的书源`；全部通过 → `更新书源完成：共校验 N 个书源，全部通过`；任一失败 → `success=false` + `更新书源失败：共校验 N 个书源，X 个通过，Y 个失败（前 3 条原因；超出追加「等」）`。
+> - `Backup`：可选 `path`。**指定 `path`**：若为已存在目录则追加 `legado_backup_<epoch_ms>.json`，否则按文件路径写入；**未指定 `path`**：`<当前 DB 文件父目录>/backup/legado_backup_<epoch_ms>.json`（移动端即应用 Documents 下的 `backup/`，与 Dart `AutoBackupScheduler` 未配置备份路径的回退口径一致）；DB 路径未记录 → `备份失败：无法确定默认备份目录（数据库路径未记录），请通过 path 参数指定备份文件路径`（不写临时目录）。调用 `api::backup_api::backup_create_with_password(path, None)`（既有 JSON 备份链，自动创建父目录）；成功说明 `备份完成：<实际写入完整路径>`（始终告知落盘位置）。**边界**：本链路只写 Rust 侧 JSON 备份，不注入 Flutter `appPrefs`（SharedPreferences）、不上传 WebDAV、不执行备份保留数量清理、不更新 `lastBackup`、不支持加密密码参数（`None`）。
+> - `Notify`：仍无宿主通知通道，失败文案改为 `发送通知需要宿主通知通道，核心层未发送通知（未发送通知：<文本>）`（`success=false` + `[FAIL]`，不再出现「尚未实现」）。
+> - `Custom`：FFI 层 QuickJS 执行路径不变（成功/失败与返回值原样透传）。
+>
+> **测试**：核心侧 `legado-core/src/auto_task.rs` 以 `OkTaskExecutor`/`FailTaskExecutor` 断言四类动作分派、缺参校验、`[OK]/[FAIL]` 与无宿主兜底；FFI 侧 `legado-ffi/src/api/auto_task_api.rs` 用回环 HTTP 夹具真实跑通四类成功路径、缺参/不存在 bookUrl、sourceUrl 不存在与校验失败写回、全部书源聚合（成功/失败/空）、显式与默认备份路径落盘。方法签名与方法计数（14）均无变化。
 
 ### 2.33 音频播放模式（audio FFI）（2 个方法）
 
