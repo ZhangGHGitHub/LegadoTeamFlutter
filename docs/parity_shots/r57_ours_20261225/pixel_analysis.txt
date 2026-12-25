@@ -1,0 +1,24 @@
+=== R57 pixel analysis ===
+[1] dark + built-in style + palette def, amoled off/on
+  off bg=(16, 20, 24) card=#646464 x59647, #1D2024 x35967, #D9CFCE x26817
+  on  bg=(0, 0, 0) card=#646464 x59647, #0A0A0A x35967, #D9CFCE x26817
+  off top6: #101418 x1215448, #1D2024 x478405, #646464 x68223, #595959 x56408, #D9CFCE x38281, #5F443E x38148
+  on top6: #000000 x1219135, #0A0A0A x459935, #646464 x59647, #121212 x56490, #D9CFCE x46957, #5F443E x38148
+  changed=1765841 rate=85.16%
+[2] dark + built-in + caoye gr, amoled off/on
+  off bg=(18, 20, 14)  on bg=(0, 0, 0)
+  off top6: #12140E x1215448, #1A1C16 x459879, #33362E x68223, #282B24 x56475, #B1D18A x55383, #354E16 x38148
+  on top6: #000000 x1219135, #0A0A0A x459873, #B1D18A x64063, #33362E x59647, #121212 x56525, #354E16 x38148
+  changed=1765830 rate=85.16%
+[3] dark + TonalSpot param, def, amoled off/on
+  off bg=(26, 17, 14)  on bg=(0, 0, 0)
+  off top4: #1A110E x1215448, #231A16 x459845, #3D322F x68223, #322824 x56515
+  on top6: #000000 x1219135, #0A0A0A x459853, #3D322F x59647, #121212 x56448, #FFB59A x46957, #72361E x38148
+  changed=1765868 rate=85.16%
+[4] light + built-in + def, amoled on/off
+  on bg=(245, 245, 245)  off bg=(245, 245, 245)
+  on top4: #F5F5F5 x1215480, #F0F0F0 x459864, #E2E2E2 x58626, #E8E8E8 x56581
+  off top4: #F5F5F5 x1215480, #F0F0F0 x459864, #E2E2E2 x67202, #E8E8E8 x56581
+  changed=13088 rate=0.631%
+[5] restored_final vs initial
+  changed=0 rate=0.0000% bg=(245, 245, 245)

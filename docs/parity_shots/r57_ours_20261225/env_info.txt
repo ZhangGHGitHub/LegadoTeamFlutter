@@ -1,0 +1,46 @@
+date: 2026-12-25 18:01:52 +0800
+--- adb devices ---
+List of devices attached
+192.168.100.63:5555    device product:r9q model:SM_G9900 device:r9q transport_id:1
+
+--- wm size ---
+Physical size: 1080x1920
+Physical density: 480
+--- package ---
+    versionCode=521 minSdk=24 targetSdk=36
+    versionName=2.0.520
+    lastUpdateTime=2026-12-25 17:56:09
+      firstInstallTime=2026-11-15 08:15:16
+--- display viewports ---
+displayId=0, uniqueId='local:4619827820427265280'
+displayId=45, uniqueId='local:4619827756885290796'
+displayId=46, uniqueId='local:4619827526959437357'
+displayId=47, uniqueId='local:4619827744764269614'
+--- window focus (our app) ---
+    deferred=false mLayoutNeeded=false
+  mLastOrientationSource=WindowedMagnification:0:31@200282996
+  deepestLastOrientationSource=ActivityRecord{17196903 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity t419}
+  overrideConfig={0.0 ?mcc0mnc ?localeList ?layoutDir sw360dp w360dp h640dp 480dpi nrml long port ?uimode ?night finger -keyb/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1080, 1920) mAppBounds=Rect(0, 0 - 1080, 1920) mMaxBounds=Rect(0, 0 - 1080, 1920) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} ?fontWeightAdjustment}
+  mLayoutSeq=26
+  mCurrentFocus=Window{f999111 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}
+  mFocusedApp=ActivityRecord{17196903 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity t419}
+
+  mHoldScreenWindow=null
+--
+    TaskDisplayArea DefaultTaskDisplayArea
+      overrideConfig={0.0 ?mcc0mnc ?localeList ?layoutDir ?swdp ?wdp ?hdp ?density ?lsize ?long ?ldr ?wideColorGamut ?orien ?uimode ?night ?touch ?keyb/?/? ?nav/? winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=null mMaxBounds=Rect(0, 0 - 0, 0) mDisplayRotation=undefined mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=undefined} ?fontWeightAdjustment}
+      mPreferredTopFocusableRootTask=Task{3e59914 #419 type=standard I=io.legado.flutter_legado/io.legado.flutter.MainActivity}
+      mLastFocusedRootTask=Task{3e59914 #419 type=standard I=io.legado.flutter_legado/io.legado.flutter.MainActivity}
+      Application tokens in top down Z order:
+      * Task{3e59914 #419 type=standard I=io.legado.flutter_legado/io.legado.flutter.MainActivity U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+        bounds=[0,0][1080,1920]
+        * ActivityRecord{17196903 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity t419}
+
+  no ScreenRotationAnimation 
+--
+    mShowingDream=false mDreamingLockscreen=false
+    isKeyguardShowing=false
+    mFocusedWindow=Window{f999111 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}
+    mTopFullscreenOpaqueWindowState=Window{f999111 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}
+    mLastStatusBarAppearanceRegions=
+    mLastLetterboxDetails=
