@@ -536,6 +536,18 @@ class _LegadoAppState extends ConsumerState<LegadoApp> {
         light: generated.light,
         dark: generated.dark,
       );
+    } else {
+      // [R57 方案 A | 2026-12-25] 默认配色风格（themeStyle='none'，内置色板）
+      // 下纯黑深色模式不能失效：对齐参考版 ThemeEngine.kt:63-64,132-143
+      // 的「配色解析后置覆盖」，与参数化路径共用同一套 AMOLED 覆盖取值。
+      // 优先级不变：下方 AppTheme.palette 的显式自定义四色（如
+      // themeColors.backgroundNight）仍在 effectivePalette 之后覆盖；
+      // wallpaperColorFollow 只覆写 primary/accent，不影响纯黑背景。
+      // 亮色角色不受影响（applyAmoledToPalette 只改暗色角色）。
+      effectivePalette = applyAmoledToPalette(
+        palette,
+        amoled: uiTheme.themeAmoled,
+      );
     }
 
     // P1-8：有背景图时 Scaffold 透明，露出全局壁纸层（对齐原版

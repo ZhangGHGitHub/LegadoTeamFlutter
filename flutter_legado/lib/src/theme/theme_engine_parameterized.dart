@@ -77,8 +77,7 @@ const List<String> kPaletteStyles = [
 /// DynamicScheme → Md3Roles（ARGB int 映射；AMOLED 暗色纯黑覆写）
 Md3Roles _rolesFrom(DynamicScheme scheme, bool isDark, bool amoledDark) {
   int argb(Color c) => c.toARGB32();
-  // AMOLED 覆写辅助（非覆写集字段直接原值）
-  return Md3Roles(
+  final roles = Md3Roles(
     primary: argb(Color(scheme.primary)),
     onPrimary: argb(Color(scheme.onPrimary)),
     primaryContainer: argb(Color(scheme.primaryContainer)),
@@ -95,9 +94,9 @@ Md3Roles _rolesFrom(DynamicScheme scheme, bool isDark, bool amoledDark) {
     onError: argb(Color(scheme.onError)),
     errorContainer: argb(Color(scheme.errorContainer)),
     onErrorContainer: argb(Color(scheme.onErrorContainer)),
-    background: _amooledOr(scheme.background, isDark, amoledDark, 0xFF000000),
+    background: argb(Color(scheme.background)),
     onBackground: argb(Color(scheme.onBackground)),
-    surface: _amooledOr(scheme.surface, isDark, amoledDark, 0xFF000000),
+    surface: argb(Color(scheme.surface)),
     onSurface: argb(Color(scheme.onSurface)),
     surfaceVariant: argb(Color(scheme.surfaceVariant)),
     onSurfaceVariant: argb(Color(scheme.onSurfaceVariant)),
@@ -121,16 +120,93 @@ Md3Roles _rolesFrom(DynamicScheme scheme, bool isDark, bool amoledDark) {
     onTertiaryFixedVariant: argb(Color(scheme.onTertiaryFixedVariant)),
     surfaceDim: argb(Color(scheme.surfaceDim)),
     surfaceBright: argb(Color(scheme.surfaceBright)),
-    surfaceContainerLowest: _amooledOr(scheme.surfaceContainerLowest, isDark, amoledDark, 0xFF000000),
-    surfaceContainerLow: _amooledOr(scheme.surfaceContainerLow, isDark, amoledDark, 0xFF0A0A0A),
-    surfaceContainer: _amooledOr(scheme.surfaceContainer, isDark, amoledDark, 0xFF0A0A0A),
-    surfaceContainerHigh: _amooledOr(scheme.surfaceContainerHigh, isDark, amoledDark, 0xFF121212),
+    surfaceContainerLowest: argb(Color(scheme.surfaceContainerLowest)),
+    surfaceContainerLow: argb(Color(scheme.surfaceContainerLow)),
+    surfaceContainer: argb(Color(scheme.surfaceContainer)),
+    surfaceContainerHigh: argb(Color(scheme.surfaceContainerHigh)),
     surfaceContainerHighest: argb(Color(scheme.surfaceContainerHighest)),
   );
+  return applyAmoledOverride(roles, amoled: amoledDark && isDark);
 }
 
-/// AMOLED 覆写辅助：暗色+AMOLED 时取覆写值，否则原值
-int _amooledOr(int original, bool isDark, bool amoledDark, int override) {
-  if (amoledDark && isDark) return override;
-  return original;
+/// AMOLED 暗色纯黑覆盖取值（参数化路径与内置色板路径共用，对齐参考版
+/// ThemeEngine.kt:132-143：surface/background 纯黑、容器分层深灰）。
+/// background / surface / surfaceContainerLowest 共用纯黑
+const int kAmoledBackground = 0xFF000000;
+const int kAmoledSurfaceContainerLow = 0xFF0A0A0A;
+const int kAmoledSurfaceContainer = 0xFF121212;
+const int kAmoledSurfaceContainerHigh = 0xFF121212;
+
+/// 暗色角色 AMOLED 覆盖：仅替换背景/表面/卡片容器 6 个 role，其余原样保留。
+///
+/// 参数化角色与内置色板角色共用本函数，保证两条路径取值一致。
+Md3Roles amoledDarkRoles(Md3Roles roles) => Md3Roles(
+  primary: roles.primary,
+  onPrimary: roles.onPrimary,
+  primaryContainer: roles.primaryContainer,
+  onPrimaryContainer: roles.onPrimaryContainer,
+  secondary: roles.secondary,
+  onSecondary: roles.onSecondary,
+  secondaryContainer: roles.secondaryContainer,
+  onSecondaryContainer: roles.onSecondaryContainer,
+  tertiary: roles.tertiary,
+  onTertiary: roles.onTertiary,
+  tertiaryContainer: roles.tertiaryContainer,
+  onTertiaryContainer: roles.onTertiaryContainer,
+  error: roles.error,
+  onError: roles.onError,
+  errorContainer: roles.errorContainer,
+  onErrorContainer: roles.onErrorContainer,
+  background: kAmoledBackground,
+  onBackground: roles.onBackground,
+  surface: kAmoledBackground,
+  onSurface: roles.onSurface,
+  surfaceVariant: roles.surfaceVariant,
+  onSurfaceVariant: roles.onSurfaceVariant,
+  outline: roles.outline,
+  outlineVariant: roles.outlineVariant,
+  scrim: roles.scrim,
+  inverseSurface: roles.inverseSurface,
+  inverseOnSurface: roles.inverseOnSurface,
+  inversePrimary: roles.inversePrimary,
+  primaryFixed: roles.primaryFixed,
+  onPrimaryFixed: roles.onPrimaryFixed,
+  primaryFixedDim: roles.primaryFixedDim,
+  onPrimaryFixedVariant: roles.onPrimaryFixedVariant,
+  secondaryFixed: roles.secondaryFixed,
+  onSecondaryFixed: roles.onSecondaryFixed,
+  secondaryFixedDim: roles.secondaryFixedDim,
+  onSecondaryFixedVariant: roles.onSecondaryFixedVariant,
+  tertiaryFixed: roles.tertiaryFixed,
+  onTertiaryFixed: roles.onTertiaryFixed,
+  tertiaryFixedDim: roles.tertiaryFixedDim,
+  onTertiaryFixedVariant: roles.onTertiaryFixedVariant,
+  surfaceDim: roles.surfaceDim,
+  surfaceBright: roles.surfaceBright,
+  surfaceContainerLowest: kAmoledBackground,
+  surfaceContainerLow: kAmoledSurfaceContainerLow,
+  surfaceContainer: kAmoledSurfaceContainer,
+  surfaceContainerHigh: kAmoledSurfaceContainerHigh,
+  surfaceContainerHighest: roles.surfaceContainerHighest,
+);
+
+/// 按开关决定是否应用暗色 AMOLED 覆盖（仅暗色角色调用）。
+Md3Roles applyAmoledOverride(Md3Roles roles, {required bool amoled}) =>
+    amoled ? amoledDarkRoles(roles) : roles;
+
+/// 给内置调色板套用纯黑深色覆盖（R57 方案 A）：亮色角色原样保留，仅暗色
+/// 角色走 [amoledDarkRoles]。id 追加 `__amoled` 后缀便于区分/诊断。
+///
+/// 优先级说明：本函数只是配色解析后的后置覆盖（对齐参考版 ThemeEngine），
+/// 调用方随后仍按既有规则让显式自定义四色（themeColors.backgroundNight 等）
+/// 覆盖 palette，优先级不变。
+Md3Palette applyAmoledToPalette(Md3Palette palette, {required bool amoled}) {
+  if (!amoled) return palette;
+  return Md3Palette(
+    id: '${palette.id}__amoled',
+    label: palette.label,
+    seed: palette.seed,
+    light: palette.light,
+    dark: amoledDarkRoles(palette.dark),
+  );
 }

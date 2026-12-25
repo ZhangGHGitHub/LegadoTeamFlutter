@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.520] - 2026-12-25
+
+### Fixed
+- [UI] **「纯黑深色模式」开关在默认配色风格下无效**（R57 方案 A）：根因是 `app.dart` 仅在参数化引擎
+  分支（`themeStyle != 'none'`）把 `themeAmoled` 传给 `buildParameterizedRoles`，默认内置色板路径
+  完全不参与该开关，导致勾选后画面像素零变化。现主题公共层抽出 `amoledDarkRoles` /
+  `applyAmoledOverride` / `applyAmoledToPalette`，内置色板路径与参数化路径共用同一套 AMOLED 覆盖
+  （background/surface/surfaceContainerLowest `#000000`、surfaceContainerLow `#0A0A0A`、
+  surfaceContainer/surfaceContainerHigh `#121212`），亮色不受影响；显式自定义四色仍在 palette 之后覆盖，
+  优先级不变。参考版核实依据：`docs/R57_REFERENCE_BEHAVIOR_20261225.md`（`ThemeEngine.kt:63-64,
+  132-143` 为配色解析后的后置覆盖，实机内置预设/动态取色/参数化均生效）。
+
 ## [2.0.519] - 2026-12-25
 
 ### Fixed
