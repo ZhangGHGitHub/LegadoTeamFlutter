@@ -151,9 +151,9 @@ mod tests {
         const TOKEN_A: &str = "批3求值甲token";
         const TOKEN_B: &str = "批3求值乙token";
 
-        let id_bad = highlight_tag_rule_save(&format!(
-            r#"{{"title": "坏", "pattern": "(", "enabled": true, "order": 0}}"#
-        ))
+        let id_bad = highlight_tag_rule_save(
+            r#"{"title": "坏", "pattern": "(", "enabled": true, "order": 0}"#,
+        )
         .unwrap();
         let id_late = highlight_tag_rule_save(&format!(
             r#"{{"title": "乙", "pattern": "{TOKEN_B}", "enabled": true, "order": 9}}"#
