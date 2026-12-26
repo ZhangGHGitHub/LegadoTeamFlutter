@@ -1164,8 +1164,10 @@ pub async fn send_http_raw_with_client(
 
 /// 消费 URL 选项 `bodyJs`（批2a）：仅非 webView 分支、响应解码后调用
 ///
-/// 对齐上游 `AnalyzeUrl.kt:523-526`（`webView=true` 时 bodyJs 不执行；`type != null`
-/// 分支提前返回同样不执行）。无 quickjs 档沿用规则 JS 降级口径保留原文。
+/// 对齐上游 `AnalyzeUrl.kt:523-526`：`webView=true` 时 bodyJs 不执行；同时指定
+/// `type`（hex/text/base64）时上游 type 分支提前返回，bodyJs 同样不执行——该
+/// 守卫由本函数内部强制（审查修正 2026-12-27），全部调用方自动获得一致行为。
+/// 无 quickjs 档沿用规则 JS 降级口径保留原文。
 ///
 /// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
 /// 复用本函数，与 web_book 链路同一实现。
@@ -1176,6 +1178,16 @@ pub fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoRes
         .unwrap_or("")
         .is_empty()
     {
+        return Ok(body);
+    }
+    // 审查修正（2026-12-27）：同时指定 `type` 与 `bodyJs` 时不执行 bodyJs。
+    // 上游 `AnalyzeUrl.kt:523-526` 中 `type != null` 分支提前返回，不会走到
+    // bodyJs 求值；此前本函数只查 bodyJs 是否为空，正文（fetch_simple_cached）
+    // /目录分页（fetch_toc_page_optional）/目录并发分页三条路径在 type 并存时
+    // 仍会执行 bodyJs，与原版偏差（详情 fetch_page 的 type 分支本就提前返回、
+    // 不受影响；搜索路径已先由调用方守卫修复）。守卫收敛到本函数内作单一
+    // 真源，全部调用点自动一致。
+    if analyze_url.response_type().is_some() {
         return Ok(body);
     }
     #[cfg(feature = "quickjs")]
@@ -10878,6 +10890,186 @@ mod tests {
         let fetcher = test_fetcher();
         let body = block_on(fetcher.fetch_url(&analyze_url, None)).expect("bodyJs 请求应成功");
         assert_eq!(body, "new-body", "bodyJs 应替换响应正文");
+    }
+
+    /// 审查修正（2026-12-27）：函数级——同时指定 `type` 与 `bodyJs` 时
+    /// bodyJs 不执行（上游 `AnalyzeUrl.kt:523-526` type 分支提前返回），
+    /// 正文保持原样；对照组证明守卫不误伤「仅 bodyJs」正常路径。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_apply_body_js_option_skipped_when_type_option_set() {
+        let with_type = AnalyzeUrl::parse(
+            r#"http://127.0.0.1:1/x,{"type":"hex","bodyJs":"result.replace('old','new')"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 type+bodyJs 选项");
+        let body = apply_body_js_option("old-body".to_string(), &with_type)
+            .expect("type 守卫分支不应报错");
+        assert_eq!(
+            body, "old-body",
+            "指定 type 时 bodyJs 不应执行，正文应保持原样"
+        );
+
+        let only_body_js = AnalyzeUrl::parse(
+            r#"http://127.0.0.1:1/x,{"bodyJs":"result.replace('old','new')"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let body = apply_body_js_option("old-body".to_string(), &only_body_js)
+            .expect("仅 bodyJs 分支不应报错");
+        assert_eq!(body, "new-body", "仅 bodyJs（无 type）仍应执行替换");
+    }
+
+    /// 审查修正（2026-12-27）：详情路径（fetch_page）——同时指定 `type` 与
+    /// `bodyJs` 时 bodyJs 不执行。详情路径的 type 分支本就提前返回（G12：
+    /// 原始字节 hex 编码），本测试钉住「bodyJs 不作用于该路径」的既有行为
+    /// （函数内守卫收敛后双保险；若 bodyJs 被误执行，hex 将是替换后文本的编码）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_fetch_page_body_js_skipped_when_type_option_set() {
+        let (port, _seen) = spawn_loopback_server("old-body");
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(
+                r#"http://127.0.0.1:{port}/x,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
+            ),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 type+bodyJs 选项");
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_url(&analyze_url, None)).expect("详情请求应成功");
+        // "old-body" 的 hex（小写）；bodyJs 若误执行则会是 "new-body" 的 hex
+        assert_eq!(
+            body, "6f6c642d626f6479",
+            "指定 type 时详情应返回原始字节 hex，bodyJs 不应执行"
+        );
+    }
+
+    /// 审查修正（2026-12-27）：正文路径（fetch_simple_cached）——该路径无
+    /// type 提前返回分支，修复前 type 与 bodyJs 并存时无条件执行 bodyJs
+    /// （偏离上游）；修复后 bodyJs 不执行，正文保持解码后原文。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_fetch_simple_body_js_skipped_when_type_option_set() {
+        let (port, _seen) = spawn_loopback_server("old-body");
+        let url = format!(
+            r#"http://127.0.0.1:{port}/content,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
+        );
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_simple(&url, None)).expect("正文请求应成功");
+        assert_eq!(
+            body, "old-body",
+            "指定 type 时 bodyJs 不应执行，正文应保持原样"
+        );
+    }
+
+    /// 审查修正（2026-12-27）：目录分页路径（fetch_toc_page_optional）——
+    /// 同正文路径无 type 提前返回分支；修复后 type 与 bodyJs 并存时
+    /// bodyJs 不执行，目录页正文保持解码后原文。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_fetch_toc_page_body_js_skipped_when_type_option_set() {
+        let (port, _seen) = spawn_loopback_server("old-body");
+        let url = format!(
+            r#"http://127.0.0.1:{port}/toc,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
+        );
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_toc_page_optional(&url, None))
+            .expect("目录分页请求应成功")
+            .expect("2xx 应返回 Some(body)");
+        assert_eq!(
+            body, "old-body",
+            "指定 type 时 bodyJs 不应执行，目录正文应保持原样"
+        );
+    }
+
+    /// 审查修正（2026-12-27）：目录并发分页路径——修复前分页 URL 同时指定
+    /// `type` 与 `bodyJs` 时无条件执行 bodyJs；修复后不执行，分页页按原文
+    /// 解析章节。若 bodyJs 被误执行，p2 页章节名会从 `old-chapter` 被替换为
+    /// `new-chapter`（JSON 仍合法、解析不报错，仅章节名变化，故以章节名判别）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_concurrent_toc_page_body_js_skipped_when_type_option_set() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 回环服务器：首页给 1 章 + 两个并发分页 URL（p2 带 type+bodyJs 选项、
+        // p3 无选项对照）；p2 章节名含 "old"（bodyJs 误执行会替换为 "new"）
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 回环服务器");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                    if head.len() > 16 * 1024 {
+                        break;
+                    }
+                }
+                let head_str = String::from_utf8_lossy(&head).to_string();
+                let target = head_str
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let path = target.split('?').next().unwrap_or("/");
+                let body = if path == "/toc/first" {
+                    format!(
+                        r#"{{"rows":[{{"name":"第一章","url":"/c/1"}}],"nextPages":["http://127.0.0.1:{port}/toc/p2,{{\"type\":\"hex\",\"bodyJs\":\"result.replace('old','new')\"}}","http://127.0.0.1:{port}/toc/p3"]}}"#
+                    )
+                } else if path == "/toc/p2" {
+                    r#"{"rows":[{"name":"old-chapter","url":"/c/2"}]}"#.to_string()
+                } else {
+                    r#"{"rows":[{"name":"第三章","url":"/c/3"}]}"#.to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let same_site = format!("http://127.0.0.1:{port}");
+        let source: BookSource = serde_json::from_value(serde_json::json!({
+            "bookSourceUrl": same_site,
+            "bookSourceName": "并发分页 bodyJs type 守卫",
+            "ruleToc": {
+                "chapterList": "$.rows",
+                "chapterName": "$.name",
+                "chapterUrl": "$.url",
+                "nextTocUrl": "$.nextPages[*]"
+            }
+        }))
+        .expect("书源 json");
+
+        let chapters = block_on(test_fetcher().get_chapters_with_vars(
+            &source,
+            &format!("{same_site}/toc/first"),
+            &HashMap::new(),
+        ))
+        .expect("目录抓取应成功");
+        assert_eq!(chapters.len(), 3, "首抓 1 章 + 两个并发分页各 1 章");
+        let titles: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
+        assert!(
+            titles.contains(&"old-chapter"),
+            "p2 分页页章节名应保持原样（bodyJs 不应执行）: {titles:?}"
+        );
+        assert!(
+            !titles.contains(&"new-chapter"),
+            "bodyJs 不得替换章节名: {titles:?}"
+        );
     }
 
     /// webView 分流：走既有 WebView 通道（headers 透传 / webJs / delayTime /
