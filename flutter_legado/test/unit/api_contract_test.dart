@@ -435,6 +435,167 @@ void main() {
       }
     });
 
+    // [2026-12-26 批1] §2.x 全量签名门禁：契约签名列 ↔ book_api.dart 实际声明。
+    //
+    // 逐行解析 §2.x 签名列（方法名 + 参数结构：位置必选/位置可选/命名、
+    // required、默认值）与返回列，按 §1.7 表 A 解析改名等价对后与
+    // book_api.dart 的声明逐一比对；任何参数/返回类型漂移即失败。
+    // 非 BookApi 的纯 FFI 行（rssUpdateSource）与共用 §2.9 getChapters 行的
+    // BookApi-only 别名（getChaptersWithMeta）分别集中登记在下方允许名单。
+    test('§2.x 全量签名冻结：契约签名列 ↔ BookApi 实际声明（参数结构 + 返回）', () {
+      final bookSigs = _extractBookApiSignatures(
+        _read('lib/src/services/book_api.dart'),
+      );
+      final sigOnly = bookSigs.keys.toSet().difference(bSet).toList()..sort();
+      final methodOnly = bSet.difference(bookSigs.keys.toSet()).toList()..sort();
+      expect(
+        sigOnly,
+        isEmpty,
+        reason: 'BookApi 签名解析器多出方法（方法解析器未识别）：$sigOnly',
+      );
+      expect(
+        methodOnly,
+        isEmpty,
+        reason: 'BookApi 签名解析器漏掉方法：$methodOnly',
+      );
+
+      // §1.7 表 A 别名反查：契约登记名 -> BookApi 实际方法名
+      // （同名对直接按名匹配；仅改名等价对需要反查）
+      final contractToBookApi = <String, String>{};
+      pairs.forEach((bookName, contractName) {
+        if (bookName != contractName) {
+          contractToBookApi[contractName] = bookName;
+        }
+      });
+
+      final problems = <String>[];
+      final checkedBookApiMethods = <String>{};
+      final nonBookApiRowsSeen = <String>{};
+      int checkedRows = 0;
+
+      String? curSec;
+      for (int i = 0; i < dlines.length; i++) {
+        final l = dlines[i];
+        if (l.startsWith('### 2.')) {
+          curSec = l.substring(4, l.indexOf(' ', 4));
+          continue;
+        }
+        if (l.startsWith('### ') || l.startsWith('## ')) {
+          curSec = null;
+          continue;
+        }
+        if (curSec == null || !_isRow(l)) continue;
+
+        final cells = _tableCells(l);
+        if (cells.length < 3) {
+          problems.add('§$curSec L${i + 1}: 表格列数不足（${cells.length}）');
+          continue;
+        }
+        final sigText = _strip(cells[0]);
+        final parsed = _parseContractSignature(sigText);
+        if (parsed == null) {
+          problems.add('§$curSec L${i + 1}: 无法解析签名「$sigText」');
+          continue;
+        }
+        checkedRows++;
+
+        final rowName = parsed.name;
+        String? bookName;
+        if (bookSigs.containsKey(rowName)) {
+          bookName = rowName;
+        } else if (contractToBookApi.containsKey(rowName)) {
+          bookName = contractToBookApi[rowName];
+        }
+        if (bookName == null || !bookSigs.containsKey(bookName)) {
+          if (_signatureGateNonBookApiRows.contains(rowName)) {
+            nonBookApiRowsSeen.add(rowName);
+          } else {
+            problems.add(
+              '§$curSec L${i + 1}: 契约方法「$rowName」无对应 BookApi 方法或 §1.7 别名',
+            );
+          }
+          continue;
+        }
+
+        final bookSig = bookSigs[bookName]!;
+        final contractRet = _returnTypeOfCell(cells[2]);
+        if (contractRet != bookSig.returnType) {
+          problems.add(
+            '§$curSec L${i + 1} $rowName: 返回类型漂移 '
+            '契约「$contractRet」≠ BookApi「${bookSig.returnType}」',
+          );
+        }
+        final contractParams = _canonicalParams(parsed.params);
+        final bookParams = _canonicalParams(bookSig.params);
+        if (contractParams != bookParams) {
+          problems.add(
+            '§$curSec L${i + 1} $rowName: 参数签名漂移\n'
+            '    契约: $contractParams\n'
+            '    BookApi: $bookParams',
+          );
+        }
+        checkedBookApiMethods.add(bookName);
+      }
+
+      expect(
+        nonBookApiRowsSeen,
+        _signatureGateNonBookApiRows,
+        reason: '非 BookApi 登记行集合漂移（新增纯 FFI 行须同步本门禁允许名单）',
+      );
+      final totalMethodRows = methodSections.fold<int>(
+        0,
+        (sum, s) => sum + s.actual,
+      );
+      expect(
+        checkedRows,
+        totalMethodRows,
+        reason: '签名门禁仅解析 $checkedRows 行，§2.x 方法行共 $totalMethodRows 行',
+      );
+      final unchecked =
+          bSet
+              .where(
+                (n) =>
+                    !checkedBookApiMethods.contains(n) &&
+                    !_signatureGateSharedRowOnlyMethods.contains(n),
+              )
+              .toList()
+            ..sort();
+      expect(unchecked, isEmpty, reason: '以下 BookApi 方法未被 §2.x 签名门禁覆盖：$unchecked');
+      expect(problems, isEmpty, reason: problems.join('\n'));
+    });
+
+    // [2026-12-26 批1] 非 Result 豁免登记闭合：ffi.rs 中不返回
+    // `Result<_, BridgeError>` 的导出必须恰好登记在 §1.6（返回值/void 豁免）
+    // 与 §1.6.1（void 进程注入）两张表中，防止再漏登记。
+    test('§1.6/§1.6.1 非 Result 豁免登记 ↔ ffi.rs 非 Result 导出闭合', () {
+      final rustReturns = _extractRustPubFnReturns(
+        _read('../rust/legado-ffi/src/ffi.rs'),
+      );
+      expect(
+        rustReturns.length,
+        greaterThan(300),
+        reason: 'ffi.rs 仅解析出 ${rustReturns.length} 个 pub fn，疑似解析器失效',
+      );
+      final nonResult =
+          rustReturns.entries
+              .where((e) => !e.value.startsWith('Result<'))
+              .map((e) => e.key)
+              .toSet();
+      final registered = _exemptionTableNames(dlines);
+      final missing = nonResult.difference(registered).toList()..sort();
+      final extra = registered.difference(nonResult).toList()..sort();
+      expect(
+        missing,
+        isEmpty,
+        reason: 'ffi.rs 中以下非 Result 导出未登记到 §1.6/§1.6.1：$missing',
+      );
+      expect(
+        extra,
+        isEmpty,
+        reason: '§1.6/§1.6.1 登记的以下导出在 ffi.rs 中不是非 Result 导出：$extra',
+      );
+    });
+
     test('附录与 §2.x 按标题双射镜像，合计行 = 各行之和', () {
       final secTitles = methodSections.map((s) => s.title).toList();
       expect(
@@ -608,6 +769,46 @@ const _ffiAllowedRustOnly = <String>{};
 /// Dart 有、Rust 无的登记例外（仅限纯 Dart 辅助函数，逐项注释原因）。
 const _ffiAllowedDartOnly = <String>{};
 
+// ---------- 全量签名门禁允许名单（集中登记，默认必须为空） ----------
+
+/// §2.x 中不映射到 BookApi 的纯 FFI 登记行。新增此类行必须显式登记并说明原因。
+/// `rssUpdateSource`：§2 导语已明示尚未封装进 BookApi（能力由 `updateRssSource`
+/// 接通、方法名不同且未登记 §1.7 表 A）。
+const _signatureGateNonBookApiRows = <String>{'rssUpdateSource'};
+
+/// §2.x 签名门禁不覆盖的 BookApi-only 别名：§1.7 表 A 将
+/// `getChaptersWithMeta` 映射到 §2.9 `getChapters` 行（复用同一 FFI），但两者
+/// 返回类型不同（`ChapterListMeta` vs `List<BookChapter>`），§2.x 无独立行可冻结；
+/// 其方法面由「每个 BookApi 方法都在契约中登记」断言覆盖。
+const _signatureGateSharedRowOnlyMethods = <String>{'getChaptersWithMeta'};
+
+class _SigParam {
+  _SigParam(this.type, this.name, this.required, this.defaultValue);
+  final String type;
+  final String name;
+  final bool required;
+  final String? defaultValue;
+}
+
+class _SigParams {
+  final List<_SigParam> positionalRequired = <_SigParam>[];
+  final List<_SigParam> positionalOptional = <_SigParam>[];
+  final List<_SigParam> named = <_SigParam>[];
+}
+
+class _BookMethodSig {
+  _BookMethodSig(this.name, this.returnType, this.params);
+  final String name;
+  final String returnType;
+  final _SigParams params;
+}
+
+class _ParsedContractSig {
+  _ParsedContractSig(this.name, this.params);
+  final String name;
+  final _SigParams params;
+}
+
 class _Sec {
   _Sec(this.id, this.title, this.declared, this.actual, this.rowNames);
   final String id;
@@ -682,6 +883,10 @@ final List<String> _blockStarts = [
   'this',
   'operator',
   'late',
+  // MockBookApi 批5 起以公开 setter 暴露注入字段（`set mockBackupInspect(...)`），
+  // 带空格的 `set `/`get ` 只排除声明关键字，不误伤 `setBookCharset` 等方法名。
+  'set ',
+  'get ',
 ];
 
 bool _candidate(String line) {
@@ -789,6 +994,357 @@ String _rowName(String l) {
   int p = cell.indexOf('(');
   if (p >= 0) cell = cell.substring(0, p);
   return cell.trim();
+}
+
+/// 表格行拆分：按未转义的 `|` 分列（Markdown 表格内 `\|` 为字面竖线，
+/// 如 §2.45 `dictRuleImport` 入参列 `text \| url`）。
+List<String> _tableCells(String l) {
+  final out = <String>[];
+  String cur = '';
+  for (int i = 0; i < l.length; i++) {
+    final c = l.codeUnitAt(i);
+    if (c == 92 && i + 1 < l.length) {
+      cur += l.substring(i, i + 2);
+      i++;
+      continue;
+    }
+    if (c == 124) {
+      final t = cur.trim();
+      if (t.isNotEmpty) out.add(t);
+      cur = '';
+      continue;
+    }
+    cur += l[i];
+  }
+  final tail = cur.trim();
+  if (tail.isNotEmpty) out.add(tail);
+  return out;
+}
+
+/// 返回列单元格归一：优先取首个反引号代码段，否则截到全角括注「（」，
+/// 再折叠空白（`Future<({String kind, String value})>` 等含括号类型不受影响）。
+String _returnTypeOfCell(String cell) {
+  final s = cell.trim();
+  if (s.startsWith('`')) {
+    final end = s.indexOf('`', 1);
+    if (end > 1) return _normalizeTypeText(s.substring(1, end));
+  }
+  final k = s.indexOf('\u{FF08}');
+  return _normalizeTypeText(_strip(k >= 0 ? s.substring(0, k) : s));
+}
+
+/// 类型/签名文本归一：折叠空白、统一逗号与泛型符号两侧空白。
+String _normalizeTypeText(String s) {
+  var t = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  t = t.replaceAll(RegExp(r'\s*,\s*'), ', ');
+  t = t.replaceAll(RegExp(r'\s*<\s*'), '<');
+  t = t.replaceAll(RegExp(r'\s*>\s*'), '>');
+  t = t.replaceAll(RegExp(r'\s*\?\s*'), '?');
+  return t;
+}
+
+/// 提取 `book_api.dart` 中全部方法声明的完整签名（返回类型 + 参数结构）。
+///
+/// 支持跨行声明与含括号的 record 返回类型（如
+/// `Future<({String kind, String value})> chapterPayAction({...})`）：
+/// 用 [_declOpenParen] 跳过泛型/record 内部括号定位方法参数列表。
+Map<String, _BookMethodSig> _extractBookApiSignatures(String src) {
+  final out = <String, _BookMethodSig>{};
+  final lines = src.split('\n');
+  final startRe = RegExp(r'^  (?:Future|Stream)<');
+  for (int i = 0; i < lines.length; i++) {
+    if (!startRe.hasMatch(lines[i])) continue;
+    var decl = lines[i].trim();
+    int j = i;
+    int close = _topLevelCloseParen(decl);
+    while (close < 0 && j + 1 < lines.length) {
+      j++;
+      decl = '$decl ${lines[j].trim()}';
+      close = _topLevelCloseParen(decl);
+    }
+    if (close < 0) continue;
+    i = j;
+    final p = _declOpenParen(decl);
+    if (p <= 0) continue;
+    int e = p - 1;
+    while (e >= 0 && decl.codeUnitAt(e) == 32) {
+      e--;
+    }
+    int s = e;
+    while (s >= 0 && _isIdentChar(decl.codeUnitAt(s))) {
+      s--;
+    }
+    if (e < s + 1) continue;
+    final name = decl.substring(s + 1, e + 1);
+    final ret = _normalizeTypeText(decl.substring(0, s + 1));
+    final params = _parseParams(decl.substring(p + 1, close));
+    out[name] = _BookMethodSig(name, ret, params);
+  }
+  return out;
+}
+
+/// 方法参数列表右括号下标（基于 [_declOpenParen] 定位的左括号配对）。
+int _topLevelCloseParen(String decl) {
+  final p = _declOpenParen(decl);
+  if (p < 0) return -1;
+  int depth = 0;
+  for (int i = p; i < decl.length; i++) {
+    final c = decl.codeUnitAt(i);
+    if (c == 40) {
+      depth++;
+    } else if (c == 41) {
+      depth--;
+      if (depth == 0) return i;
+    }
+  }
+  return -1;
+}
+
+/// 解析契约签名列 `name(params)`；无法解析返回 null。
+_ParsedContractSig? _parseContractSignature(String sig) {
+  final p = _declOpenParen(sig);
+  if (p <= 0) return null;
+  int depth = 0;
+  int close = -1;
+  for (int i = p; i < sig.length; i++) {
+    final c = sig.codeUnitAt(i);
+    if (c == 40) {
+      depth++;
+    } else if (c == 41) {
+      depth--;
+      if (depth == 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) return null;
+  if (sig.substring(close + 1).trim().isNotEmpty) return null;
+  final name = sig.substring(0, p).trim();
+  if (name.isEmpty) return null;
+  return _ParsedContractSig(name, _parseParams(sig.substring(p + 1, close)));
+}
+
+/// 解析 Dart/契约参数列表为结构化分组：位置必选 / 位置可选 / 命名参数。
+_SigParams _parseParams(String src) {
+  final out = _SigParams();
+  final s = src.trim();
+  if (s.isEmpty) return out;
+
+  int angle = 0;
+  int paren = 0;
+  int groupStart = -1;
+  int groupOpen = 0;
+  for (int i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (c == 60) {
+      angle++;
+    } else if (c == 62) {
+      if (angle > 0) angle--;
+    } else if (c == 40) {
+      paren++;
+    } else if (c == 41) {
+      if (paren > 0) paren--;
+    } else if (angle == 0 && paren == 0 && (c == 123 || c == 91)) {
+      groupStart = i;
+      groupOpen = c;
+      break;
+    }
+  }
+
+  String base = s;
+  String? groupBody;
+  if (groupStart >= 0) {
+    base = s.substring(0, groupStart).trim();
+    if (base.endsWith(',')) {
+      base = base.substring(0, base.length - 1).trim();
+    }
+    final closeCode = groupOpen == 123 ? 125 : 93;
+    int depth = 0;
+    int end = -1;
+    for (int i = groupStart; i < s.length; i++) {
+      final c = s.codeUnitAt(i);
+      if (c == groupOpen) {
+        depth++;
+      } else if (c == closeCode) {
+        depth--;
+        if (depth == 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end > groupStart) {
+      groupBody = s.substring(groupStart + 1, end);
+    }
+  }
+
+  if (base.isNotEmpty) {
+    for (final seg in _splitTopLevel(base, 44)) {
+      out.positionalRequired.add(_parseParam(seg));
+    }
+  }
+  if (groupBody != null) {
+    for (final seg in _splitTopLevel(groupBody, 44)) {
+      final p = _parseParam(seg);
+      if (groupOpen == 123) {
+        out.named.add(p);
+      } else {
+        out.positionalOptional.add(p);
+      }
+    }
+  }
+  return out;
+}
+
+/// 解析单个参数：`required` / 类型 / 名称 / 顶层 `=` 默认值。
+_SigParam _parseParam(String seg) {
+  var s = seg.trim();
+  String? def;
+  final eq = _findTopLevelChar(s, 61);
+  if (eq >= 0) {
+    def = s.substring(eq + 1).trim().replaceAll(RegExp(r'\s+'), ' ');
+    s = s.substring(0, eq).trim();
+  }
+  bool required = false;
+  if (s.startsWith('required ')) {
+    required = true;
+    s = s.substring('required '.length).trim();
+  }
+  final m = RegExp(
+    r'^(.*?)\s*([A-Za-z_][A-Za-z0-9_]*)$',
+    dotAll: true,
+  ).firstMatch(s);
+  if (m == null) {
+    return _SigParam(_normalizeTypeText(s), s, required, def);
+  }
+  return _SigParam(
+    _normalizeTypeText(m.group(1)!),
+    m.group(2)!,
+    required,
+    def,
+  );
+}
+
+/// 顶层分隔符拆分（跳过 `<>` / `()` / `{}` / `[]` 与字符串字面量内部）。
+List<String> _splitTopLevel(String s, int sep) {
+  final out = <String>[];
+  String cur = '';
+  int angle = 0;
+  int paren = 0;
+  int brace = 0;
+  int bracket = 0;
+  int quote = 0;
+  for (int i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (quote != 0) {
+      cur += s[i];
+      if (c == 92 && i + 1 < s.length) {
+        i++;
+        cur += s[i];
+      } else if (c == quote) {
+        quote = 0;
+      }
+      continue;
+    }
+    if (c == 39 || c == 34) {
+      quote = c;
+      cur += s[i];
+      continue;
+    }
+    if (c == 60) {
+      angle++;
+    } else if (c == 62) {
+      if (angle > 0) angle--;
+    } else if (c == 40) {
+      paren++;
+    } else if (c == 41) {
+      if (paren > 0) paren--;
+    } else if (c == 123) {
+      brace++;
+    } else if (c == 125) {
+      if (brace > 0) brace--;
+    } else if (c == 91) {
+      bracket++;
+    } else if (c == 93) {
+      if (bracket > 0) bracket--;
+    }
+    if (c == sep &&
+        angle == 0 &&
+        paren == 0 &&
+        brace == 0 &&
+        bracket == 0) {
+      final t = cur.trim();
+      if (t.isNotEmpty) out.add(t);
+      cur = '';
+    } else {
+      cur += s[i];
+    }
+  }
+  final tail = cur.trim();
+  if (tail.isNotEmpty) out.add(tail);
+  return out;
+}
+
+/// 查找顶层目标字符下标（跳过括号/泛型/字符串内部）；未找到返回 -1。
+int _findTopLevelChar(String s, int target) {
+  int angle = 0;
+  int paren = 0;
+  int brace = 0;
+  int bracket = 0;
+  int quote = 0;
+  for (int i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (quote != 0) {
+      if (c == 92) {
+        i++;
+        continue;
+      }
+      if (c == quote) quote = 0;
+      continue;
+    }
+    if (c == 39 || c == 34) {
+      quote = c;
+      continue;
+    }
+    if (c == 60) {
+      angle++;
+    } else if (c == 62) {
+      if (angle > 0) angle--;
+    } else if (c == 40) {
+      paren++;
+    } else if (c == 41) {
+      if (paren > 0) paren--;
+    } else if (c == 123) {
+      brace++;
+    } else if (c == 125) {
+      if (brace > 0) brace--;
+    } else if (c == 91) {
+      bracket++;
+    } else if (c == 93) {
+      if (bracket > 0) bracket--;
+    } else if (c == target &&
+        angle == 0 &&
+        paren == 0 &&
+        brace == 0 &&
+        bracket == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/// 参数结构规范串（用于契约与 BookApi 的逐参数比对）。
+String _canonicalParams(_SigParams p) {
+  String one(_SigParam x) {
+    final req = x.required ? ' required' : '';
+    final def = x.defaultValue == null ? '' : ' = ${x.defaultValue}';
+    return '${x.type} ${x.name}$req$def';
+  }
+
+  return 'positionalRequired=[${p.positionalRequired.map(one).join(', ')}] '
+      'positionalOptional=[${p.positionalOptional.map(one).join(', ')}] '
+      'named=[${p.named.map(one).join(', ')}]';
 }
 
 /// §1.7 右列契约名：去反引号，截到第一个全角括号「（」。
@@ -903,6 +1459,107 @@ int _firstNumberAfter(String l, String marker) {
 Set<String> _extractRustPubFns(String src) {
   final re = RegExp(r'\bpub\s+(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)');
   return re.allMatches(_stripRustNonCode(src)).map((m) => m.group(1)!).toSet();
+}
+
+/// 提取 `ffi.rs` 的 `pub fn` 导出名 -> 返回类型（无 `->` 记为 `()`）。
+///
+/// 返回类型只取到函数体 `{` 之前（泛型/元组括号内部不截断）；注释与字符串
+/// 经 [_stripRustNonCode] 剥离，`#[cfg]` 双实现按名去重（首次出现为准）。
+Map<String, String> _extractRustPubFnReturns(String src) {
+  final code = _stripRustNonCode(src);
+  final re = RegExp(
+    r'\bpub\s+(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(',
+  );
+  final out = <String, String>{};
+  for (final m in re.allMatches(code)) {
+    final name = m.group(1)!;
+    int i = m.end - 1;
+    int depth = 0;
+    int close = -1;
+    for (; i < code.length; i++) {
+      final c = code.codeUnitAt(i);
+      if (c == 40) {
+        depth++;
+      } else if (c == 41) {
+        depth--;
+        if (depth == 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (close < 0) continue;
+    int k = close + 1;
+    while (k < code.length && _isRustSpace(code.codeUnitAt(k))) {
+      k++;
+    }
+    String ret = '()';
+    if (k + 1 < code.length &&
+        code.codeUnitAt(k) == 45 &&
+        code.codeUnitAt(k + 1) == 62) {
+      k += 2;
+      final start = k;
+      int angle = 0;
+      int paren = 0;
+      while (k < code.length) {
+        final c = code.codeUnitAt(k);
+        if (c == 60) {
+          angle++;
+        } else if (c == 62) {
+          if (angle > 0) angle--;
+        } else if (c == 40) {
+          paren++;
+        } else if (c == 41) {
+          if (paren > 0) paren--;
+        } else if (c == 123 && angle == 0 && paren == 0) {
+          break;
+        }
+        k++;
+      }
+      ret = _normalizeTypeText(code.substring(start, k));
+    }
+    out.putIfAbsent(name, () => ret);
+  }
+  return out;
+}
+
+bool _isRustSpace(int c) {
+  return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+/// 收集 §1.6 与 §1.6.1 两张登记表首列声明的 FFI 函数名（§1.6.1 附加登记表除外）。
+Set<String> _exemptionTableNames(List<String> lines) {
+  final names = <String>{};
+  bool inSec16 = false;
+  bool inSec161 = false;
+  for (final l in lines) {
+    if (l.startsWith('### 1.6 ')) {
+      inSec16 = true;
+      inSec161 = false;
+      continue;
+    }
+    if (l.startsWith('### 1.6.1')) {
+      inSec16 = false;
+      inSec161 = true;
+      continue;
+    }
+    if (l.startsWith('### ') || l.startsWith('## ')) {
+      inSec16 = false;
+      inSec161 = false;
+      continue;
+    }
+    if (inSec161 && l.startsWith('**§1.6.1 附加登记')) {
+      inSec161 = false;
+      continue;
+    }
+    if (!inSec16 && !inSec161) continue;
+    if (!_isRow(l)) continue;
+    final cells = _tableCells(l);
+    if (cells.isEmpty) continue;
+    final name = _strip(cells[0]);
+    if (name.isNotEmpty) names.add(name);
+  }
+  return names;
 }
 
 /// 剥离 Rust 源码中的注释与字符串字面量，保留换行（不改变行结构）。

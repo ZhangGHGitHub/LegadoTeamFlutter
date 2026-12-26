@@ -208,7 +208,7 @@
 
 ### 1.6 FFI 非 Result 导出豁免（F3-5，2026-08-14）
 
-以下 9 个 `ffi.rs` 导出**刻意**不包 `Result<_, BridgeError>`，BookApi/Dart 侧保持既有签名；语义为只读查询或哨兵返回值，失败不抛 bridge 异常：
+以下 13 个 `ffi.rs` 导出**刻意**不包 `Result<_, BridgeError>`，BookApi/Dart 侧保持既有签名；其中 10 个为返回值豁免（只读查询或哨兵返回值）、3 个为 void 控制操作，失败均不抛 bridge 异常：
 
 | FFI 函数 | 返回类型 | 豁免理由 |
 |----------|----------|----------|
@@ -221,12 +221,16 @@
 | `auto_task_can_refresh_toc` | `bool` | 纯布尔逻辑组合 |
 | `auto_task_next_due_at` | `i64` | cron 无法解析时返回 **-1** 哨兵（非异常） |
 | `audio_with_play_mode` | `String` | readConfig JSON 变换；非法 JSON 回落 `{}` |
+| `apply_replace_rules_to_source` | `String` | 书源导入作用域替换：规则级/DB 错误回退原文（不上抛），保证导入流程不中断（§2.8） |
+| `search_cancel` | `()` | 搜索硬取消 void 控制操作，无返回值可上抛（映射 §2.4 `cancelSearch` → `Future<void>`） |
+| `search_pause` | `()` | 流式搜索软挂起 void 控制操作，无返回值可上抛（映射 §2.4 `pauseSearch` → `Future<void>`） |
+| `search_resume` | `()` | 流式搜索恢复 void 控制操作，无返回值可上抛（映射 §2.4 `resumeSearch` → `Future<void>`） |
 
-> 其余新增 FFI 仍遵循 `Result<_, BridgeError>` 铁律；本表仅销记历史非 Result 面，**不扩范围**。
+> 其余新增 FFI 仍遵循 `Result<_, BridgeError>` 铁律；本表仅销记历史非 Result 面，**不扩范围**。本表 13 个 + §1.6.1 的 7 个 void 进程注入 = `ffi.rs` 中全部 20 个非 `Result` 导出（程序化核对，2026-12-26 批1）。
 
 ### 1.6.1 进程注入型 FFI（void，不经 BookApi，MD3 对齐 2026-09-04）
 
-以下 6 个 `ffi.rs` 导出为 Flutter→Rust 单向进程级注入（返回 void，经 `bridge.*` 直调，不进 `BookApi` 抽象层与方法计数）：
+以下 7 个 `ffi.rs` 导出为 Flutter→Rust 单向进程级注入（返回 void，经 `bridge.*` 直调，不进 `BookApi` 抽象层与方法计数）：
 
 | FFI 函数 | 入参 | 说明 |
 |----------|------|------|
@@ -234,6 +238,7 @@
 | `set_theme_config` | theme_json（`get_theme_config` 同形 JSON） | Batch 0 R1：启动/切换调色板时注入当前 palette 亮色 role，JS `getThemeConfig()` 优先返回注入值，未注入回退 wh 默认 |
 | `set_theme_mode` | mode（"0"=跟随系统/"1"=亮/"2"=暗，对齐 Kotlin themeMode） | Batch 0 R2 + R 批 R3：`setThemeMode` 时注入，JS `getThemeMode()` 映射为 auto/light/dark（"0"→auto；未注入回退 light） |
 | `set_read_book_config` | read_json（`get_read_book_config` 同形 JSON） | R 批 R4：阅读配置变更时注入当前阅读配置，JS `getReadBookConfig()` 优先返回注入值，未注入回退硬编码默认 |
+| `set_cache_dir` | dir（应用缓存目录下 `js_cache` 子目录，P2-15） | 与 `set_image_cache_dir` 同型的进程注入：JS 磁盘缓存层（`cache.put/get/putFile/getFile`）落应用私有缓存目录；未注入时回落系统临时目录（可能被清理）。Dart 侧 `RustApi.initialize` 经 `path_provider` 注入（`rust_api.dart` `_initJsCacheDir` → `bridge.setCacheDir`） |
 | `set_image_cache_dir` | dir（应用缓存目录下 `image_cache` 子目录，P4-2a） | 与 `set_cache_dir` 同型的进程注入（`set_cache_dir` 服务 JS 缓存）：`saveImageCache`/`getImageCache`（§2.46）图片磁盘缓存落应用私有缓存目录；未注入时回落 `<temp_dir>/legado-image-cache`（一次性告警）。Dart 侧 `RustApi.initialize` 经 `path_provider` 注入 |
 | `set_audio_cache_dir` | dir（应用缓存目录下 `audio_cache` 子目录，B1） | 与 `set_image_cache_dir` 同型：`audioCacheQuery`/`audioCacheList`/`audioCacheClearChapter`/`audioCacheClearBook`（§2.47）音频章节文件缓存读取与 `audioCacheDownload`/`audioCacheCancel`（§2.48，B2）写入**共用此根目录**（写读同根同键）；未注入时回落 `<temp_dir>/legado-audio-cache`（一次性告警）。Dart 侧 `RustApi.initialize` 经 `path_provider` 注入 |
 
@@ -464,7 +469,7 @@
 ## 2. 方法清单
 
 > 共 **54 个方法模块**（§2.1–§2.56，编号跳过 2.24/2.27）+ §2.44 数据层实现备注；计数由 `test/unit/api_contract_test.dart` 自动校验。
-> BookApi 接口当前共 **353 个方法**（2026-08-15 起以 Dart 测试程序化计数为唯一基准，取代人工统计；2026-10-04 B1 将音频缓存 4 方法封装进 BookApi：284→288；2026-10-03 B2 冻结音频预下载写入面 2 方法，契约先行、待实现批封装进 BookApi：288→290；2026-10-05 P2-29c 后续批冻结失败章查询 1 方法，契约先行、待实现批封装进 BookApi：290→291；2026-10-05 V-B1 冻结视频弹幕查询 1 方法，契约先行、待实现批封装进 BookApi：291→292；2026-10-05 V-B2 冻结弹幕解析 1 方法，契约先行、待实现批封装进 BookApi：292→293；2026-10-26 审查批6 新增 RSS 源开关 1 方法 `rssSourceSetEnabled`（修复误接书源 FFI，同批封装进 BookApi）：293→294；2026-10-26 批8 servers 表新增 WebDAV 服务器 CRUD 3 方法 `webdavServersList`/`webdavServerSave`/`webdavServerDelete`（契约先行冻结，同批封装进 BookApi）：294→297；2026-10-26 批11 新增 HTTP 日志采集开关 1 方法 `setHttpLogRecording`（legado-net 采集点接线，同批封装进 BookApi）：297→298；2026-10-26 批15b 新增 RSS 分类/分页 4 方法 `rssSortUrls`/`rssClearSortCache`/`rssRefreshArticles`/`rssLoadMoreArticles`（契约先行冻结，同批封装进 BookApi）：298→302；2026-10-26 批15c 新增 RSS 正文 1 方法 `rssFetchContent`（契约先行冻结，同批封装进 BookApi）：302→303；2026-10-26 批15f 新增 RSS 只读缓存 1 方法 `rssListCachedArticles`（契约先行冻结，同批封装进 BookApi）：303→304；2026-10-27 批16a 新增直链上传 1 方法 `directLinkUpload`（契约先行冻结，同批封装进 BookApi）：304→305；2026-10-26 批17b 将批17a 契约先行的备份探测 `backupInspect` 封装进 BookApi：305→306；2026-10-27 批21a 新增 RSS WebView `preloadJs` 宿主桥 1 方法 `rssWebViewHostCall`（同批封装进 BookApi）：306→307；2026-10-27 批24 新增 7z 导入/列表 2 方法 `archiveImport7z`/`archiveList7zFiles`（同批封装进 BookApi）：307→309；2026-10-29 批32 新增 readConfig 单键写 1 方法 `updateReadConfigField`（契约先行，同批封装进 BookApi）：309→310；2026-10-29 批34 新增高亮规则正文匹配 1 方法 `highlightRuleMatch`（契约先行 + 同批封装进 BookApi）：310→311；2026-10-29 批35 新增批量删除 `deleteBooks` / 书籍级阅读记录开关 `setReadRecordDisabled` 2 方法（契约先行 + 同批封装进 BookApi）：311→313；2026-10-29 批37b 新增设置编码 1 方法 `setBookCharset`（契约先行 + 同批封装进 BookApi）：313→314；2026-10-29 批40 新增备份保留清理 1 方法 `webdavPruneBackups`（契约先行 + 同批封装进 BookApi）：314→315；2026-10-30 批43 新增 TXT 目录规则 1 方法 `setBookTocRule`（契约先行 + 同批封装进 BookApi）：315→316；2026-10-30 批43b 新增 `getChaptersWithMeta`（BookApi-only 别名，复用 §2.9 `getChapters` 的 `reader_get_chapters`，透出 `used_custom_rule`；§1.7 登记，不新增 FFI/§2.x 行）：316→317；2026-10-31 批9b-1 新增过期搜索清理 1 方法 `clearExpiredSearchBooks`（契约先行 + 同批封装进 BookApi）：317→318；2026-11-03 批9b-3 新增漫画图片保留清理 1 方法 `retainComicImages`（契约先行 + 同批封装进 BookApi）：318→319；2026-11-09 批7b-1 新增书签标记 5 方法 `getBookMarkingsByBook`/`getBookMarkingsForChapter`/`saveBookMarking`/`deleteBookMarking`/`setBookMarkingEnabled`（契约先行 + 同批封装进 BookApi）：319→324；2026-11-09 批9a 新增隐私与私密标记 8 方法 `privacyHasPassword`/`privacySetPassword`/`privacyVerifyPassword`/`privacyClearPassword`/`setBooksPrivate`/`getPrivateBookUrls`/`setBookGroupPrivate`/`getPrivateGroupIds`（契约先行 + 同批封装进 BookApi）：324→332；2026-11-10 批9d 新增生物识别快捷解锁 4 方法 `privacyBiometricStateGet`/`privacyBiometricSet`/`privacyBiometricVerify`/`privacyBiometricClear`（契约先行 + 同批封装进 BookApi）：332→336；2026-11-10 批12 新增替换规则全量排序 1 方法 `reorderReplaceRules`（契约先行 + 同批封装进 BookApi）：336→337；2026-11-12 批20 新增正文图片动作执行 1 方法 `evalImageAction`（契约先行 + 同批封装进 BookApi）：337→338；2026-11-17 B8 新增 TXT 目录规则库 8 方法 `txtTocRule*`（规则库唯一存储收敛为 `txtTocRules` 表，同批封装进 BookApi）：338→346；2026-11-17 C7 新增书源 URL 正则匹配 1 方法 `matchesBookUrlPattern`（下沉 Rust 唯一真源，同批封装进 BookApi）：346→347。**勘误（2026-11-17 文档一致性核查）**：本链式计数存在**累积漂移**，终值 347 比 `book_api.dart` 实测少 1，**当前真实值为 348**。已定位的主要成因：`test/unit/api_contract_test.dart` 的解析器对 `Future<({String kind, String value})> chapterPayAction({...})` 的 record 返回类型取了行内第一个 `(`（属于类型字面量），把该方法整行丢弃——文档长期照抄解析器输出，故「文档数 == 解析器输出」恒成立而真实计数被掩盖（CI 绿不等于文档对）。解析器已修为跳过类型参数内的括号（`_declOpenParen`），并新增「结构扫描 vs 正则扫描」双实现交叉断言（`_regexMethodNames`），文档计数须同时等于两套独立解析结果。**历史各级数值不再逐级回填**（逐级核查确认漂移非单点，早期音频缓存批次另有独立偏差），一律以本条终值与 `book_api.dart` 实测为准）。**2026-11-18 P0（播放链读音频缓存）**：§2.47 新增 `audioCacheGetFile`（契约先行 + 同批封装进 BookApi）：**348→349**。
+> BookApi 接口当前共 **353 个方法**（2026-08-15 起以 Dart 测试程序化计数为唯一基准，取代人工统计；2026-10-04 B1 将音频缓存 4 方法封装进 BookApi：284→288；2026-10-03 B2 冻结音频预下载写入面 2 方法，契约先行、待实现批封装进 BookApi：288→290；2026-10-05 P2-29c 后续批冻结失败章查询 1 方法，契约先行、待实现批封装进 BookApi：290→291；2026-10-05 V-B1 冻结视频弹幕查询 1 方法，契约先行、待实现批封装进 BookApi：291→292；2026-10-05 V-B2 冻结弹幕解析 1 方法，契约先行、待实现批封装进 BookApi：292→293；2026-10-26 审查批6 新增 RSS 源开关 1 方法 `rssSourceSetEnabled`（修复误接书源 FFI，同批封装进 BookApi）：293→294；2026-10-26 批8 servers 表新增 WebDAV 服务器 CRUD 3 方法 `webdavServersList`/`webdavServerSave`/`webdavServerDelete`（契约先行冻结，同批封装进 BookApi）：294→297；2026-10-26 批11 新增 HTTP 日志采集开关 1 方法 `setHttpLogRecording`（legado-net 采集点接线，同批封装进 BookApi）：297→298；2026-10-26 批15b 新增 RSS 分类/分页 4 方法 `rssSortUrls`/`rssClearSortCache`/`rssRefreshArticles`/`rssLoadMoreArticles`（契约先行冻结，同批封装进 BookApi）：298→302；2026-10-26 批15c 新增 RSS 正文 1 方法 `rssFetchContent`（契约先行冻结，同批封装进 BookApi）：302→303；2026-10-26 批15f 新增 RSS 只读缓存 1 方法 `rssListCachedArticles`（契约先行冻结，同批封装进 BookApi）：303→304；2026-10-27 批16a 新增直链上传 1 方法 `directLinkUpload`（契约先行冻结，同批封装进 BookApi）：304→305；2026-10-26 批17b 将批17a 契约先行的备份探测 `backupInspect` 封装进 BookApi：305→306；2026-10-27 批21a 新增 RSS WebView `preloadJs` 宿主桥 1 方法 `rssWebViewHostCall`（同批封装进 BookApi）：306→307；2026-10-27 批24 新增 7z 导入/列表 2 方法 `archiveImport7z`/`archiveList7zFiles`（同批封装进 BookApi）：307→309；2026-10-29 批32 新增 readConfig 单键写 1 方法 `updateReadConfigField`（契约先行，同批封装进 BookApi）：309→310；2026-10-29 批34 新增高亮规则正文匹配 1 方法 `highlightRuleMatch`（契约先行 + 同批封装进 BookApi）：310→311；2026-10-29 批35 新增批量删除 `deleteBooks` / 书籍级阅读记录开关 `setReadRecordDisabled` 2 方法（契约先行 + 同批封装进 BookApi）：311→313；2026-10-29 批37b 新增设置编码 1 方法 `setBookCharset`（契约先行 + 同批封装进 BookApi）：313→314；2026-10-29 批40 新增备份保留清理 1 方法 `webdavPruneBackups`（契约先行 + 同批封装进 BookApi）：314→315；2026-10-30 批43 新增 TXT 目录规则 1 方法 `setBookTocRule`（契约先行 + 同批封装进 BookApi）：315→316；2026-10-30 批43b 新增 `getChaptersWithMeta`（BookApi-only 别名，复用 §2.9 `getChapters` 的 `reader_get_chapters`，透出 `used_custom_rule`；§1.7 登记，不新增 FFI/§2.x 行）：316→317；2026-10-31 批9b-1 新增过期搜索清理 1 方法 `clearExpiredSearchBooks`（契约先行 + 同批封装进 BookApi）：317→318；2026-11-03 批9b-3 新增漫画图片保留清理 1 方法 `retainComicImages`（契约先行 + 同批封装进 BookApi）：318→319；2026-11-09 批7b-1 新增书签标记 5 方法 `getBookMarkingsByBook`/`getBookMarkingsForChapter`/`saveBookMarking`/`deleteBookMarking`/`setBookMarkingEnabled`（契约先行 + 同批封装进 BookApi）：319→324；2026-11-09 批9a 新增隐私与私密标记 8 方法 `privacyHasPassword`/`privacySetPassword`/`privacyVerifyPassword`/`privacyClearPassword`/`setBooksPrivate`/`getPrivateBookUrls`/`setBookGroupPrivate`/`getPrivateGroupIds`（契约先行 + 同批封装进 BookApi）：324→332；2026-11-10 批9d 新增生物识别快捷解锁 4 方法 `privacyBiometricStateGet`/`privacyBiometricSet`/`privacyBiometricVerify`/`privacyBiometricClear`（契约先行 + 同批封装进 BookApi）：332→336；2026-11-10 批12 新增替换规则全量排序 1 方法 `reorderReplaceRules`（契约先行 + 同批封装进 BookApi）：336→337；2026-11-12 批20 新增正文图片动作执行 1 方法 `evalImageAction`（契约先行 + 同批封装进 BookApi）：337→338；2026-11-17 B8 新增 TXT 目录规则库 8 方法 `txtTocRule*`（规则库唯一存储收敛为 `txtTocRules` 表，同批封装进 BookApi）：338→346；2026-11-17 C7 新增书源 URL 正则匹配 1 方法 `matchesBookUrlPattern`（下沉 Rust 唯一真源，同批封装进 BookApi）：346→347。**勘误（2026-11-17 文档一致性核查）**：本链式计数存在**累积漂移**，终值 347 比 `book_api.dart` 实测少 1，**当前真实值为 348**。已定位的主要成因：`test/unit/api_contract_test.dart` 的解析器对 `Future<({String kind, String value})> chapterPayAction({...})` 的 record 返回类型取了行内第一个 `(`（属于类型字面量），把该方法整行丢弃——文档长期照抄解析器输出，故「文档数 == 解析器输出」恒成立而真实计数被掩盖（CI 绿不等于文档对）。解析器已修为跳过类型参数内的括号（`_declOpenParen`），并新增「结构扫描 vs 正则扫描」双实现交叉断言（`_regexMethodNames`），文档计数须同时等于两套独立解析结果。**历史各级数值不再逐级回填**（逐级核查确认漂移非单点，早期音频缓存批次另有独立偏差），一律以本条终值与 `book_api.dart` 实测为准）。**2026-11-18 P0（播放链读音频缓存）**：§2.47 新增 `audioCacheGetFile`（契约先行 + 同批封装进 BookApi）：**348→349**。**2026-12-26 批1 计数校准（以程序化计数为唯一基准）**：上述链式日志终值 349 与程序化实测不符（链中漏记 4 个已封装方法），当前权威计数为 BookApi **353** 个方法、§2.x 方法行 **354** 行、附录合计 **354**；关系为 §2.x 行 354 = 338 同名行 + 15 异名/别名行（14 个异名独有方法 + `cacheGetChapter` 补登记行）+ 1 纯 FFI 行（`rssUpdateSource`），BookApi 353 = 338 同名行方法 + 14 个异名独有方法 + 1 个共享行别名（`getChaptersWithMeta` → `getChapters` 行），详见附录口径说明。
 > 附录 §2.x 行合计 **354** = §2.x 实际方法行总数；其中 1 个为尚未封装进 BookApi 的纯 FFI（`rssUpdateSource`，能力由 BookApi `updateRssSource` 接通、方法名不同且未登记 §1.7 表 A；`chapterPayAction` 已在 BookApi，2026-11-17 文档一致性核查勘误：原表述把它当成「尚未封装」）。
 
 ### 2.1 初始化/版本（2 个方法）
@@ -630,7 +635,7 @@
 | `deleteSearchBook(String bookUrl)` | bookUrl | `Future<void>` | 删除换源列表项（对标换源页长按「删除」，按 bookUrl 移除 `searchBooks` 行） |
 | `searchCoverRules(String name)` | name: 书名（作为规则搜索关键词，对齐原版 `BookCover.searchCover(book)` 传 `book.name` 语义） | `Future<List<String>>`（Rust FFI 返回候选封面 URL 裸 JSON Array，Dart 数据层解析为字符串列表） | 按书名执行 coverRules 表中全部启用规则搜封面（JS 搜索规则语义对齐原版 `BookCover.searchCover` 链路），Rust FFI 返回候选封面 URL **裸 JSON Array**（遵守 §1.4 铁律），Dart 数据层解析为 `List<String>`；无启用规则/无候选返回空数组（非异常）；单规则失败隔离（记日志跳过，不阻断其余规则）。错误码：Internal（coverRules 规则数据读取失败）（台账 §5.13-10，第四批后置项，Task #72，加法式新增） |
 | `getCoverRule()` | 无 | `Future<Map<String, dynamic>>`（Rust FFI 返回裸 JSON 对象，Dart 数据层解析为 Map） | 读取封面规则配置（对齐原版 `BookCover.getCoverRule`）：Rust FFI 返回裸 JSON 对象 `{enable, searchUrl, coverRule}`，Dart 数据层解析为 `Map<String, dynamic>`；表空时回退 `DefaultData.coverRule`（assets 同源）。错误码：Internal |
-| `saveCoverRule(String ruleJson)` | ruleJson: `{enable, searchUrl, coverRule}` | `Future<bool>` | 保存封面规则（对齐原版 `BookCover.saveCoverRule`）：写入 coverRules 表（单配置语义，REPLACE 主配置行）；searchUrl/coverRule 为空 → Internal。F4 |
+| `saveCoverRule(Map<String, dynamic> rule)` | rule: `{enable, searchUrl, coverRule}`（Map；Dart 侧 `jsonEncode` 后经 FFI `save_cover_rule(rule_json)` 传输） | `Future<bool>` | 保存封面规则（对齐原版 `BookCover.saveCoverRule`）：写入 coverRules 表（单配置语义，REPLACE 主配置行）；searchUrl/coverRule 为空 → Internal。F4 |
 | `deleteCoverRule()` | 无 | `Future<bool>` | 删除用户封面规则配置（对齐原版 `BookCover.delCoverRule`）：清空 coverRules；随后 `getCoverRule` 回退默认。F4 |
 
 > ⚠️ `searchSource`：Rust 返回 `SourceSwitchResponse { book_name, author, matches[] }`，Dart 侧提取 `matches` 字段。
@@ -1105,7 +1110,7 @@
 |------|------|------|------|
 | `webbookSearch(String sourceJson, String query, int page)` | sourceJson, query, page | `Future<String>` | 搜索书籍（书源规则驱动），返回 JSON |
 | `webbookInfo(String sourceJson, String bookUrl)` | sourceJson, bookUrl | `Future<String>` | 获取书籍详情 JSON |
-| `webbookChapters(String sourceJson, String bookUrl)` | sourceJson, bookUrl | `Future<String>` | 获取章节列表 JSON |
+| `webbookChapters(String sourceJson, String bookUrl, {String tocUrl = '', String bookName = ''})` | sourceJson, bookUrl, tocUrl(可选，默认空串：已带入的目录地址，跳过重复拉详情页), bookName(可选，默认空串) | `Future<String>` | 获取章节列表 JSON |
 | `webbookContent(String sourceJson, String chapterJson)` | sourceJson, chapterJson | `Future<String>` | 获取章节正文（含 nextContentUrl 分页抓取，见下） |
 | `matchesBookUrlPattern(String pattern, String url)` | pattern: 书源 `bookUrlPattern` 原文（空/空白即未配置）；url: 待判定 URL | `Future<bool>` | **C7（2026-11-17）加法式新增**：判断 URL 是否命中书源 `bookUrlPattern` 正则。Rust `ffi::matches_book_url_pattern`（`spawn_blocking`，纯计算无网络/无 DB）委托 `legado_fetcher::web_book::matches_book_url_pattern` **唯一真源**——锚定 `^(?:pattern)$` 后**全匹配**（对齐 Kotlin `baseUrl.matches(pattern.toRegex())`；`Regex::is_match` 的部分匹配会把 `m.qibuge.com/s.php` 误判为命中 `(https?://)?(www.)?m.qibuge.com`，导致搜索结果页被当详情页解析）。非法/超长（>1KB）/嵌套过深（>32）pattern 经 `compile_regex_safe` 静默返回 `false`（不抛错，对齐原版「仅记日志不中断后续规则」）。Dart 侧 `BookApi.matchesBookUrlPattern` 直通，**空/空白 pattern 短路返回 false**（省一次 FFI 往返）；书架「添加网址」的 `_matchSource` 由 Dart `RegExp(pattern).hasMatch(url)` 改为调用本方法，消除 Dart `RegExp` 与 Rust `regex` 在 lookaround / `\p{...}` / 命名组上的语义分叉（Dart 侧编译失败被 catch 吞 → 落不到书源） |
 | `debugBookSourceStream(String sourceUrl, String key)` | sourceUrl（已入库书源 URL）, key（调试关键字） | `Stream<Map<String, dynamic>>` | 流式书源调试（对齐 Kotlin `Debug.startDebug` + `Callback.printLog`）。每条 JSON：`state`（int）/ `msg`（String，含 `[mm:ss.SSS]` 时间戳）；`state=-1` 失败终止、`1000` 成功完成；关键字分流：绝对 URL→详情、`分类名::url`→发现、`++tocUrl`→目录、`--chapterUrl`→正文、否则搜索→详情→目录→正文。流在完成/取消/sink 关闭后结束 |
@@ -1123,7 +1128,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `exploreParseUrl(String exploreUrl, {String sourceJson})` | exploreUrl；`@js:` 须传 sourceJson | `Future<List<ExploreCategory>>` | 解析 exploreUrl 为分类列表（含 type/action/chars/style） |
+| `exploreParseUrl(String exploreUrl, {String sourceJson = ''})` | exploreUrl；`@js:` 须传 sourceJson（可选命名参数，默认空串） | `Future<List<ExploreCategory>>` | 解析 exploreUrl 为分类列表（含 type/action/chars/style） |
 | `exploreFetchBooks(String sourceJson, String url, int page)` | sourceJson, url, page | `Future<List<SearchBook>>` | 抓取发现分类的书籍列表 |
 | `exploreInfoMapPut(String sourceUrl, String key, String value)` | sourceUrl, key, value | `Future<void>` | toggle/select/text 写入 infoMap |
 | `exploreInfoMapEnsureDefault(String sourceUrl, String key, String defaultValue)` | sourceUrl, key, defaultValue | `Future<void>` | infoMap 键不存在时写入默认值 |
@@ -1423,8 +1428,8 @@
 | `rssIsReadByTitle(String origin, String title)` | origin, title | `Future<bool>` | 判断文章是否已读（按 origin+title 匹配） |
 | `rssClearReadRecords({String? origin})` | origin(可选) | `Future<void>` | 清空已读记录。**仅 `null` 清空全部**；`origin` 非空（含空串）时按 trim 后 origin 精确过滤——空串/纯空白删除 0 行，**不得**退化为清空全部（对齐原版 `RssReadRecordDao.deleteAllRecord(origin)` 的 WHERE 语义；2026-10-28 批29，批29b 审查 P1-1 修正）。旧调用不传参数行为不变 |
 | `rssReadRecordCount()` | 无 | `Future<int>` | 获取已读记录总数 |
-| `rssListReadRecords({int? limit})` | limit(可选，默认100) | `Future<List<Map<String, dynamic>>>`（Rust FFI 返回行 JSON 数组，Dart 数据层原样返回 Map 列表；调用方按需 `RssReadRecordRow.fromJson` 解析） | 获取已读记录列表（按 readTime 降序）。返回行字段：`origin` / `title` / `link` / `read_time` / `type` / `sort` / `image` / `pubDate` / `durPos`（2026-10-27 批20 扩展，旧数据 `type=0`、`sort=''`、`durPos=0`、`image/pubDate=NULL`） |
-| `rssListReadRecordsByOrigin(String origin, {int? limit})` | origin, limit(可选，默认100) | `Future<List<Map<String, dynamic>>>`（Rust FFI 返回行 JSON 数组，Dart 数据层原样返回 Map 列表） | 按 RSS 源 origin 获取已读记录（对齐原版 `getRecordsByOrigin`，F3-17）；返回行字段与 `rssListReadRecords` 一致（2026-10-27 批20） |
+| `rssListReadRecords([int? limit])` | limit（位置可选参数，默认 100） | `Future<List<Map<String, dynamic>>>`（Rust FFI 返回行 JSON 数组，Dart 数据层原样返回 Map 列表；调用方按需 `RssReadRecordRow.fromJson` 解析） | 获取已读记录列表（按 readTime 降序）。返回行字段：`origin` / `title` / `link` / `read_time` / `type` / `sort` / `image` / `pubDate` / `durPos`（2026-10-27 批20 扩展，旧数据 `type=0`、`sort=''`、`durPos=0`、`image/pubDate=NULL`） |
+| `rssListReadRecordsByOrigin(String origin, [int? limit])` | origin, limit（位置可选参数，默认 100） | `Future<List<Map<String, dynamic>>>`（Rust FFI 返回行 JSON 数组，Dart 数据层原样返回 Map 列表） | 按 RSS 源 origin 获取已读记录（对齐原版 `getRecordsByOrigin`，F3-17）；返回行字段与 `rssListReadRecords` 一致（2026-10-27 批20） |
 
 > ℹ️ **RSS 阅读记录开关 + 按源清空（2026-10-28 批29；批29b 审查回修）**：① **全局开关**——原版 `AppConfig.enableRssReadRecord`（`AppConfig.kt:631-635`，默认 `true`；`ReadRss.kt:51` 写入前判定）由 Flutter `SharedPreferences` 键 `enableRssReadRecord` 承载（对齐原版 `PreferKey.enableRssReadRecord`，**不进 FFI/DB**）；两处写入口（`rss_articles_screen.dart::_recordReadIfEnabled`（列表打开）与 `rss_article_detail_screen.dart::_openBridgeRss`（桥动作打开，经 `_handleBridgeOpen` 分发））在调用 `rssMarkRead` 前判定，且经 `RssReadRecordPrefNotifier.resolved()` 等待 SharedPreferences 异步加载完成（进程首启首击不漏判），关闭后不新增记录、已有记录保留、重新开启恢复写入；开关 UI 在全局（`rss_screen.dart`）与按源（`rss_articles_screen.dart`）两个阅读记录对话框均提供（原版 `menu_enable_record` 仅在 origin 为空的全局对话框可见，按源对话框为批29 需求显式提供）。② **按源开关**——`RssSource.enableReadRecord` 仅字段往返保真，不参与运行期（批28 已登记；原版同样只保留字段）。③ **按源清空**——`rssClearReadRecords({origin})` 等价原版 `ReadRecordDialog` 的「清空」：`origin == null` 清空全部；`origin` 非空按 trim 后精确过滤（**空串删除 0 行，不再退化为清空全部**——批29b 审查 P1-1，改前一处空 origin 即丢全部源记录）；DB `RssReadRecordRepository::clear_by_origin` 同口径 trim，全量清空唯一入口 `clear_all`；`ReadRecordDialog` 的开关菜单项在客户端实现（见上①）。④ **确认框文案（批29b 审查 P2-1）**——按源与全局清空确认框均**不再显示条数**：列表入口只加载最近 100 条（`rssListReadRecords{,ByOrigin}` 默认 limit），而清空删的是该源/全部记录，条数必然低报，文案改为「确定清空当前源的全部阅读记录？」/「确定清空全部阅读记录？」。⑤ **清空失败/刷新失败分段提示（批29b 审查 P3-1）**——`RssHistoryNotifier.clear` 返回清空动作本身的失败文案（`null` = 清空成功）；UI 对「清空失败」与「清空成功但刷新记录失败」分别提示，清空成功不再误报失败。 |
 
@@ -1471,9 +1476,9 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `jsSourceExtract({required String content})` | content（完整 JS 书源脚本） | `Future<String>` | 执行脚本提取顶层 config/source 配置（BookSource JSON，mainJs 回填完整脚本）；缺必备函数/配对校验失败报错 |
-| `jsSourceSyntaxCheck({required String content})` | content（待检查 JS 脚本） | `Future<String>` | 语法检查（SyntaxCheckResult JSON：`valid` / `message` / `line`）；quickjs 下只编译不执行 |
-| `jsSourceStampLastUpdateTime({required String content, required int stamp})` | content（JS 书源脚本）, stamp（新时间戳毫秒） | `Future<String>` | 写回顶层 config/source 对象的 lastUpdateTime（仅替换数字字面量或 Date.now()）；无可替换位置返回空字符串 |
+| `jsSourceExtract(String content)` | content（完整 JS 书源脚本） | `Future<String>` | 执行脚本提取顶层 config/source 配置（BookSource JSON，mainJs 回填完整脚本）；缺必备函数/配对校验失败报错 |
+| `jsSourceSyntaxCheck(String content)` | content（待检查 JS 脚本） | `Future<String>` | 语法检查（SyntaxCheckResult JSON：`valid` / `message` / `line`）；quickjs 下只编译不执行 |
+| `jsSourceStampLastUpdateTime(String content, int stamp)` | content（JS 书源脚本）, stamp（新时间戳毫秒） | `Future<String>` | 写回顶层 config/source 对象的 lastUpdateTime（仅替换数字字面量或 Date.now()）；无可替换位置返回空字符串 |
 
 ### 2.38 应用日志（app_log FFI，Task #79）（5 个方法）
 
@@ -1506,7 +1511,7 @@
 | `ruleSubSave({required String subJson})` | RuleSub JSON | `Future<bool>` | 新增/更新订阅（id>0 且存在则更新，否则新增） |
 | `ruleSubDelete({required int id})` | id | `Future<bool>` | 删除订阅，返回是否实际删除 |
 | `ruleSubSetEnabled({required int id, required bool enabled})` | id, enabled | `Future<bool>` | 切换启用状态，返回记录是否存在 |
-| `ruleSubUpdateOrder({required String idsJson})` | idsJson（新顺序 ID 数组 JSON） | `Future<bool>` | 拖拽排序：按索引重写 customOrder（0 起） |
+| `ruleSubUpdateOrder({required List<int> ids})` | ids（新顺序 ID 列表；Dart 侧 `jsonEncode` 后经 FFI `rule_sub_update_order(ids_json)` 传输） | `Future<bool>` | 拖拽排序：按索引重写 customOrder（0 起） |
 | `ruleSubCheckUpdate({required int id})` | id | `Future<Map<String, dynamic>>`（Rust FFI 返回检查结果 JSON，Dart 数据层解析为 Map） | 检查更新（结果字段：`id` / `url` / `name` / `dueForUpdate`（should_update 间隔判定）/ `hasUpdate`（远程版本对比）/ `remoteVersion` / `error`） |
 | `ruleSubApplyUpdate({required int id})` | id | `Future<Map<String, dynamic>>`（Rust FFI 返回应用结果 JSON，Dart 数据层解析为 Map） | 应用更新（结果字段：`id` / `url` / `success` / `itemsAdded` / `itemsUpdated` / `itemsRemoved` / `totalItems` / `error`；合并后回写版本号与最后更新时间） |
 
@@ -1526,19 +1531,19 @@
 
 ### 2.41 契约外已实现 FFI 补登记（2026-08-06 审计，5 个方法）
 
-> 以下函数已在 `rust/legado-ffi/src/ffi.rs` 实现并生成 Dart 绑定（`ffi.dart`），但此前未登记本契约（违反 §1.2「新增 API 须同步更新文档」），本节为补登记（承接 REMAINING_PLAN §4.2.2 P1-3）。其中多数尚未封装进 `BookApi` 抽象层，UI 封装计划见 §3「待 UI 封装清单」。
+> 以下函数已在 `rust/legado-ffi/src/ffi.rs` 实现并生成 Dart 绑定（`ffi.dart`），但此前未登记本契约（违反 §1.2「新增 API 须同步更新文档」），本节为补登记（承接 REMAINING_PLAN §4.2.2 P1-3）。5 个方法均已封装进 `BookApi` 抽象层；2026-12-26 批1 补齐签名列，统一按 `book_api.dart` 实际声明（BookApi 口径）书写，所属模块注记保留在说明列。
 >
 > **注（2026-08-07，Task #139）**：原 QUIC 系列 8 个函数（quicCreateClient / quicGet / quicPost / quicPerformanceTest / quicIsInitialized / quicCleanup / netSetQuicEnabled / netIsQuicEnabled）属原版不存在的新增能力，按「项目目标是纯重构」的用户决策已整体移除，不再作为契约项。
 
 **其他（5 个）**
 
-| 函数 | 所属模块 | 说明 |
-|------|----------|------|
-| `backupList` | 备份操作（§2.11 扩展） | 列出备份文件——✅ 已封装 `BookApi.backupList`（F3-20） |
-| `cacheGetChapter` | 缓存管理（§2.16 扩展） | 获取已缓存章节内容（离线缓存 UI 批次依赖）——✅ 已封装接通（本次评审修复提交，`RustApi.getCachedChapter` 封装，书架菜单缓存导出） |
-| `bookGroupSetShow` | 书籍分组（§2.14 扩展） | 设置分组显示状态——✅ 已封装 `BookApi.bookGroupSetShow`（F3-20） |
-| `httpTtsSetEnabled` | HTTP TTS（§2.25 扩展） | 启用/禁用 HTTP TTS 配置——✅ 已封装 `BookApi.httpTtsSetEnabled`（F3-20） |
-| `dictLookup` | 词典（§3 需求 4） | 词典释义查询——✅ 已封装 `BookApi.dictLookup`（F3-10 补登记） |
+| 方法 | 入参 | 返回 | 说明 |
+|------|------|------|------|
+| `backupList(String dir)` | dir（备份目录路径） | `Future<List<String>>` | 所属模块：备份操作（§2.11 扩展）；列出备份文件——✅ 已封装 `BookApi.backupList`（F3-20）。Rust FFI `backup_list(dir: String) -> String` 返回 JSON 数组，Dart 数据层解析为 `List<String>` |
+| `cacheGetChapter(String bookUrl, int chapterIndex)` | bookUrl, chapterIndex（0 起） | `Future<String>` | 所属模块：缓存管理（§2.16 扩展）；获取已缓存章节内容（离线缓存 UI 批次依赖）——✅ 已封装接通（`RustApi.getCachedChapter`，§1.7 命名等价，§2.16 另有 `getCachedChapter` 同名行；FFI `cache_get_chapter(book_url: String, chapter_index: i32) -> Result<String, BridgeError>`） |
+| `bookGroupSetShow(int groupId, bool show)` | groupId, show | `Future<bool>` | 所属模块：书籍分组（§2.14 扩展）；设置分组显示状态——✅ 已封装 `BookApi.bookGroupSetShow`（F3-20；FFI `book_group_set_show(id: i64, show: bool) -> Result<bool, BridgeError>`） |
+| `httpTtsSetEnabled(int id, bool enabled)` | id, enabled | `Future<bool>` | 所属模块：HTTP TTS（§2.25 扩展）；启用/禁用 HTTP TTS 配置——✅ 已封装 `BookApi.httpTtsSetEnabled`（F3-20；FFI `http_tts_set_enabled(id: i64, enabled: bool) -> Result<bool, BridgeError>`） |
+| `dictLookup(String word)` | word（待查词） | `Future<Map<String, dynamic>>` | 所属模块：词典（§3 需求 4）；词典释义查询——✅ 已封装 `BookApi.dictLookup`（F3-10 补登记）。Rust FFI `dict_lookup(word: String) -> Result<String, BridgeError>` 返回 DictEntry JSON，Dart 数据层解析为 `Map<String, dynamic>` |
 
 ### 2.42 TTS 真实合成管线（Task #113 批次 2 缺口②，2 个方法）
 
@@ -1567,7 +1572,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `saveChapterContent({required String bookUrl, required int chapterIndex, required String title, required String content, String chapterUrl = ''})` | bookUrl, chapterIndex（0 起）, title（空串=从 DB 章节表回填）, content（正文原文，不做净化）, chapterUrl（空串=从 DB 章节表回填） | `Future<bool>` | 写入/覆盖单章缓存（cached_chapters 表），cached_at=当前毫秒、size_bytes=content 字节数；写入后可经 `cacheGetChapter` 读回一致 |
+| `saveChapterContent({required String bookUrl, required int chapterIndex, required String title, required String content})` | bookUrl, chapterIndex（0 起）, title（空串=从 DB 章节表回填）, content（正文原文，不做净化） | `Future<bool>` | 写入/覆盖单章缓存（cached_chapters 表），cached_at=当前毫秒、size_bytes=content 字节数；写入后可经 `cacheGetChapter` 读回一致。Rust FFI `save_chapter_content(book_url, chapter_index, title, content, chapter_url)` 第 5 参 `chapter_url` 由 Dart 数据层恒传空串、Rust 侧从 DB 章节表回填（`BookApi` 不暴露该参数，2026-12-26 批1 按实际声明对齐） |
 
 #### 2.43.2 R6 章节购买（1 个方法）
 
@@ -1610,9 +1615,9 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `cacheDownloadStart({required String bookUrl, required int startChapter, required int endChapter})` | bookUrl, startChapter/endChapter（章节 index，闭区间；越界自动收敛） | `Future<int>`（任务 ID 数值；Rust FFI `cache_download_start` 返回 `Result<String>`（u64 转字符串），Dart `RustApi.cacheDownloadStart` 用 `int.tryParse` 解析为 int，解析失败抛异常） | 创建并后台启动批量下载任务，返回任务 ID（int）；同一本书已有进行中任务时复用返回既有 ID；全局同时只准入 1 本书、任务内并发度见上方批9b-2 语义 |
-| `cacheDownloadProgress(String taskId)` | taskId | `Future<String>` | 进度 JSON（camelCase）：`taskId`/`bookUrl`/`status`（running/completed/cancelled/failed/notFound）/`total`/`completed`/`failed` |
-| `cacheDownloadCancel(String taskId)` | taskId | `Future<bool>` | 取消进行中任务：排队中任务不再发起任何 HTTP；已准入任务不再派发新章（竞态窗口内最多再派发 N 章），在途章完成后停止。返回任务是否存在 |
+| `cacheDownloadStart(String bookUrl, int startChapter, int endChapter)` | bookUrl, startChapter/endChapter（章节 index，闭区间；越界自动收敛） | `Future<int>`（任务 ID 数值；Rust FFI `cache_download_start` 返回 `Result<String>`（u64 转字符串），Dart `RustApi.cacheDownloadStart` 用 `int.tryParse` 解析为 int，解析失败抛异常） | 创建并后台启动批量下载任务，返回任务 ID（int）；同一本书已有进行中任务时复用返回既有 ID；全局同时只准入 1 本书、任务内并发度见上方批9b-2 语义 |
+| `cacheDownloadProgress(int taskId)` | taskId（int 任务 ID，与 `cacheDownloadStart` 返回值一致） | `Future<String>` | 进度 JSON（camelCase）：`taskId`/`bookUrl`/`status`（running/completed/cancelled/failed/notFound）/`total`/`completed`/`failed`。FFI `cache_download_progress(task_id: i64)` 为整数任务 ID（契约原写 `String taskId` 系笔误，2026-12-26 批1 按 BookApi/FFI 实际对齐） |
+| `cacheDownloadCancel(int taskId)` | taskId（int 任务 ID，与 `cacheDownloadStart` 返回值一致） | `Future<bool>` | 取消进行中任务：排队中任务不再发起任何 HTTP；已准入任务不再派发新章（竞态窗口内最多再派发 N 章），在途章完成后停止。返回任务是否存在。FFI `cache_download_cancel(task_id: i64)` 为整数任务 ID（契约原写 `String taskId` 系笔误，2026-12-26 批1 按 BookApi/FFI 实际对齐） |
 | `cacheDownloadList()` | 无 | `Future<String>` | 全部任务进度 JSON 数组（字段同上） |
 
 #### 2.43.4 R8 书籍导出参数扩展（1 个方法）
@@ -1645,7 +1650,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `cacheListCachedChapterUrls({required String bookUrl})` | bookUrl | `Future<String>` | 已缓存 `chapter_url` 的 JSON 字符串数组（`["url1","url2",...]`，按 chapter_index 升序、空 url 与空正文行过滤）；Dart 侧 `RustApi.listCachedChapterUrls` 解析为 `List<String>` 供目录页渲染云图标 |
+| `cacheListCachedChapterUrls(String bookUrl)` | bookUrl | `Future<List<String>>` | 已缓存 `chapter_url` 集合（按 chapter_index 升序、空 url 与空正文行过滤）；Rust FFI `cache_list_cached_chapter_urls` 返回 JSON 字符串数组，Dart 数据层 `RustApi.listCachedChapterUrls` 解析为 `List<String>` 供目录页渲染云图标 |
 
 #### 2.43.6 目录页实时字数刷新查询（P2-28c，1 个方法）
 
@@ -1664,7 +1669,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `cacheListCachedChapters({required String bookUrl})` | bookUrl | `Future<String>` | 该书已缓存章节 url+wordCount 的 JSON 对象数组（`[{"url":"...","wordCount":"..."},...]`，按 chapter_index 升序、空 url 与空正文行过滤；wordCount 取 `chapters` 表当前值，未回填为空串）；Dart 侧 `RustApi.listCachedChapters` 解析为 `Map<String, String>`（url → wordCount，空 wordCount 不收录）供目录页实时字数胶囊渲染 |
+| `cacheListCachedChapters(String bookUrl)` | bookUrl | `Future<Map<String, String>>` | 该书已缓存章节的 url → wordCount 映射（按 chapter_index 升序、空 url 与空正文行过滤；wordCount 取 `chapters` 表当前值，空 wordCount 不收录）。Rust FFI `cache_list_cached_chapters` 返回 JSON 对象数组，Dart 数据层 `RustApi.listCachedChapters` 解析为 `Map<String, String>` 供目录页实时字数胶囊渲染 |
 
 #### 2.43.7 目录页下载中态查询（P2-29，1 个方法）
 
@@ -1685,7 +1690,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `cacheDownloadRunningChapters({required String bookUrl})` | bookUrl | `Future<String>` | 该书批量下载（§2.43.3）当前在途章节 index 的 JSON 整型数组（升序、0-based；无活跃任务为空数组 `[]`）；Dart 侧 `RustApi.listDownloadingChapters` 解析为 `List<int>` 供目录页 DOWNLOADING 态动画 |
+| `cacheDownloadRunningChapters(String bookUrl)` | bookUrl | `Future<List<int>>` | 该书批量下载（§2.43.3）当前在途章节 index 集合（升序、0-based；无活跃任务为空列表）。Rust FFI `cache_download_running_chapters` 返回 JSON 整型数组，Dart 数据层 `RustApi.listDownloadingChapters` 解析为 `List<int>` 供目录页 DOWNLOADING 态动画 |
 
 #### 2.43.8 失败章查询（P2-29c，1 个方法）
 
@@ -1700,7 +1705,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `cacheDownloadFailedChapters({required String bookUrl})` | bookUrl | `Future<String>` | 该书批量下载**已失败**章节 index 的 JSON 整型数组（升序、0-based；无失败为空数组 `[]`）；Dart 侧 `RustApi.listFailedChapters` 解析为 `List<int>` 供目录页 ERROR 态（红色重试图标，可点击重试）。查询为**纯任务表读 + 恢复回读**，零额外写入 |
+| `cacheDownloadFailedChapters(String bookUrl)` | bookUrl | `Future<List<int>>` | 该书批量下载**已失败**章节 index 集合（升序、0-based；无失败为空列表）。Rust FFI `cache_download_failed_chapters` 返回 JSON 整型数组，Dart 数据层 `RustApi.listFailedChapters` 解析为 `List<int>` 供目录页 ERROR 态（红色重试图标，可点击重试）。查询为**纯任务表读 + 恢复回读**，零额外写入 |
 
 ---
 
@@ -1732,7 +1737,7 @@
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
 | `saveImageCache({required String bookUrl, required String url, required List<int> bytes})` | bookUrl / url / bytes | `Future<bool>` | 图片字节落盘缓存（对齐原版 `writeImage`）：写入 `{缓存根}/{书目录}/images/{md5_16(url)}.{suffix}`；成功 `true`；base64 输入非法 / 目录创建失败 / 写盘失败返回 `false`（静默降级 + 一次性日志，**不抛异常**——不影响在线加载）。Rust FFI 面为 `save_image_cache(bookUrl, url, bytesBase64) -> Result<bool, BridgeError>`（base64 解码失败抛 Ffi 错，IO 降级返回 `Ok(false)`）；Dart 侧 `RustApi.saveImageCache` 捕获所有错误统一返回 `false` |
-| `getImageCache({required String bookUrl, required String url})` | bookUrl / url | `Future<List<int>?>` | 读取磁盘缓存（对齐原版 `getImage`/`isImageExist` 的本地优先语义）：命中返回图片字节；未命中 / 读失败返回 `null`（降级走网络加载）。Rust FFI 面为 `get_image_cache(bookUrl, url) -> Result<Option<String>, BridgeError>`（base64 或 null；文件不存在与读失败均降级 `Ok(None)`） |
+| `getImageCache(String bookUrl, String url)` | bookUrl / url（位置参数） | `Future<List<int>?>` | 读取磁盘缓存（对齐原版 `getImage`/`isImageExist` 的本地优先语义）：命中返回图片字节；未命中 / 读失败返回 `null`（降级走网络加载）。Rust FFI 面为 `get_image_cache(book_url, url) -> Result<Option<String>, BridgeError>`（base64 或 null；文件不存在与读失败均降级 `Ok(None)`），Dart 数据层解码为 `List<int>?` |
 | `retainComicImages({required String bookUrl, required int durIndex, required int retain, required int preDownload})` | bookUrl / durIndex / retain / preDownload | `Future<int>` | 删除本书不在「已读保留窗口」内的图片缓存（对齐原版 `BookHelp.clearComicCache`）：`retain<=0` → 直接返回 0（不清理）；非图片书（`bookType` 无图片位）→ 返回 0。窗口 = `[durIndex-retain, durIndex+preDownload]`（`start<0` 截 0），经 `CacheBookRepository::get_by_book_index_range` 只取窗口内 `cached_chapters` 行（不整书装载正文），逐章以 `(bookUrl, chapter.url)` 匹配正文。**窗口必需集**：当前章必须有非空正文（缺失/空白或当前章为卷章 → 整次跳过）；后窗（`index < durIndex`）章节缺失正文 → 整次跳过（保守）；前窗（`index > durIndex`）章节缺失正文 → 仅跳过该章；卷章 `is_volume` 一律跳过。逐章解析正文图片 URL（`<img src>` 四分支正则，完整支持 `url,{json headers}` 复合尾，单/双引号；无 `<img>` 时回退图片 URL 行且剥 `,{json}` 判后缀），以 `AnalyzeUrl::get_absolute_url(chapter.url, src)` 绝对化（复合 URL 原样保留，与阅读器缓存键同源）；每章 `chapter.imgUrl` 作为阅读器首图一并纳入保留集合。保留文件名 = `md5_16(url).suffix`（`MD5Utils.md5Encode16` = 小写 hex `[8..24]`；`UrlUtil.getSuffix(src,"jpg")` 同 §2.46）。仅删除 `{缓存根}/{书目录}/images` 下**直接普通子文件**中不在保留集合者（不递归、不跟随符号链接；集合为空时整次跳过；单文件删除失败跳过并计一次告警）。返回实际删除文件数；DB/IO 失败降级 0（一次性日志），**不抛 FFI 异常**。Rust FFI 面为 `retain_comic_images(bookUrl, durIndex, retain, preDownload) -> Result<i32, BridgeError>`（实现 `legado-ffi/src/api/image_cache_api.rs`）；Dart 侧 `RustApi.retainComicImages` 捕获异常统一返回 0 |
 
 > **批9b-3 回修注（2026-11-03）**
@@ -1856,7 +1861,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `directLinkUpload(String ruleJson, String fileName, String contentType, {String? content, String? filePath})` | ruleJson（4 字段规则 JSON，camelCase，兼容 snake_case）；fileName（上传文件名，压缩时自动加 `.zip`）；contentType（`application/zip` 时不再压缩）；content / filePath **二选一**（文本内容或本地文件绝对路径） | `Future<String>` | 上传并返回直链 URL（Rust `ffi::direct_link_upload`，async + spawn_blocking 非阻塞）：规则解析 / 压缩 / multipart 构造 / 网络上传落 Rust（`legado-net::direct_link_upload`），下载链接规则求值落 FFI 层（`legado-parser::AnalyzeRule` + QuickJS 执行器）；Dart 侧 `RustApi.directLinkUpload` 直通，**不做降级 catch**（上传是显式用户动作，失败须上抛）。16b 直链规则配置 Sheet 与 16c 通用导出目标 Sheet 为消费方 |
+| `directLinkUpload({required String ruleJson, required String fileName, required String contentType, String? content, String? filePath})` | ruleJson（4 字段规则 JSON，camelCase，兼容 snake_case；必选命名参数）；fileName（上传文件名，压缩时自动加 `.zip`；必选命名参数）；contentType（`application/zip` 时不再压缩；必选命名参数）；content / filePath **二选一**（可选命名参数：文本内容或本地文件绝对路径） | `Future<String>` | 上传并返回直链 URL（Rust `ffi::direct_link_upload`，async + spawn_blocking 非阻塞）：规则解析 / 压缩 / multipart 构造 / 网络上传落 Rust（`legado-net::direct_link_upload`），下载链接规则求值落 FFI 层（`legado-parser::AnalyzeRule` + QuickJS 执行器）；Dart 侧 `RustApi.directLinkUpload` 直通，**不做降级 catch**（上传是显式用户动作，失败须上抛）。16b 直链规则配置 Sheet 与 16c 通用导出目标 Sheet 为消费方 |
 
 ---
 
@@ -2003,7 +2008,7 @@
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
-| `getBookCharacters({required String bookUrl, int limit})` | bookUrl / limit（默认 50；**`<=0` 取默认 50，`>500` 截断到 500**，对齐参考版 `coerceIn(1,500)`） | `Future<String>` | 返回**裸 JSON 数组**（非包装对象），按 `updatedAt DESC` 排序、`status != 3`（排除 DELETED）。元素键为 camelCase（`bookUrl`/`aliasesJson`/`avatarUri`/`tagsJson`/`role`/`voiceGender`/`voiceAgeBand`/`personality`/`summary`/`status`/`source`/`confidence`/`schemaVersion`/`createdAt`/`updatedAt`）。Rust `ffi::get_book_characters(book_url, limit) -> Result<String>` |
+| `getBookCharacters({required String bookUrl, int limit = 50})` | bookUrl / limit（可选命名参数，默认 50；**`<=0` 取默认 50，`>500` 截断到 500**，对齐参考版 `coerceIn(1,500)`） | `Future<String>` | 返回**裸 JSON 数组**（非包装对象），按 `updatedAt DESC` 排序、`status != 3`（排除 DELETED）。元素键为 camelCase（`bookUrl`/`aliasesJson`/`avatarUri`/`tagsJson`/`role`/`voiceGender`/`voiceAgeBand`/`personality`/`summary`/`status`/`source`/`confidence`/`schemaVersion`/`createdAt`/`updatedAt`）。Rust `ffi::get_book_characters(book_url, limit) -> Result<String>` |
 | `saveBookCharacter({required String profileJson})` | profileJson（单对象 JSON） | `Future<String>` | 返回落库后的完整 JSON（含最终 `id` 与时间戳）。**id 为空时按 `(bookUrl, name)` 精确查重，命中则复用其 id 并更新该行**（用户裁决 D2=A；参考版手动路径不查重，会因 `UNIQUE` + `INSERT OR REPLACE` 静默删旧行致关系/事件/配音绑定全部指向失效 id）。查重**必须精确匹配 name**，不得用 `id = x OR name = x OR aliasesJson LIKE '%x%'`（LIKE 会误伤同别名他人，参考版 `CastProfileMirror.kt:31-33` 已否定）。有 id 但改名撞他人 → Err「已存在同名角色」。**查重不过滤 `status`**（DELETED 行仍占用唯一键，复用它才不会触发 REPLACE 换 id，这是「删除后同名重建」场景下 D2=A 正确性的前提）。`createdAt` 规则：新建（id 为空且未查重命中）取 now；更新（命中既有行）保留原值；**有 id 但库中无该行时，入参 `<=0` 取 now、否则沿用入参**。`updatedAt` 恒取 now |
 | `deleteBookCharacter({required String bookUrl, required String characterId})` | bookUrl / characterId | `Future<bool>` | **硬删**（物理 DELETE，非 `status=3` 软删），返回是否命中 |
 
@@ -2240,7 +2245,7 @@
 | 38 | 应用日志 | 5 |
 | 39 | 规则订阅 | 7 |
 | 40 | 本地 TXT 全文搜索 | 4 |
-| 41 | 契约外已实现 FFI 补登记（§2.41，待 BookApi 封装） | 5 |
+| 41 | 契约外已实现 FFI 补登记（§2.41，5 方法） | 5 |
 | 42 | TTS 真实合成管线 | 2 |
 | 43 | 缓存写/购买/批量下载/导出扩展（§2.43，Task #136） | 11 |
 | 44 | 字典规则操作 | 7 |
