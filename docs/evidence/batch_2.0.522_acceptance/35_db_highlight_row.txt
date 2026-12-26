@@ -1,0 +1,6 @@
+$ run-as io.legado.flutter_legado sqlite3 legado.db "SELECT COUNT(*) FROM highlights; SELECT * FROM highlights;"
+1
+1798305090858|/data/user/0/io.legado.flutter_legado/files/external_import/qa522_book.txt|txt://chapter/0|qa522_book||0|22|23|0|第一章 复测书章节一|于|{"type":"background","color":"#FF90CAF9"}|QA522 note
+
+说明：高亮行含书籍 qa522_book、章节 txt://chapter/0、选区 22-23（1 字「于」）、
+样式 {"type":"background","color":"#FF90CAF9"}、笔记 QA522 note —— 选色/笔记/保存均生效。

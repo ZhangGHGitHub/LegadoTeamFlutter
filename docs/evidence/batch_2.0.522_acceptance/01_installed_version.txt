@@ -1,0 +1,9 @@
+== dumpsys package version info (post-install) ==
+    versionCode=523 minSdk=24 targetSdk=36
+    versionName=2.0.522
+    lastUpdateTime=2026-12-27 01:04:18
+      firstInstallTime=2026-11-19 08:20:16
+
+== aapt (artifact) ==
+package: name='io.legado.flutter_legado' versionCode='523' versionName='2.0.522' (from aapt dump badging)
+APK mtime: 2026-12-27 01:03:11 +0800; build log created: 2026-12-27 01:02:38 +0800
