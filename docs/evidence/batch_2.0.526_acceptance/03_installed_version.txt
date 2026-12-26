@@ -1,0 +1,9 @@
+# 安装版本确认（2.0.526 批次）
+安装前（旧包 2.0.525 批次遗留）：versionCode=526 versionName=2.0.525 lastUpdateTime=2026-12-27 05:06:35
+冒烟 -SkipBuild -CheckUI：7/7 PASS 退出码 0（在线/复用APK/安装成功/已装版本与 pubspec 一致 2.0.526/进程存活/无崩溃日志/无历史崩溃弹窗/UI 主界面正常）
+安装后（dumpsys package，设备钟）：
+      versionCode=527 minSdk=24 targetSdk=36
+      versionName=2.0.526
+      lastUpdateTime=2026-12-27 05:37:30
+        firstInstallTime=2026-11-19 08:20:16
+注：设备钟与宿主机钟偏差约 +15s（设备 05:37:30 时宿主机 05:37:15）；firstInstallTime 未变 = 覆盖安装、数据保留、未卸载。

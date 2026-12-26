@@ -1,0 +1,31 @@
+# D 项排查记录：测试书源是否调用书源脚本压缩包接口（2026-12-27，2.0.526 批次）
+# 本次改动接口（只读核查 rust/legado-js/src/host_api/quickjs_impl.rs 的 JS 绑定名）：
+  :5491 "unrarFile"  :5529 "getRarStringContent"  :5584 "getRarByteArrayContent"
+
+== 1. 全部 11 个测试书源文件 grep 压缩包相关接口名 ==
+$ grep -l -i 'unrar\|getRar\|get7z\|getZip\|getEpub' scripts/booksource_test_site/sources/*.json
+grep_exit=1 （1 = 无任何匹配）
+
+== 2. 书源清单（11 个）==
+qa_basic_utf8.json
+qa_bodyjs.json
+qa_dnsip.json
+qa_gbk_bare.json
+qa_gbk_meta.json
+qa_header_echo.json
+qa_js_api.json
+qa_proxy.json
+qa_retry.json
+qa_slow.json
+qa_webview.json
+
+== 3. 唯一含 JS 的书源 qa_js_api.json 的 jsLib 摘要 ==
+bookSourceName: QA网络-脚本请求一致性
+jsLib 前 200 字: function qaAjax(url) { /   return java.ajax(url); / } / function qaEchoHeader(name) { /   var opts = '{"url":"http://__HOST__:__PORT__/jsapi/echo","headers":{"X-QA-Js-Header":"js-ok"}}'; /   var outer = JSON.pa
+
+== 4. 本次导入的两个书源与压缩包接口的关系 ==
+  - QA网络-基本UTF8（qa_basic_utf8.json）：纯规则书源，无 jsLib、无 <js> 规则——不涉及。
+  - QA网络-WebView脚本页（qa_webview.json）：searchUrl 高级选项 webJs='document.documentElement.outerHTML'（DOM 取文本，B 项已验证生效）——非压缩包接口。
+
+== 5. 结论 ==
+  测试书源中没有任何调用压缩包接口的规则 → D 项记未验证（任务口径：不为此另外构造书源）。

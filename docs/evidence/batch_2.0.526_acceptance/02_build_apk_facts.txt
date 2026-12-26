@@ -1,0 +1,14 @@
+# 构建事实（2026-12-27，2.0.526 批次）
+构建窗口（宿主机钟）：05:35:21 → 05:35:52；Gradle assembleDebug 27.3s；BUILD_EXIT=0（一次成功，无超时重跑）
+构建顺序：MuMu 实例先关（control shutdown errcode 0，轮询 is_process_started=false）→ CARGO_BUILD_JOBS=4 flutter build apk --debug（flutter_legado/ 内，前台单条，超时上限 600s）→ GradleDaemon 清理 → 再启动实例
+Rust 未重编：构建日志 cargo/rustc 匹配 0 次（.so 已按当前源码预建，与任务说明一致）
+产物：flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+  大小 335595068 字节，mtime Dec 27 05:35
+aapt badging（build-tools/36.1.0）：
+  package: name='io.legado.flutter_legado' versionCode='527' versionName='2.0.526' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+  sdkVersion:'24'
+  targetSdkVersion:'36'
+GradleDaemon 清理：检出 java 进程 PID 117288 → taskkill /F → 复检计数 0
+实例启动：control launch errcode 0 → player_state=start_finished；guest wlan0 = 192.168.100.62（sh -v 1 -c 'ip addr show'）
+adb connect 192.168.100.62:5555 → already connected；sys.boot_completed=1；id → uid=2000(shell) 非 root
+安装后未再运行任何构建命令。

@@ -1,0 +1,104 @@
+# 清理执行记录（2026-12-27，2.0.526 设备验证批次 f1e3c318d6）：各操作的核验输出汇总
+# 命令均可复现：adb -s 192.168.100.62:5555（MuMu Test测试，应用 io.legado.flutter_legado 2.0.526/527 debug 含 f1e3c318d6）
+# 时间锚点（宿主机钟，证据文件 mtime）：删书 UI 序列 05:44（证据 22）；删源 UI 05:44（证据 23）；
+#   残留表精确 DELETE 与设备文件清理 05:45；服务停止与 reverse 移除 05:45-05:46；日志存档 24 mtime 05:45；
+#   终复核重启冒烟 05:45-05:46（设备钟 legado.db mtime 05:45 = 重启时 threadCount 自动同步写入）。
+# 全程约束遵守：未清除应用数据、未卸载应用、未修改应用源码与测试网站既有文件；
+#   DB 操作均为只读普查或精确 DELETE，且只删除了本次验证自己产生的测试数据。
+
+== 1. 删除验证过程中加入书架的书籍（2 本：rar_normal / 第一章）==
+前置说明：QA测试书一/二 全程未入架（书一从阅读器返回时弹「放入书架」对话框已点「取消」，
+  书二仅误触进入过详情页），故删书只涉及 A 项本地导入的两本。
+操作（UI，约 05:44）：书架 → 更多菜单 (1020,168) → 书架管理 (684,1494) →
+  首行「rar_normal」删除按钮 (948,410) → 确认框「删除书籍 / 确定要删除《rar_normal》吗？」→「删除」(773,1134)
+  （dump_526_44）；删后「第一章」行上移（dump_526_45 先 dump 后点，本批未发生坐标误点）→
+  删除按钮 (948,410) → 确认框「确定要删除《第一章》吗？」（dump_526_46）→「删除」(773,1134)。
+UI 核验（dump_526_47，证据 22_cleanup_manage_empty.png）：管理页空态「书架为空 / 请先在书架添加书籍」；
+  返回书架空态「书架还空着，先去搜索书籍或从发现里添加吧！」（dump_526_48）。
+DB：books → 0；chapters → 0（**「第一章」的 120 章随 UI 删书联动清理**，无 chapters 孤儿，与既往批次一致）。
+
+== 2. 删除全部测试书源（2 个 = QA网络-基本UTF8 + QA网络-WebView脚本页）==
+操作（UI，约 05:44）：我的 → 书源管理 → 底栏「全选」(252,1795) →「全选（2/2）」（dump_526_49）→
+  「删除」(825,1796) → 确认框「删除书源 / 确定要删除选中的 2 个书源吗？」（dump_526_50）→「删除」(780,1152)。
+UI 核验（dump_526_51，证据 23_cleanup_sources_empty.png）：「暂无书源」+ SnackBar「已删除所选书源」+「全选（0/0）」。
+DB：book_sources → 0；book_groups → 0（分组标签「QA网络测试」随源删除消失，与既往批次一致）。
+
+== 3. 残留表普查与精确删除（先只读普查，后逐表精确 DELETE）==
+初查（只读普查，36 个对象 = 35 业务表 + sqlite_sequence）发现的本次验证残留 → 清理后复核值：
+  readRecord       2 行 → 0
+    （孤儿行：rar_normal（lastRead=1798321227138，readTime=50710ms，A 项阅读器会话）、
+      第一章（lastRead=1798321267178，readTime=29404ms，A 项书架点按进阅读器）；
+      UI 删书不清理阅读记录，与既往批次一致。QA测试书一 的章节阅读未产生 readRecord 行——
+      未在架书阅读不落该表，普查实证）
+  readRecordDaily  1 行 → 0（date=2026-12-27、79 秒，全部来自本次测试书阅读会话）
+  cached_chapters  2 行 → 0（id 12/13，book_url=http://127.0.0.1:18931/book/1.html 第1/2章
+    ——C 项阅读器会话缓存；UI 删书时 chapters 联动清理但 cached_chapters 不联动，与既往残留模式一致）
+  search_keywords  1 行 → 0（word=QA、usage=2——B 项 WebView 范围搜索 + C 项基本UTF8 范围搜索各一次）
+  caches           3 行 → 1 行
+    删除：config:searchScope（本次两次范围选择的残留）、config:searchGroup（伴生空值行）；
+    保留：config:threadCount（应用自管配置，启动自动同步写入——终复核重启后仍在，
+          设备钟 legado.db mtime 05:45 即该次写入）
+  highlights=0、bookmarks=0、book_source_check_states=0、cookies=0（本次未产生，普查确认）
+删除方式：run-as sqlite3 精确条件 DELETE（沿用既往先例）。条件均为 ASCII 安全字面量
+  （readRecord 按 lastRead 数值 IN、readRecordDaily 按 date='2026-12-27'、cached_chapters 按
+  book_url LIKE 'http://127.0.0.1:18931/%'、search_keywords 按 word='QA'、caches 按 key IN (…)）；
+  应用全程未停止（DELETE 时 pid 2307 运行中）、未清数据。
+  各 DELETE 的 changes() 实测：readRecord=2、readRecordDaily=1、cached_chapters=2、
+  search_keywords=1、caches=2，与普查值逐一对账一致；删后复核 readRecord/readRecordDaily/
+  cached_chapters/search_keywords 全 0、caches 仅剩 config:threadCount。
+highlight_tag_rules 1 行**保留未触碰**：「验收高亮组」为既有残留（非本次批次产生——本次验证未做
+  任何高亮/标签规则操作），按「未触碰项」原则如实登记（与 523/524/525 各批登记一致）。
+sqlite_sequence 4：SQLite 内部自增计数器元数据表（非业务数据），值为历次批次插入的自增 id 残留，
+  不属清理对象，登记说明。
+**查询输出乱码甄别注记（非应用缺陷）**：普查中 readRecord/cached_chapters 两表的中文内容在宿主机
+  终端输出呈「UTF-8 字节误读为 GBK」形态乱码，而同期 UI dump 与其余查询均正常。经 hex 甄别：
+  DB 存储字节为**正确 UTF-8**（readRecord.bookName hex = E7ACACE4B880E7ABA0，与「第一章」UTF-8
+  参照值逐字节一致；cached_chapters.chapter_title hex = E7ACAC31E7ABA0205141 = 「第1章 QA」）
+  ——乱码为宿主机侧显示链路（Windows 控制台代码页转换）伪影，非应用数据问题，不登记缺陷。
+
+== 4. 应用私有目录与设备文件 ==
+应用私有目录（run-as）：
+  - app_flutter/archive_import/ 内本次导入/解压的 3 个产物全部删除：rar_normal.txt（38B）、
+    第一章.txt（2040B）、第二部.epub（720B，A 项导入失败条目的解压留存）；目录保留、现为空
+    （ls -la 复核 total 8，仅 . 与 ..）。目录本身为应用自管（不存在时代码会自建），不删目录。
+  - files/custom_covers/ 等其余私有目录未触碰（本次未产生文件）。
+设备共享存储：
+  - /sdcard/Download/qa_rar4_store_526.rar、/sdcard/Download/qa_rar5_compressed_526.rar（A 项推送的
+    两个 RAR 样本副本，sha256 与仓库夹具一致）→ rm 后复核「No such file or directory」；
+  - /sdcard/ui.xml（本会话 dump 产物；终复核 dump 再生成一次）→ 再 rm，复核不存在；
+  - /sdcard 今日日期 PNG 扫描未另做（本次全部截图经 exec-out 直存宿主机证据目录，未向 /sdcard 写过图片）；
+  - 旧批次（521-525）遗留文件未触碰（先例口径：只清本会话产物）。
+
+== 5. 测试网站服务进程与端口 ==
+后台任务停止（TaskStop ×1，status: killed）：测试网站 exec_62652db3-0983-4224-9faa-72147bce8161
+  （python -X utf8 test_site_server.py --port 18931）。本批未启动其它临时服务（D 项未验证，无需构造书源供给）。
+adb reverse --remove tcp:18931 退出码 0；reverse --list 空。
+端口释放核验：netstat 无 :18931 任何条目（本批连 TIME_WAIT 瞬态都未出现）；
+  curl http://127.0.0.1:18931/ → 000（退出码 7 连接拒绝）→ **端口释放确证**。
+
+== 6. 日志存档 ==
+24_site_log_full.txt：测试网站日志全文（正文 24 行 + 头部锚点说明；原文件 site_526.log，服务停止后原样复制）。
+  锚点核验齐全：SERVE /sources.json sources=11（导入拉取 05:37:57）、GET /webjs/search?q=QA 200（B 项 05:41:29）、
+  GET /search/utf8?q=QA 200（C 项 05:42:01）、/book/1.html /book/2.html /toc/1.html /chapter/1.html /chapter/2.html
+  均 200（C 项详情/目录/正文链路）；200 响应共 18 条。另含 1 条 /favicon.ico 404（B 项 WebView 内核附带请求，无害）。
+
+== 7. 误建检查与应用数据目录完整性 ==
+误建检查：应用 HOME（run-as ls .）无 stray legado.db（「No such file or directory」）。
+app_flutter/ 完好：legado.db 409,600B + legado.db-shm 32,768B + legado.db-wal 0B（checkpoint 正常），
+  mtime 05:45（设备钟）= 终复核重启时 threadCount 自动同步写入；flutter_assets/、backup/、archive_import/（空）
+  等既有目录未受影响；app_log.txt（264B，02:44 既有）未触碰。
+
+== 8. 终复核重启冒烟 + DB 全表普查 ==
+am force-stop → monkey 重启 → 新 pid **4421** → 约 9s 后书架 dump：
+  空态「书架还空着，先去搜索书籍或从发现里添加吧！」；QA 残留节点全 0
+  （QA测试书=0、验收=0、rar_normal=0、第一章=0、书籍不存在=0；底部导航完整）。
+crash_log.txt 不存在（无崩溃）。
+重启后 DB 全表普查（36 对象）：非零仅 highlight_tag_rules=1（既有行）、caches=1（config:threadCount）、
+  sqlite_sequence=4（内部元数据，见 §3）；**其余 33 个业务表全 0——与导入前干净基线（报告 §2.1）一致**。
+
+== 9. 未触碰项与约束遵守 ==
+未触碰：highlight_tag_rules 既有行；sqlite_sequence 内部元数据；/sdcard 旧批次遗留文件；
+  shared_prefs（本批未产生别名登记——A 项书籍为本地导入书、无书源改名场景，未核查新增，终态未动）；
+  应用私有目录其余既有文件；scripts/booksource_test_site/ 既有文件（全程只读）；应用源码（全程只读）。
+约束遵守：未清除应用数据、未卸载应用；DB 操作均为只读普查或精确 DELETE，只删除本次验证自产测试数据；
+  本批无仓库外自建文件（D 项按任务口径未构造书源）。

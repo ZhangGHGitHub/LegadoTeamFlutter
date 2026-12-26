@@ -1,0 +1,28 @@
+# 测试网站日志存档（python -X utf8 scripts/booksource_test_site/test_site_server.py --port 18931，宿主机后台任务）
+# 原文件 C:/Users/admin/AppData/Local/Temp/qa_helper/site_526.log，清理阶段停止服务后原样复制；时间为宿主机钟。
+# 锚点核验：SERVE /sources.json（导入拉取）、/webjs/search?q=QA（B 项 WebView 搜索）、/search/utf8?q=QA（C 项基本UTF8 搜索）、
+#   /book/1.html /book/2.html /toc/1.html /chapter/1.html /chapter/2.html（C 项详情/目录/正文链路）、/book/1.html 系列（A 项无关，站点无 RAR 路由）。
+# ------------------------------------------------------------
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[05:37:27] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[QA-SITE 05:37:57] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[05:37:57] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[05:41:29] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[05:41:30] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[05:42:01] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[05:42:04] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[05:42:04] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[05:42:23] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:42:23] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:42:30] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:42:37] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:42:37] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[05:42:37] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[05:42:54] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:42:54] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:42:59] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:43:02] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:43:12] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:43:12] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
