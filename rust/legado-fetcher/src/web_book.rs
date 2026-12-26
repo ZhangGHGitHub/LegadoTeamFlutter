@@ -1023,6 +1023,10 @@ impl Drop for WebViewCancelGuard {
 ///
 /// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
 /// 复用本函数，与 web_book 链路同一实现。
+///
+/// P2-1 正文规则脚本穿透形态见 `webview_fetch_with_rules`（`pub(crate)`，仅
+/// 本模块 `fetch_page` 使用）——本函数为其无穿透包装（穿透参数均 `None`，
+/// 既有签名保持不变）。
 pub async fn webview_fetch(
     analyze_url: &AnalyzeUrl,
     webview_headers: &HashMap<String, String>,
@@ -1030,6 +1034,49 @@ pub async fn webview_fetch(
     base_client: &LegadoClient,
     proxy: Option<&str>,
     wait_timeout: Duration,
+) -> LegadoResult<WebViewFetchResult> {
+    webview_fetch_with_rules(
+        analyze_url,
+        webview_headers,
+        request_headers,
+        base_client,
+        proxy,
+        wait_timeout,
+        None,
+        None,
+    )
+    .await
+}
+
+/// [`webview_fetch`] 的正文规则脚本穿透形态（P2-1 单遍加载语义）
+///
+/// 在 [`webview_fetch`] 全部语义之上增加两条穿透参数（对齐上游
+/// `BackstageWebView(javaScript = webJs ?: jsStr, sourceRegex = sourceRegex)`，
+/// `AnalyzeUrl.kt:495-513` + `WebBook.kt:456`）：
+/// - `rule_web_js`（正文规则 webJs，即上游 jsStr）仅在 URL 选项 `webJs`
+///   缺省时生效——地址设置里的 `webJs` 优先；
+/// - `rule_source_regex`（正文规则 sourceRegex）非空 → 嗅探模式
+///   （`action=webViewGetSource`，对齐上游 `SnifferWebClient`：命中
+///   sourceRegex 的资源 URL 即响应体，javaScript 仅执行副作用、结果丢弃——
+///   我方 Android 桥同名 action 语义一致）；两者皆空 → `action=webView`
+///   （JS 收集结果，缺省 `document.documentElement.outerHTML`，对齐上游
+///   `HtmlWebViewClient.getJs()`）。
+///
+/// 正文首页经本函数穿透后只需**一次** WebView 加载，不再经
+/// `apply_content_web_hooks` 二次加载（调用方见 `get_content_with_meta`）。
+// P2-1 穿透参数为加法扩参（既有 `webview_fetch` 签名保持不变）：参数集与
+// `fetch_page`/上游 `BackstageWebView` 调用形态对齐，暂不拆结构体
+//（同 `fetch_paginated_content` 先例）。仅本模块 `fetch_page` 使用 → `pub(crate)`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn webview_fetch_with_rules(
+    analyze_url: &AnalyzeUrl,
+    webview_headers: &HashMap<String, String>,
+    request_headers: Option<HashMap<String, String>>,
+    base_client: &LegadoClient,
+    proxy: Option<&str>,
+    wait_timeout: Duration,
+    rule_web_js: Option<&str>,
+    rule_source_regex: Option<&str>,
 ) -> LegadoResult<WebViewFetchResult> {
     let url = analyze_url.url().to_string();
     if !legado_core::webview_channel::has_subscribers() {
@@ -1060,13 +1107,32 @@ pub async fn webview_fetch(
     };
 
     let headers_json = serialize_webview_headers(webview_headers);
+    // P2-1（单遍语义）：脚本优先级对齐上游 `BackstageWebView(javaScript =
+    // webJs ?: jsStr, sourceRegex = sourceRegex)`（AnalyzeUrl.kt:495-513）——
+    // URL 选项 `webJs` 优先，缺省用正文规则 webJs（jsStr）；sourceRegex 非空
+    // → 嗅探模式（action=webViewGetSource，命中 URL 即响应体、JS 仅副作用），
+    // 否则 JS 收集模式（action=webView，缺省 outerHTML）。
+    let eff_js = analyze_url
+        .web_js()
+        .filter(|s| !s.is_empty())
+        .or(rule_web_js.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let eff_source_regex = rule_source_regex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let action = if eff_source_regex.is_empty() {
+        "webView"
+    } else {
+        "webViewGetSource"
+    };
     let req = legado_core::webview_channel::WebViewRequest {
         key: String::new(),
-        action: "webView".into(),
+        action: action.into(),
         html: webview_html,
         url: webview_url.clone(),
-        js: analyze_url.web_js().unwrap_or("").to_string(),
-        source_regex: String::new(),
+        js: eff_js.to_string(),
+        source_regex: eff_source_regex.to_string(),
         override_url_regex: String::new(),
         cache_first: false,
         delay_time: analyze_url.web_view_delay_time() as i64,
@@ -1162,6 +1228,36 @@ pub async fn send_http_raw_with_client(
     crate::analyze_request::send_raw(&client, analyze_url, headers).await
 }
 
+/// bodyJs 执行上下文（P3-3：对齐上游 `AnalyzeUrl.evalJS` 的共享作用域）
+///
+/// 上游 evalJS 在 `source?.getShareScope() ?: SharedJsScope.getCryptoScope(…)`
+/// 作用域求值（AnalyzeUrl.kt:419-424）——jsLib 定义可见、书源绑定
+/// （`source`/`cookie`/java 扩展）注入。我方对应机制（均为脚本引擎既有
+/// 接口，经 [`legado_js::executor::QuickJsExecutor`] 注入）：
+/// - `js_lib`：书源 jsLib（`with_js_lib`；须经
+///   `sanitize_js_lib_for_quickjs` 去 Rhino 特有行，与 loginCheckJs 同口径）；
+/// - `setup_script`：书源 JS setup 脚本（`with_setup_script`；提供
+///   `source`/`cookie`/`infoMap`/java 扩展/登录预置——由
+///   [`FetcherDeps::setup_script_for`] 生成，ffi 宿主注入 explore snapshot
+///   与登录缓存）；
+/// - `source_tag`：引擎缓存/台账与宿主 API 的书源标识（一般
+///   `book_source_url`——与规则/loginCheck 执行器同键，同源同上下文可命中
+///   引擎缓存；`java.ajax` 等按 tag 取本源全局请求头）。
+///
+/// `java`（网络/缓存/cookie 原语）与 `cache` 全局为引擎创建期内置
+/// （legado-js `register_all_apis`），不经本上下文注入；`key`/`page`/
+/// `baseUrl`/`result`/`cookie`（缺省形态）由 `AnalyzeUrl::eval_body_js`
+/// 前导绑定。
+#[derive(Clone)]
+pub struct BodyJsContext {
+    /// 引擎书源 tag（引擎缓存键 `executor:<tag>` 与当前书源绑定）
+    pub source_tag: String,
+    /// 书源 jsLib（已 sanitize）
+    pub js_lib: Option<String>,
+    /// 书源 JS setup 脚本（source/cookie/infoMap/java 扩展）
+    pub setup_script: Option<String>,
+}
+
 /// 消费 URL 选项 `bodyJs`（批2a）：仅非 webView 分支、响应解码后调用
 ///
 /// 对齐上游 `AnalyzeUrl.kt:523-526`：`webView=true` 时 bodyJs 不执行；同时指定
@@ -1169,9 +1265,27 @@ pub async fn send_http_raw_with_client(
 /// 守卫由本函数内部强制（审查修正 2026-12-27），全部调用方自动获得一致行为。
 /// 无 quickjs 档沿用规则 JS 降级口径保留原文。
 ///
+/// 无书源上下文形态（P3-3 前的旧口径）：等价
+/// [`apply_body_js_option_with`] + `context = None`（引擎 tag `body_js`，
+/// 无 jsLib/setup 注入）。
+///
 /// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
 /// 复用本函数，与 web_book 链路同一实现。
 pub fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoResult<String> {
+    apply_body_js_option_with(body, analyze_url, None)
+}
+
+/// [`apply_body_js_option`] 的书源上下文形态（P3-3：变量对齐原版 evalJS）
+///
+/// `context` 非空时执行器携带书源 jsLib + setup 脚本（`source`/`cookie`/
+/// `infoMap`/java 扩展可见），引擎 tag 用 `context.source_tag`；缺省
+/// `None` 保持旧口径（tag `body_js`、无注入）。守卫语义（bodyJs 空 /
+/// `type` 非空 → 原样返回）两形态一致。
+pub fn apply_body_js_option_with(
+    body: String,
+    analyze_url: &AnalyzeUrl,
+    context: Option<BodyJsContext>,
+) -> LegadoResult<String> {
     if analyze_url
         .body_js()
         .map(str::trim)
@@ -1192,11 +1306,17 @@ pub fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoRes
     }
     #[cfg(feature = "quickjs")]
     {
-        let executor = legado_js::executor::QuickJsExecutor::new("body_js");
+        let executor = match context {
+            Some(ctx) => legado_js::executor::QuickJsExecutor::new(&ctx.source_tag)
+                .with_js_lib(ctx.js_lib)
+                .with_setup_script(ctx.setup_script),
+            None => legado_js::executor::QuickJsExecutor::new("body_js"),
+        };
         analyze_url.eval_body_js(&body, &executor)
     }
     #[cfg(not(feature = "quickjs"))]
     {
+        let _ = context;
         Ok(body)
     }
 }
@@ -1394,20 +1514,34 @@ impl RealBookSourceFetcher {
     /// 根据 AnalyzeUrl 解析结果发起 HTTP 请求，返回响应体文本
     ///
     /// `pub`：宿主侧诊断（ffi 实网 diag 测试）经此包装直发请求；搜索主路径
-    /// 用 [`Self::fetch_page`]。
+    /// 用 [`Self::fetch_page`]。书源上下文/正文规则脚本穿透参数传 `None`
+    /// （诊断路径无书源与正文规则；需要 P3-3 bodyJs 书源上下文或 P2-1 脚本
+    /// 穿透的业务路径直接调 [`Self::fetch_page`]）。
     pub async fn fetch_url(
         &self,
         analyze_url: &AnalyzeUrl,
         source_headers: Option<&HashMap<String, String>>,
     ) -> LegadoResult<String> {
-        Ok(self.fetch_page(analyze_url, source_headers).await?.body)
+        Ok(self
+            .fetch_page(analyze_url, source_headers, None, None, None)
+            .await?
+            .body)
     }
 
     /// 对齐 Kotlin `AnalyzeUrl.getStrResponseAwait`：正文 + 重定向后最终 URL（`StrResponse.url`）
+    ///
+    /// `source`：书源上下文（P3-3——仅非 webView 分支 bodyJs 消费：jsLib/setup
+    /// 注入使 `source`/`infoMap`/jsLib 函数可见）；`rule_web_js` /
+    /// `rule_source_regex`：P2-1 正文规则脚本穿透（仅 webView 分支消费，见
+    /// [`webview_fetch_with_rules`]；非 webView 分支上游本就忽略这两条规则，
+    /// 不消费）。
     async fn fetch_page(
         &self,
         analyze_url: &AnalyzeUrl,
         source_headers: Option<&HashMap<String, String>>,
+        source: Option<&BookSource>,
+        rule_web_js: Option<&str>,
+        rule_source_regex: Option<&str>,
     ) -> LegadoResult<FetchedPage> {
         let url = analyze_url.url();
         if url.is_empty() {
@@ -1501,13 +1635,15 @@ impl RealBookSourceFetcher {
         // 结果已是解码后 Unicode 字符串，跳过 decode_web_response（防二次解码
         // 乱码）；失败/不可用返回明确错误，不静默回退普通 HTTP。
         if analyze_url.use_web_view() {
-            let fetched = webview_fetch(
+            let fetched = webview_fetch_with_rules(
                 analyze_url,
                 &webview_headers,
                 headers_opt,
                 &self.deps.client,
                 proxy.as_deref(),
                 legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
+                rule_web_js,
+                rule_source_regex,
             )
             .await?;
             // 对齐上游 checkRedirect 日志语义（is_redirect 来自 WebView 元信息）
@@ -1549,19 +1685,24 @@ impl RealBookSourceFetcher {
 
         let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
         // 批2a：bodyJs 仅非 webView 分支执行（响应解码后替换正文）
-        let body = apply_body_js_option(body, analyze_url)?;
+        // P3-3：书源上下文可用时注入 jsLib/setup（source/infoMap/jsLib 函数可见）
+        let body_js_ctx = self.body_js_context(analyze_url, source);
+        let body = apply_body_js_option_with(body, analyze_url, body_js_ctx)?;
         Ok(FetchedPage { body, final_url })
     }
 
     /// 直接 GET 一个 URL（用于章节内容等简单场景）
     ///
     /// `use_page_cache`：详情→目录同页复用时读/写短时缓存（对标 infoHtml/tocHtml）。
+    /// `source`：书源上下文（P3-3 bodyJs 变量对齐，透传 [`Self::fetch_simple_cached`]）。
     async fn fetch_simple(
         &self,
         url: &str,
         source_headers: Option<&HashMap<String, String>>,
+        source: Option<&BookSource>,
     ) -> LegadoResult<String> {
-        self.fetch_simple_cached(url, source_headers, false).await
+        self.fetch_simple_cached(url, source_headers, false, source)
+            .await
     }
 
     /// 分页/副内容请求（正文 `nextContentUrl` 链、`subContent` 二次请求）
@@ -1581,6 +1722,7 @@ impl RealBookSourceFetcher {
         url: &str,
         source_headers: Option<&HashMap<String, String>>,
         use_page_cache: bool,
+        source: Option<&BookSource>,
     ) -> LegadoResult<String> {
         // data: URI（书山 bookUrl 形态）优先处理、不读缓存（缓存可能是修复前
         // 写入的旧 body，非 hex → hexDecodeToString 失败 → [ERROR]）
@@ -1615,6 +1757,8 @@ impl RealBookSourceFetcher {
         };
         // 批2a：URL 选项 webView=true → WebView 回流通道（结果已解码，跳过
         // decode_web_response；失败明确报错，不静默回退普通 HTTP）。
+        // P2-1：分页/副内容路径无正文规则脚本可穿透（上游 BookContent 分页
+        // AnalyzeUrl 仅带 source+ruleData）→ 走无穿透包装 `webview_fetch`。
         let body = if analyze_url.use_web_view() {
             webview_fetch(
                 &analyze_url,
@@ -1649,7 +1793,11 @@ impl RealBookSourceFetcher {
             let body =
                 decode_web_response(&response.body, &response.headers, analyze_url.charset());
             // 批2a：bodyJs 仅非 webView 分支执行
-            apply_body_js_option(body, &analyze_url)?
+            // P3-3：分页/副内容页 bodyJs 同样注入书源上下文（对齐上游
+            // BookContent 分页 AnalyzeUrl 以 source+ruleData 构建 → evalJS
+            // 书源共享作用域可见 source/infoMap/jsLib）
+            let body_js_ctx = self.body_js_context(&analyze_url, source);
+            apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
         };
         if use_page_cache {
             cache_put_page_body(url, &body);
@@ -1674,6 +1822,7 @@ impl RealBookSourceFetcher {
         &self,
         url: &str,
         source_headers: Option<&HashMap<String, String>>,
+        source: Option<&BookSource>,
     ) -> LegadoResult<Option<String>> {
         // data: URI（书山 bookUrl 形态）优先处理、不读缓存（同 fetch_simple_cached）
         if let Some(result) = fetch_data_uri_content(url) {
@@ -1699,7 +1848,9 @@ impl RealBookSourceFetcher {
             Some(headers)
         };
         // 批2a：URL 选项 webView=true → WebView 回流通道（失败 Err → 整刷失败，
-        // 对齐上游异常语义；不静默回退普通 HTTP）
+        // 对齐上游异常语义；不静默回退普通 HTTP）。
+        // P2-1：目录分页路径无正文规则脚本可穿透（同 fetch_simple_cached）→
+        // 走无穿透包装 `webview_fetch`。
         let body = if analyze_url.use_web_view() {
             webview_fetch(
                 &analyze_url,
@@ -1730,7 +1881,10 @@ impl RealBookSourceFetcher {
             let body =
                 decode_web_response(&response.body, &response.headers, analyze_url.charset());
             // 批2a：bodyJs 仅非 webView 分支执行
-            apply_body_js_option(body, &analyze_url)?
+            // P3-3：目录分页页 bodyJs 同样注入书源上下文（对齐上游
+            // BookChapterList 分页 AnalyzeUrl 以 source+ruleData 构建）
+            let body_js_ctx = self.body_js_context(&analyze_url, source);
+            apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
         };
         cache_put_page_body(url, &body);
         Ok(Some(body))
@@ -1751,6 +1905,38 @@ impl RealBookSourceFetcher {
         } else {
             None
         }
+    }
+
+    /// bodyJs 执行上下文（P3-3：对齐上游 evalJS 的书源共享作用域）
+    ///
+    /// 仅在「`bodyJs` 已配置 **且** 书源上下文可用」时构造——多数书源没有
+    /// URL 选项级 `bodyJs`，逐请求无条件生成 setup/sanitize 会平白增加宿主
+    /// DB 查询（同 [`Self::login_check_setup_script`] 的短路理由）。书源上下文
+    /// `None`（诊断/最小宿主/测试）或 bodyJs 未配置时返回 `None` →
+    /// [`apply_body_js_option_with`] 回落缺省执行器口径（tag `body_js`、无注入）。
+    ///
+    /// 键口径与规则/loginCheck 执行器一致（`book_source_url` 作引擎缓存 tag +
+    /// 宿主 API 书源绑定）；jsLib 经 [`sanitize_js_lib_for_quickjs`] 去 Rhino
+    /// 特有行（与 `execute_login_check` / 规则构造器同口径）。
+    fn body_js_context(
+        &self,
+        analyze_url: &AnalyzeUrl,
+        source: Option<&BookSource>,
+    ) -> Option<BodyJsContext> {
+        let source = source?;
+        if analyze_url
+            .body_js()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return None;
+        }
+        Some(BodyJsContext {
+            source_tag: source.book_source_url.clone(),
+            js_lib: source.js_lib.as_deref().map(sanitize_js_lib_for_quickjs),
+            setup_script: self.deps.setup_script_for(source),
+        })
     }
 
     /// 执行 loginCheckJs 登录检测（规则路径增强）
@@ -2205,7 +2391,13 @@ impl BookSourceFetcher for RealBookSourceFetcher {
         //    书书小说等会把搜索 302 到书籍页；若仍用请求 URL，bookList 空列表回退
         //    会把 search.php 当成 bookUrl，详情规则也解不出书名 → 搜索 0 条。
         let fetched = self
-            .fetch_page(&analyze_url, source_headers.as_ref())
+            .fetch_page(
+                &analyze_url,
+                source_headers.as_ref(),
+                Some(source),
+                None,
+                None,
+            )
             .await?;
         let body = fetched.body;
         let request_url = analyze_url.url().to_string();
@@ -2428,9 +2620,17 @@ impl BookSourceFetcher for RealBookSourceFetcher {
             .map_err(|e| LegadoError::Internal(format!("bookUrl 解析失败: {e}")))?;
         // 书源 header 按详情请求最终 URL 门控登录头（原版 #1099）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_book);
+        // P3-3：详情请求经 fetch_page 携带书源上下文（bodyJs 可见 source/infoMap/jsLib）
         let body = self
-            .fetch_url(&analyze_book, source_headers.as_ref())
-            .await?;
+            .fetch_page(
+                &analyze_book,
+                source_headers.as_ref(),
+                Some(source),
+                None,
+                None,
+            )
+            .await?
+            .body;
         eprintln!(
             "[web_book] get_book_info fetch {} in {:?}",
             book_url,
@@ -2548,9 +2748,25 @@ impl BookSourceFetcher for RealBookSourceFetcher {
             .map_err(|e| LegadoError::Internal(format!("章节 URL 解析失败: {e}")))?;
         // 书源 header 按正文请求最终 URL 门控登录头（原版 #1099）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_chapter);
+        // P2-1（单遍加载）：正文规则 webJs/sourceRegex 穿透抓取链——
+        // `webView=true` 时由 WebView 通道**一次**加载完成脚本执行/嗅探
+        //（对齐上游 WebBook.kt:448 `getStrResponseAwait(jsStr = contentRule.webJs,
+        // sourceRegex = contentRule.sourceRegex)` → `BackstageWebView(javaScript =
+        // webJs ?: jsStr, sourceRegex = sourceRegex)`）；改前此处先经 fetch_url
+        // 加载一次，再经 apply_content_web_hooks 对已取得的内容**二次**加载。
+        // `webView=false` 时上游 executeStrRequest 忽略这两条规则（仅 bodyJs），
+        // 穿透参数不被消费；我方 DOM 通道 + 无头回退为既有设计，见 1.6。
+        let content_rule = source.rule_content.as_ref();
         let mut body = self
-            .fetch_url(&analyze_chapter, source_headers.as_ref())
-            .await?;
+            .fetch_page(
+                &analyze_chapter,
+                source_headers.as_ref(),
+                Some(source),
+                content_rule.and_then(|r| r.web_js.as_deref()),
+                content_rule.and_then(|r| r.source_regex.as_deref()),
+            )
+            .await?
+            .body;
 
         // 1.5 loginCheckJs 登录检测
         Self::execute_login_check(
@@ -2563,14 +2779,18 @@ impl BookSourceFetcher for RealBookSourceFetcher {
 
         // 1.6 正文 webJs / sourceRegex（对齐 WebBook.getContent →
         // AnalyzeUrl.getStrResponseAwait(jsStr=webJs, sourceRegex=…)）
-        let content_rule = source.rule_content.as_ref();
-        body = apply_content_web_hooks(
-            body,
-            content_rule,
-            &chapter.url,
-            &source.book_source_url,
-            source.js_lib.as_deref(),
-        );
+        // P2-1：`webView=true` 时脚本已在上方 fetch_page 的单遍 WebView 加载内
+        // 执行（穿透参数），**跳过**二次加载钩子——改前此处无条件执行，导致
+        // 页面被加载两次（地址设置一次 + 正文规则处理二次加载）。
+        if !analyze_chapter.use_web_view() {
+            body = apply_content_web_hooks(
+                body,
+                content_rule,
+                &chapter.url,
+                &source.book_source_url,
+                source.js_lib.as_deref(),
+            );
+        }
 
         // 2. 使用正文规则解析首页
         let content_rule_str = content_rule
@@ -2675,7 +2895,10 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                     &url,
                     Some(&chapter.url),
                 );
-                async move { self.fetch_simple(&url, headers.as_ref()).await }
+                async move {
+                    self.fetch_simple(&url, headers.as_ref(), Some(source))
+                        .await
+                }
             },
         )
         .await;
@@ -2700,7 +2923,10 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                         &url,
                         Some(&chapter.url),
                     );
-                    async move { self.fetch_simple(&url, headers.as_ref()).await }
+                    async move {
+                        self.fetch_simple(&url, headers.as_ref(), Some(source))
+                            .await
+                    }
                 },
             )
             .await
@@ -2999,7 +3225,13 @@ impl RealBookSourceFetcher {
         // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_toc);
         let page = self
-            .fetch_page(&analyze_toc, source_headers.as_ref())
+            .fetch_page(
+                &analyze_toc,
+                source_headers.as_ref(),
+                Some(source),
+                None,
+                None,
+            )
             .await?;
         let toc_final_url = page.final_url;
         let toc_body = page.body;
@@ -3080,7 +3312,9 @@ impl RealBookSourceFetcher {
             // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_book);
-            let page = self.fetch_page(&analyze_book, headers.as_ref()).await?;
+            let page = self
+                .fetch_page(&analyze_book, headers.as_ref(), Some(source), None, None)
+                .await?;
             let toc_final_url = page.final_url;
             let info_body = page.body;
             Self::execute_login_check(
@@ -3151,7 +3385,9 @@ impl RealBookSourceFetcher {
             // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_toc);
-            let page = self.fetch_page(&analyze_toc, headers.as_ref()).await?;
+            let page = self
+                .fetch_page(&analyze_toc, headers.as_ref(), Some(source), None, None)
+                .await?;
             // P2-9 ②：纯目录页路径无详情字段，author 空（详情阶段记录可补）
             Ok((toc_url, page.body, String::new(), page.final_url))
         }
@@ -3190,7 +3426,9 @@ impl RealBookSourceFetcher {
         // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
         // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
         let headers = self.source_headers_for_analyze_url(source, &analyze_book);
-        let page = self.fetch_page(&analyze_book, headers.as_ref()).await?;
+        let page = self
+            .fetch_page(&analyze_book, headers.as_ref(), Some(source), None, None)
+            .await?;
         let detail_final_url = page.final_url;
         let info_body = page.body;
         eprintln!("[web_book] get_chapters info_body in {:?}", t0.elapsed());
@@ -3289,7 +3527,9 @@ impl RealBookSourceFetcher {
             // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_toc);
-            let page = self.fetch_page(&analyze_toc, headers.as_ref()).await?;
+            let page = self
+                .fetch_page(&analyze_toc, headers.as_ref(), Some(source), None, None)
+                .await?;
             (page.body, page.final_url)
         };
         Ok((toc_url, toc_body, book_author, toc_final_url))
@@ -3503,7 +3743,7 @@ impl RealBookSourceFetcher {
                         Some(toc_final_url),
                     );
                     let Some(page_body) = self
-                        .fetch_toc_page_optional(&next_url, page_headers.as_ref())
+                        .fetch_toc_page_optional(&next_url, page_headers.as_ref(), Some(source))
                         .await?
                     else {
                         break;
@@ -3570,6 +3810,13 @@ impl RealBookSourceFetcher {
                 let volume_r = rules.volume.to_string();
                 let update_time_r = rules.update_time.to_string();
                 let client = self.deps.client.clone();
+                // P3-3：并发分页页 bodyJs 书源上下文材料——书源值克隆 + setup
+                // 闭包克隆（FetcherDeps.source_context 为 Arc）。setup 在闭包内
+                // **逐页仅在 bodyJs 配置时**生成（避免无 bodyJs 的书源按批
+                // 无条件宿主 DB 查询，与串行路径 body_js_context 守卫同口径）；
+                // tag 用书源 URL，与串行路径/规则引擎键一致。
+                let body_js_source = source.clone();
+                let body_js_source_context = self.deps.source_context.clone();
 
                 let futs: Vec<_> = next_urls
                     .into_iter()
@@ -3585,6 +3832,9 @@ impl RealBookSourceFetcher {
                         let update_time_r = update_time_r.clone();
                         let client = client.clone();
                         let header_set = header_set.clone();
+                        // P3-3：bodyJs 书源上下文材料（逐页守卫生成 setup）
+                        let body_js_source = body_js_source.clone();
+                        let body_js_source_context = body_js_source_context.clone();
                         // P2-9 ②：并发分页页内解析器同样带 `book` 绑定（对齐串行分页与
                         // chapterList 层；此前并发分支缺失，`@js:book.name` 在该路径取空）
                         let book_binding = book_binding.clone();
@@ -3642,6 +3892,8 @@ impl RealBookSourceFetcher {
                                     // （失败 Err → 整刷失败；结果已解码，跳过
                                     // decode_web_response）
                                     if page_analyze.use_web_view() {
+                                        // P2-1：目录并发分页无正文规则脚本可穿透（同串行
+                                        // 路径口径）→ 走无穿透包装 `webview_fetch`
                                         let fetched = webview_fetch(
                                             &page_analyze,
                                             &webview_headers,
@@ -3673,7 +3925,31 @@ impl RealBookSourceFetcher {
                                             page_analyze.charset(),
                                         );
                                         // 批2a：bodyJs 仅非 webView 分支执行
-                                        let decoded = apply_body_js_option(decoded, &page_analyze)?;
+                                        // P3-3：注入书源上下文（tag=书源 URL、jsLib
+                                        // sanitize、setup 逐页生成——与串行路径同口径）
+                                        let body_js_ctx = if page_analyze
+                                            .body_js()
+                                            .map(str::trim)
+                                            .unwrap_or("")
+                                            .is_empty()
+                                        {
+                                            None
+                                        } else {
+                                            Some(BodyJsContext {
+                                                source_tag: source_url.clone(),
+                                                js_lib: js_lib
+                                                    .as_deref()
+                                                    .map(sanitize_js_lib_for_quickjs),
+                                                setup_script: body_js_source_context
+                                                    .as_ref()
+                                                    .and_then(|f| f(&body_js_source)),
+                                            })
+                                        };
+                                        let decoded = apply_body_js_option_with(
+                                            decoded,
+                                            &page_analyze,
+                                            body_js_ctx,
+                                        )?;
                                         cache_put_page_body(&page_url, &decoded);
                                         let final_url = if response.url.is_empty() {
                                             page_url.clone()
@@ -5284,7 +5560,9 @@ impl RealBookSourceFetcher {
             analyze_url.url(),
             None,
         );
-        let fetched = self.fetch_page(&analyze_url, headers.as_ref()).await?;
+        let fetched = self
+            .fetch_page(&analyze_url, headers.as_ref(), Some(source), None, None)
+            .await?;
         // loginCheckJs：未登录上抛，交由调用方按「发现请求失败」处理
         let login = Self::execute_login_check(
             source,
@@ -6392,13 +6670,13 @@ mod tests {
 
         // ① 正文 nextContentUrl 分页（fetch_simple_cached 承载）
         let content_url = format!("http://127.0.0.1:{port}/content-page,{{\"timeout\":120000}}");
-        let body = block_on(fetcher.fetch_simple(&content_url, None))
+        let body = block_on(fetcher.fetch_simple(&content_url, None, None))
             .expect("正文分页必须消费 $timeout（派生 240s，不得被默认 60s/200ms 掐断）");
         assert_eq!(body, "page-ok");
 
         // ② 目录 nextTocUrl 分页（fetch_toc_page_optional 承载）
         let toc_url = format!("http://127.0.0.1:{port}/toc-page,{{\"timeout\":120000}}");
-        let toc_body = block_on(fetcher.fetch_toc_page_optional(&toc_url, None))
+        let toc_body = block_on(fetcher.fetch_toc_page_optional(&toc_url, None, None))
             .expect("目录分页必须消费 $timeout")
             .expect("2xx 应返回 Some(body)");
         assert_eq!(toc_body, "page-ok");
@@ -6406,7 +6684,7 @@ mod tests {
         // ③ 未配置 $timeout → 仍按客户端默认超时（默认值未被意外改宽）
         let plain_url = format!("http://127.0.0.1:{port}/plain-page");
         let started = Instant::now();
-        let err = block_on(fetcher.fetch_simple(&plain_url, None))
+        let err = block_on(fetcher.fetch_simple(&plain_url, None, None))
             .expect_err("未配置 $timeout 应沿用客户端默认总超时");
         assert!(
             matches!(err, LegadoError::Timeout(_)),
@@ -10864,7 +11142,7 @@ mod tests {
         assert_eq!(analyze_url.dns_ip(), Some("127.0.0.1"));
 
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None))
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
             .expect("dnsIp 自定义解析应直连 127.0.0.1");
         assert_eq!(page.body, "dns-ip-ok");
         let seen = seen.lock().unwrap();
@@ -10890,6 +11168,86 @@ mod tests {
         let fetcher = test_fetcher();
         let body = block_on(fetcher.fetch_url(&analyze_url, None)).expect("bodyJs 请求应成功");
         assert_eq!(body, "new-body", "bodyJs 应替换响应正文");
+    }
+
+    /// P3-3（对齐上游 evalJS 变量矩阵，AnalyzeUrl.kt:395-424）：抓取链注入
+    /// 书源上下文后，bodyJs 可访问 `java`/`cache`/`cookie`/`source`/`infoMap`
+    /// /jsLib 函数与 `key`/`page` 构造绑定。deps 注入真实
+    /// `book_source_js_setup_script`（与 ffi/server 宿主同源）。
+    ///
+    /// 变量来源对账：`java`/`cache` 引擎创建期注册；`source`/`infoMap`/
+    /// `cookie`（setup 形态）经 setup 脚本注入；jsLib 函数经执行器
+    /// `with_js_lib` 注入；`key`/`page` 经 AnalyzeUrl 前导绑定（搜索/发现
+    /// 变量表捕获）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_body_js_sees_upstream_variable_matrix_with_source_context() {
+        let (port, _seen) = spawn_loopback_server("raw-body");
+        let mut vars = HashMap::new();
+        vars.insert("key".to_string(), "kw".to_string());
+        vars.insert("page".to_string(), "2".to_string());
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(r#"http://127.0.0.1:{port}/x,{{"bodyJs":"JSON.stringify([typeof java,typeof cache,typeof cookie,typeof source,source&&source.bookSourceUrl,typeof myLibFn,myLibFn('x'),key,page,typeof infoMap])"}}"#),
+            &vars,
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let source = BookSource {
+            book_source_url: "https://p33-src.test".to_string(),
+            js_lib: Some("function myLibFn(x) { return 'lib:' + x; }".to_string()),
+            ..BookSource::default()
+        };
+        let client =
+            LegadoClient::new(legado_net::LegadoClientConfig::default()).expect("test http client");
+        let deps = FetcherDeps::new(client).with_source_context(Arc::new(|source: &BookSource| {
+            crate::source_setup::book_source_js_setup_script(source, &HashMap::new(), None, None)
+                .ok()
+        }));
+        let fetcher = RealBookSourceFetcher::with_deps(deps);
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, Some(&source), None, None))
+            .expect("bodyJs 请求应成功");
+        assert_eq!(
+            page.body,
+            r#"["object","object","object","object","https://p33-src.test","function","lib:x","kw",2,"object"]"#,
+            "bodyJs 应可访问对齐上游 evalJS 的完整变量矩阵"
+        );
+    }
+
+    /// P3-3：`apply_body_js_option_with` 上下文形态对照——`None` 回落缺省
+    /// 执行器口径（jsLib/setup 不注入，tag `body_js`）；`Some` 注入 jsLib
+    /// 函数与 setup 绑定。cookie 兜事前导绑定两形态一致（typeof 守卫：
+    /// setup 同形态对象优先）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_apply_body_js_option_with_context_injects_js_lib_and_setup() {
+        let au = AnalyzeUrl::parse(
+            r#"https://p33-direct.test/x,{"bodyJs":"typeof myLibFn + '|' + (typeof source === 'object' ? source.bookSourceUrl : 'nosrc') + '|' + typeof cookie.getCookie"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        // 无上下文：jsLib/setup 不注入
+        let out_none =
+            apply_body_js_option_with("b".to_string(), &au, None).expect("无上下文形态应成功");
+        assert_eq!(
+            out_none, "undefined|nosrc|function",
+            "无上下文时 jsLib 函数与 source 不可见；cookie 应来自兜事前导绑定"
+        );
+        // 有上下文：jsLib + setup 注入（tag 用独立书源 URL，避免与矩阵用例
+        // 引擎缓存条目相互重建）
+        let ctx = BodyJsContext {
+            source_tag: "https://p33-direct-src.test".to_string(),
+            js_lib: Some("function myLibFn(x) { return 'lib:' + x; }".to_string()),
+            setup_script: Some(
+                "globalThis.source = { bookSourceUrl: 'https://p33-direct-src.test' };".to_string(),
+            ),
+        };
+        let out_ctx =
+            apply_body_js_option_with("b".to_string(), &au, Some(ctx)).expect("有上下文形态应成功");
+        assert_eq!(
+            out_ctx, "function|https://p33-direct-src.test|function",
+            "有上下文时 jsLib 函数与 setup source 应可见"
+        );
     }
 
     /// 审查修正（2026-12-27）：函数级——同时指定 `type` 与 `bodyJs` 时
@@ -10958,7 +11316,7 @@ mod tests {
             r#"http://127.0.0.1:{port}/content,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
         );
         let fetcher = test_fetcher();
-        let body = block_on(fetcher.fetch_simple(&url, None)).expect("正文请求应成功");
+        let body = block_on(fetcher.fetch_simple(&url, None, None)).expect("正文请求应成功");
         assert_eq!(
             body, "old-body",
             "指定 type 时 bodyJs 不应执行，正文应保持原样"
@@ -10976,7 +11334,7 @@ mod tests {
             r#"http://127.0.0.1:{port}/toc,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
         );
         let fetcher = test_fetcher();
-        let body = block_on(fetcher.fetch_toc_page_optional(&url, None))
+        let body = block_on(fetcher.fetch_toc_page_optional(&url, None, None))
             .expect("目录分页请求应成功")
             .expect("2xx 应返回 Some(body)");
         assert_eq!(
@@ -11109,8 +11467,9 @@ mod tests {
             ("proxy".to_string(), "http://u:p@127.0.0.1:1".to_string()),
         ]);
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers)))
-            .expect("webView 通道请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers), None, None, None))
+                .expect("webView 通道请求应成功");
 
         // 结果不再 decode_web_response（原样 Unicode），bodyJs 不作用于 webView 分支
         assert_eq!(page.body, "<html>from-webview-old-body</html>");
@@ -11180,8 +11539,8 @@ mod tests {
         )
         .expect("解析 webView POST 选项");
         let fetcher = test_fetcher();
-        let page =
-            block_on(fetcher.fetch_page(&analyze_url, None)).expect("webView POST 请求应成功");
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+            .expect("webView POST 请求应成功");
         assert_eq!(page.body, "post-result");
         // 未回传 final_url → 回退 POST 预检的最终 URL（请求 URL）
         assert_eq!(page.final_url, format!("http://127.0.0.1:{port}/post"));
@@ -11215,7 +11574,8 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let err = block_on(fetcher.fetch_page(&analyze_url, None)).expect_err("无订阅者必须报错");
+        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+            .expect_err("无订阅者必须报错");
         let msg = err.to_string();
         assert!(
             msg.contains("webView=true") && msg.contains("无 WebView 通道订阅者"),
@@ -11253,7 +11613,7 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let err = block_on(fetcher.fetch_page(&analyze_url, None))
+        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
             .expect_err("WebView 返回 [ERROR] 必须上抛");
         let msg = err.to_string();
         assert!(
@@ -11299,8 +11659,9 @@ mod tests {
         let source_headers =
             HashMap::from([(legado_net::COOKIE_JAR_HEADER.to_string(), "1".to_string())]);
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers)))
-            .expect("WebView 通道请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers), None, None, None))
+                .expect("WebView 通道请求应成功");
         assert_eq!(page.body, "<html>ok</html>");
 
         let (headers_json, hit) = receiver.join().unwrap();
@@ -11432,6 +11793,263 @@ mod tests {
             );
         });
         drop(rx);
+
+        drain_webview_subscribers();
+    }
+
+    // ─── P2-1：正文规则脚本穿透（单遍加载） ───
+
+    /// P2-1（对齐上游 `BackstageWebView(javaScript = webJs ?: jsStr,
+    /// sourceRegex = sourceRegex)`，AnalyzeUrl.kt:495-513 + WebBook.kt:456）：
+    /// URL 选项 `webJs` 优先于正文规则 webJs（jsStr）。
+    #[test]
+    fn test_fetch_page_webview_url_option_js_wins_over_rule_js() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key, "r-url-js", "", false,
+            );
+            (evt, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            r#"https://p21.test/page1,{"webView":true,"webJs":"url-js"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None))
+            .expect("webView 请求应成功");
+        assert_eq!(page.body, "r-url-js");
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(evt.action, "webView");
+        assert_eq!(
+            evt.js, "url-js",
+            "URL 选项 webJs 应优先于正文规则 webJs（上游 webJs ?: jsStr）"
+        );
+        assert_eq!(evt.source_regex, "");
+
+        drain_webview_subscribers();
+    }
+
+    /// P2-1：URL 选项无 `webJs` 时回落正文规则 webJs（jsStr）。
+    #[test]
+    fn test_fetch_page_webview_rule_js_used_when_url_option_absent() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "r-rule-js",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            r#"https://p21.test/page2,{"webView":true}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None))
+            .expect("webView 请求应成功");
+        assert_eq!(page.body, "r-rule-js");
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(evt.action, "webView");
+        assert_eq!(evt.js, "rule-js", "URL 选项缺 webJs 应回落正文规则 webJs");
+
+        drain_webview_subscribers();
+    }
+
+    /// P2-1：正文规则 `sourceRegex` 非空 → 嗅探模式（`action=webViewGetSource`，
+    /// 对齐上游 `SnifferWebClient`：命中 sourceRegex 的资源 URL 即响应体，
+    /// javaScript 仅执行副作用、结果丢弃）；webJs 仍穿透（javaScript）。
+    #[test]
+    fn test_fetch_page_webview_source_regex_switches_to_sniffer_mode() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "https://api.target.test/data.json",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            r#"https://p21.test/page3,{"webView":true}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(
+            &analyze_url,
+            None,
+            None,
+            Some("rule-js"),
+            Some(r"https://api\.target\.test/.*"),
+        ))
+        .expect("webView 嗅探请求应成功");
+        assert_eq!(page.body, "https://api.target.test/data.json");
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(
+            evt.action, "webViewGetSource",
+            "sourceRegex 非空应切嗅探模式（对齐上游 SnifferWebClient）"
+        );
+        assert_eq!(evt.source_regex, r"https://api\.target\.test/.*");
+        assert_eq!(
+            evt.js, "rule-js",
+            "嗅探模式 javaScript 仍穿透（副作用执行、结果丢弃——对齐上游 BackstageWebView）"
+        );
+
+        drain_webview_subscribers();
+    }
+
+    /// P2-1：URL 选项与正文规则皆无脚本 → JS 收集模式（`action=webView`、
+    /// js 空——Android 桥缺省收集 `document.documentElement.outerHTML`，
+    /// 对齐上游 `HtmlWebViewClient.getJs()`）。
+    #[test]
+    fn test_fetch_page_webview_no_scripts_uses_collect_mode() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "<html>collected</html>",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            r#"https://p21.test/page4,{"webView":true}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+            .expect("webView 请求应成功");
+        assert_eq!(page.body, "<html>collected</html>");
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(evt.action, "webView");
+        assert_eq!(evt.js, "");
+        assert_eq!(evt.source_regex, "");
+
+        drain_webview_subscribers();
+    }
+
+    /// P2-1 回归（双重加载 → 单遍加载）：`webView=true` 时正文规则 webJs 在
+    /// 抓取链的**一次** WebView 加载内穿透完成；`apply_content_web_hooks`
+    /// （DOM 通道二次加载）应被跳过——改前页面被加载两次（地址设置一次 +
+    /// 正文规则处理二次加载，WebBook.kt:448 上游为单遍 `getStrResponseAwait`）。
+    /// 判别：接收端回传首次结果后短窗等待——若出现第二次 WebView 请求
+    /// （旧钩子触发）则本用例失败；第二次请求同时回传结果使主线程解阻
+    /// （回归时不致悬挂 60s 等待超时）。
+    #[test]
+    fn test_get_content_webview_single_load_no_second_hook() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "<html><body><div id=\"content\">来自 WebView 的正文</div></body></html>",
+                "",
+                false,
+            );
+            // 短窗等待可能的第二次事件（旧双重加载钩子会发起第二个请求）
+            let second = rx.recv_timeout(Duration::from_millis(1500)).ok();
+            let second_hit = second.as_ref().map(|evt2| {
+                legado_core::webview_channel::submit_webview_result_with_meta(
+                    &evt2.key,
+                    "second-load-result",
+                    "",
+                    false,
+                )
+            });
+            (evt, hit, second, second_hit)
+        });
+
+        let source: BookSource = serde_json::from_value(serde_json::json!({
+            "bookSourceUrl": "https://p21-single.test",
+            "bookSourceName": "P2-1 单遍加载测试源",
+            "ruleContent": {
+                "content": "#content@text",
+                "webJs": "rule-js"
+            }
+        }))
+        .expect("书源 json");
+        let chapter = WebChapter {
+            index: 0,
+            title: "第1章".to_string(),
+            url: "https://p21-single.test/chapter/1,{\"webView\":true}".to_string(),
+            is_vip: false,
+            is_volume: false,
+            is_pay: false,
+            tag: None,
+            variable: None,
+            word_count: None,
+        };
+        let fetcher = test_fetcher();
+        let content = block_on(fetcher.get_content(&source, &chapter)).expect("正文抓取应成功");
+        assert!(
+            content.contains("来自 WebView 的正文"),
+            "正文应来自单遍 WebView 加载结果: {content:?}"
+        );
+
+        let (evt, hit, second, _second_hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(evt.action, "webView");
+        assert_eq!(
+            evt.js, "rule-js",
+            "规则 webJs 应穿透进单遍加载（URL 选项无 webJs）"
+        );
+        assert!(
+            second.is_none(),
+            "P2-1：只允许一次加载——不得出现第二次 WebView 请求（webView=true 时旧 apply_content_web_hooks 双重加载钩子应被跳过）"
+        );
 
         drain_webview_subscribers();
     }

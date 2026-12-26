@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+use reqwest::dns::{Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use reqwest::ClientBuilder;
 
@@ -37,6 +38,21 @@ use crate::response::LegadoResponse;
 use crate::retry::{RetryConfig, RetryExecutor};
 use crate::ssl_config::SslConfig;
 use crate::user_agent::{UserAgentMiddleware, UserAgentRotator};
+
+/// `Arc<dyn Resolve>` 的 Sized 包装（P3-8）
+///
+/// reqwest `ClientBuilder::dns_resolver<R: Resolve + 'static>(Arc<R>)` 泛型
+/// 隐含 `R: Sized` 界限，`Arc<dyn Resolve>` 无法直接传入。本包装将解析
+/// 1:1 委托内层 resolver，仅服务于 [`LegadoClient::with_dns_resolver`]
+/// 派生路径（dnsIp 按请求自定义解析）；缺省解析路径
+/// （`custom_hosts::resolver()`）不受影响。
+struct DynResolveBox(Arc<dyn Resolve + 'static>);
+
+impl Resolve for DynResolveBox {
+    fn resolve(&self, name: Name) -> Resolving {
+        self.0.resolve(name)
+    }
+}
 
 /// 缺省 User-Agent：桌面 Chrome 形态（**全仓唯一缺省 UA 字面量**）
 ///
@@ -221,6 +237,13 @@ pub struct LegadoClient {
     /// 不跟随重定向的派生客户端（惰性构建 + 实例级缓存，见
     /// [`Self::no_redirect_variant`]；clone 共享缓存）
     no_redirect: Arc<OnceLock<LegadoClient>>,
+    /// DNS 解析器覆盖（P3-8：书源 URL 选项 `dnsIp` 按请求自定义解析，经
+    /// [`Self::with_dns_resolver`] 注入）。派生其他客户端（[`Self::with_proxy`]
+    /// / [`Self::no_redirect_variant`]）时**沿用本字段**，确保自定义解析在
+    /// 派生客户端上同样生效（否则 `dnsIp` + `followRedirects=false` 组合下
+    /// 不跟随客户端会退回缺省解析、请求发往错误地址）。`None` = 缺省
+    /// 进程级 `custom_hosts::resolver()`。
+    dns_resolver_override: Option<Arc<dyn Resolve + 'static>>,
 }
 
 impl LegadoClient {
@@ -275,10 +298,28 @@ impl LegadoClient {
     /// 锁口径：后端 `load_all`（DB I/O）在 store 写锁**之外**执行；
     /// 合并预载在短 J 写锁临界区内完成（无 I/O），与
     /// `save_cookies_from_response` 的 J 锁纪律一致。
+    ///
+    /// DNS 解析：默认挂进程级 `custom_hosts::resolver()`（契约 §2.20.3）；
+    /// 按请求自定义解析（dnsIp）经 [`Self::with_dns_resolver`] 派生，见
+    /// [`Self::build_with_store_resolver`] 的 `dns_resolver_override`。
     fn build_with_store(
         config: LegadoClientConfig,
         cookie_persistence: Option<Arc<dyn CookiePersistence>>,
         existing: Option<Arc<RwLock<CookieStore>>>,
+    ) -> LegadoResult<Self> {
+        Self::build_with_store_resolver(config, cookie_persistence, existing, None)
+    }
+
+    /// 内部构建入口：同 [`Self::build_with_store`]，额外支持 DNS 解析器覆盖
+    ///
+    /// `dns_resolver_override = None` → 进程级 `custom_hosts::resolver()`
+    /// （既有行为逐字节不变）；`Some(resolver)` → 本次构建改用覆盖解析器
+    /// （P3-8：dnsIp 按请求自定义解析，其余配置全部沿用）。
+    fn build_with_store_resolver(
+        config: LegadoClientConfig,
+        cookie_persistence: Option<Arc<dyn CookiePersistence>>,
+        existing: Option<Arc<RwLock<CookieStore>>>,
+        dns_resolver_override: Option<Arc<dyn Resolve + 'static>>,
     ) -> LegadoResult<Self> {
         // Cookie store：复用共享实例或新建（可选从持久化后端预载）
         //
@@ -368,8 +409,17 @@ impl LegadoClient {
 
         // 自定义 hosts DNS 覆盖（契约 §2.20.3，Task #73）：
         // resolver 每次解析实时读取全局映射，setCustomHosts 变更对已构建
-        // 的客户端即时生效（命中映射直连 IP，未命中回落系统 DNS）
-        builder = builder.dns_resolver(crate::custom_hosts::resolver());
+        // 的客户端即时生效（命中映射直连 IP，未命中回落系统 DNS）。
+        // P3-8：`dns_resolver_override` 非空（[`Self::with_dns_resolver`]
+        // 派生，dnsIp 按请求自定义解析）时优先使用覆盖解析器——缺省
+        // None 路径与改前逐字节一致。
+        match dns_resolver_override.as_ref() {
+            // Sized 包装：reqwest `dns_resolver` 泛型不接受 `Arc<dyn Resolve>`
+            Some(resolver) => {
+                builder = builder.dns_resolver(Arc::new(DynResolveBox(Arc::clone(resolver))))
+            }
+            None => builder = builder.dns_resolver(crate::custom_hosts::resolver()),
+        }
 
         let client = builder
             .build()
@@ -426,6 +476,7 @@ impl LegadoClient {
             cookie_persistence,
             client_id: CLIENT_BUILD_COUNTER.fetch_add(1, Ordering::SeqCst),
             no_redirect: Arc::new(OnceLock::new()),
+            dns_resolver_override,
         })
     }
 
@@ -1190,10 +1241,38 @@ impl LegadoClient {
     pub fn with_proxy(&self, proxy_url: &str) -> LegadoResult<Self> {
         let mut config = self.config.clone();
         config.proxy = Some(ProxyConfig::from_url(proxy_url));
-        Self::build_with_store(
+        // P3-8：沿用本实例的 DNS 解析器覆盖（`dnsIp` 自定义解析），确保
+        // 代理派生不丢失自定义解析（与 `no_redirect_variant` 同口径）。
+        Self::build_with_store_resolver(
             config,
             self.cookie_persistence.clone(),
             Some(self.cookie_store.clone()),
+            self.dns_resolver_override.clone(),
+        )
+    }
+
+    /// 创建仅替换 DNS 解析方式的客户端副本（P3-8，书源 URL 选项 `dnsIp`）
+    ///
+    /// 沿用本实例**全部配置**（连接/总超时、UA、SSL 证书策略、重定向、
+    /// 代理、限流、重试、UA 轮换、代理池、响应解码器）并复用**同一**
+    /// CookieStore 与持久化后端（与 [`Self::with_proxy`] 派生同语义——
+    /// 副本与原件同罐），仅构建期把域名解析实现替换为 `resolver`。
+    ///
+    /// 对齐上游 `AnalyzeUrl.getClient()`（AnalyzeUrl.kt:638-670）：`dnsIp`
+    /// 非空时先 `getProxyClient(proxy)` 派生代理客户端，再 `newBuilder()`
+    /// 覆盖 `dns { hostname -> inetAddress ?: Dns.SYSTEM }`——调用方应先
+    /// [`Self::with_proxy`]（如有代理）再经本方法覆盖解析。
+    ///
+    /// 派生成本与 [`Self::with_proxy`] 相同（新建 reqwest 连接池 + 携带
+    /// 持久化后端时一次 `load_all` 合并预载）；`dnsIp` 请求低频，按请求
+    /// 派生可接受。缺省路径（不经本方法）仍挂进程级
+    /// `custom_hosts::resolver()`，行为不变。
+    pub fn with_dns_resolver(&self, resolver: Arc<dyn Resolve + 'static>) -> LegadoResult<Self> {
+        Self::build_with_store_resolver(
+            self.config.clone(),
+            self.cookie_persistence.clone(),
+            Some(self.cookie_store.clone()),
+            Some(resolver),
         )
     }
 
@@ -1222,10 +1301,14 @@ impl LegadoClient {
         }
         let mut config = self.config.clone();
         config.follow_redirects = false;
-        let variant = Self::build_with_store(
+        // P3-8 修正：沿用本实例的 DNS 解析器覆盖（`dnsIp` 自定义解析），
+        // 否则 `dnsIp` + `followRedirects=false` 组合下不跟随客户端会退回
+        // 缺省解析、请求发往错误地址（审查发现）。
+        let variant = Self::build_with_store_resolver(
             config,
             self.cookie_persistence.clone(),
             Some(Arc::clone(&self.cookie_store)),
+            self.dns_resolver_override.clone(),
         )?;
         let _ = self.no_redirect.set(variant.clone());
         // 并发竞争时返回先装入者（同配置，等价）
@@ -1979,6 +2062,52 @@ mod tests {
         };
         let client = LegadoClient::new(cfg);
         assert!(client.is_ok());
+    }
+
+    /// P3-8：`with_dns_resolver` 派生——与主客户端共享同一 CookieStore
+    /// （无脑裂），派生成功且原客户端不受影响。与 `with_proxy` 同派生模式
+    /// （克隆配置 + 共享 Cookie 罐/持久化，仅构建期替换解析器）；dnsIp
+    /// 功能判别（解析生效/配置继承）见 legado-fetcher
+    /// `request_options::tests::send_raw_with_dns_ip_*`。
+    #[test]
+    fn test_with_dns_resolver_derives_sharing_cookie_store() {
+        struct NoopResolver;
+        impl Resolve for NoopResolver {
+            fn resolve(&self, _name: Name) -> Resolving {
+                Box::pin(async {
+                    let addrs: reqwest::dns::Addrs =
+                        Box::new(Vec::<std::net::SocketAddr>::new().into_iter());
+                    Ok(addrs)
+                })
+            }
+        }
+
+        let base = LegadoClient::new(LegadoClientConfig {
+            no_proxy: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let derived = base
+            .with_dns_resolver(Arc::new(NoopResolver))
+            .expect("dns resolver 派生应成功");
+        assert!(
+            Arc::ptr_eq(base.cookie_store(), derived.cookie_store()),
+            "派生客户端应与主客户端共享同一 CookieStore（无脑裂）"
+        );
+        // 同罐实证：主客户端写入的 cookie 派生客户端可读（同一罐，非副本）
+        base.cookie_store()
+            .write()
+            .unwrap()
+            .set_cookies_from_string("p38-share.test", "share_probe=1");
+        assert!(
+            derived
+                .cookie_store()
+                .read()
+                .unwrap()
+                .domain_cookie_string("p38-share.test")
+                .contains("share_probe=1"),
+            "主客户端写入的 Cookie 派生客户端应可读（共享同一罐）"
+        );
     }
 
     #[test]

@@ -327,6 +327,13 @@ pub struct AnalyzeUrl {
     server_id: Option<i64>,
     /// 响应类型（如 hex 表示返回十六进制编码）
     response_type: Option<String>,
+    /// 搜索关键字（上游 `AnalyzeUrl` 构造参数 `key`——`evalJS` 绑定 `key`；
+    /// 搜索路径有值（WebBook.kt:68-75），详情/目录/正文路径为 null）
+    key: Option<String>,
+    /// 页码（上游 `AnalyzeUrl` 构造参数 `page`——`evalJS` 绑定 `page`；
+    /// 原始字符串，可解析为整数时按数字渲染；搜索（key+page）/发现（page）
+    /// 路径有值，其余为 null）
+    page: Option<String>,
 }
 
 impl AnalyzeUrl {
@@ -370,6 +377,10 @@ impl AnalyzeUrl {
             dns_ip: None,
             server_id: None,
             response_type: None,
+            // P3-3（对齐上游 evalJS 绑定）：构造参数 key/page 留存为脚本绑定值
+            // （page 为 u32 → 字符串，eval_body_js 按整数渲染为数字）
+            key: key.map(|k| k.to_string()),
+            page: page.map(|p| p.to_string()),
         };
 
         instance.init_url(key, page);
@@ -392,6 +403,24 @@ impl AnalyzeUrl {
         // 变量 `baseUrl` 由 build_search_url 注入；缺省时保持空（绝对 URL 不受影响）。
         // 此前 base_url 恒空 → 相对路径原样发出 → 图片源约半数搜索空结果。— Reasonix
         let base_url = variables.get("baseUrl").cloned().unwrap_or_default();
+
+        // P3-3（对齐上游 evalJS 的 key/page 绑定，AnalyzeUrl.kt:401-402）：
+        // key/page 是上游构造参数——搜索（WebBook.kt:68-75 传 key+page）、
+        // 发现（WebBook.kt:142-149 传 page）有值；详情/目录/正文不传（null）。
+        // 我方搜索/发现路径经 js_adapter（build_search_url_with_setup /
+        // build_explore_url_with_setup）向变量表注入对应键，故从**原始变量表**
+        // 捕获——必须先于下方 page 合并，避免详情/目录/正文路径（parse 的
+        // page 参数=1 仅用于页码列表替换）被误绑定 page=1。
+        let key_binding = variables
+            .get("key")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let page_binding = variables
+            .get("page")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
 
         // 确保 {{page}} 在 replace_inner_expressions 阶段可解析（对齐原版 bindings["page"]）
         let owned_vars;
@@ -429,6 +458,8 @@ impl AnalyzeUrl {
             dns_ip: None,
             server_id: None,
             response_type: None,
+            key: key_binding,
+            page: page_binding,
         };
 
         // 1. 提取 @Header 和 @Body 配置
@@ -1124,9 +1155,14 @@ impl AnalyzeUrl {
 
             // WebView 相关选项
             if let Some(wv) = obj.get("webView") {
+                // 对齐上游 `AnalyzeUrl.useWebView()`（AnalyzeUrl.kt:926-931）：
+                // 只有不写、空字符串、`false`、`"false"` 表示关闭，其余（含
+                // `"0"`、数字）一律开启——P3-4 审查修正：此前 `"0"` 被当作
+                // 关闭，上游 GSON 把 `Any?` 的 `"0"` 反序列化为字符串后落
+                // `else` 分支 → true。
                 option.use_web_view = match wv {
                     serde_json::Value::Bool(b) => *b,
-                    serde_json::Value::String(s) => !s.is_empty() && s != "false" && s != "0",
+                    serde_json::Value::String(s) => !s.is_empty() && s != "false",
                     serde_json::Value::Null => false,
                     _ => true,
                 };
@@ -1863,6 +1899,43 @@ new Function('__legadoCode', 'return eval(__legadoCode);')({block_lit})"
         self.dns_ip.as_deref()
     }
 
+    /// bodyJs `cookie` 全局对象绑定脚本（P3-3）
+    ///
+    /// 对齐上游 `evalJS` 的 `bindings["cookie"] = CookieStore`
+    /// （AnalyzeUrl.kt:399）：方法形态与书源 setup 脚本（legado-fetcher
+    /// `source_setup.rs` 的 `globalThis.cookie`）一致，全部委托引擎内置
+    /// `java.*` cookie 原语（getCookie/setCookie/clearCookies/removeCookie/
+    /// replaceCookie/cookieToMap/mapToCookie，引擎创建期注册）。仅在
+    /// `globalThis.cookie` 缺失时定义——调用方注入书源 setup 脚本时以
+    /// setup 的 cookie 为准（同形态，无语义差异）。
+    const BODY_JS_COOKIE_JS: &str = r#"{
+  getCookie: function(url, key) {
+    if (key === undefined || key === null || key === '') {
+      return java.getCookie(String(url));
+    }
+    return java.getCookie(String(url), String(key));
+  },
+  getKey: function(url, key) {
+    if (key === undefined || key === null || key === '') {
+      return java.getCookie(String(url));
+    }
+    return java.getCookie(String(url), String(key));
+  },
+  setCookie: function(url, value) { return java.setCookie(String(url), String(value)); },
+  clearCookies: function(url) { return java.clearCookies(String(url)); },
+  removeCookie: function(url) { return java.removeCookie(String(url)); },
+  replaceCookie: function(url, value) { java.replaceCookie(String(url), String(value == null ? '' : value)); },
+  cookieToMap: function(str) {
+    try { return JSON.parse(java.cookieToMap(String(str == null ? '' : str))); } catch (e) { return {}; }
+  },
+  mapToCookie: function(map) {
+    var json = (map === null || map === undefined) ? '' : (typeof map === 'string' ? map : JSON.stringify(map));
+    if (!json) return null;
+    var r = java.mapToCookie(json);
+    return r === undefined ? null : r;
+  }
+}"#;
+
     /// 执行 URL 选项 `bodyJs`（对齐上游 `AnalyzeUrl.executeStrRequest` 的
     /// `evalJS(bodyJs, it.body)`：`result` 绑定响应正文，求值结果替换正文）。
     ///
@@ -1871,8 +1944,19 @@ new Function('__legadoCode', 'return eval(__legadoCode);')({block_lit})"
     ///   分支，`webView=true` 时 bodyJs 不执行）；`type != null` 分支上游在
     ///   `getStrResponseAwait` 提前返回，同样不执行；
     /// - 未配置 / 空白 bodyJs → 原样返回 `body`；
-    /// - `result` 绑定正文 JSON 字面量（字符串），`baseUrl` 绑定已解析 URL；
     /// - JS 执行失败上抛 `LegadoError::JsEngine`（对齐上游异常语义）。
+    ///
+    /// 变量绑定（P3-3 对齐上游 `evalJS`，AnalyzeUrl.kt:395-424）：
+    /// - `result`：响应正文 JSON 字面量（字符串，执行器前导注入）；
+    /// - `baseUrl`：已解析 URL；
+    /// - `key` / `page`：上游构造参数（搜索/发现路径有值，其余 null；
+    ///   `page` 可解析为整数时按数字渲染，对齐上游 `Int?` 与 extraParams
+    ///   `toIntOrNull() ?: value` 口径）；
+    /// - `cookie`：上游 `CookieStore`（见 [`Self::BODY_JS_COOKIE_JS`]）；
+    /// - `java`（网络 ajax / 缓存 / cookie 原语等）与 `cache` 全局：引擎
+    ///   创建期注册（legado-js `register_all_apis`），天然可用，无需绑定；
+    /// - `source` / `infoMap`：书源上下文，由调用方经
+    ///   `QuickJsExecutor::with_setup_script` 注入 setup 脚本提供。
     pub fn eval_body_js(&self, body: &str, js_executor: &dyn JsExecutor) -> LegadoResult<String> {
         let Some(js) = self
             .body_js
@@ -1884,7 +1968,26 @@ new Function('__legadoCode', 'return eval(__legadoCode);')({block_lit})"
         };
         let body_json = serde_json::to_string(body).unwrap_or_else(|_| "\"\"".to_string());
         let base_json = serde_json::to_string(self.url()).unwrap_or_else(|_| "\"\"".to_string());
-        let code = format!("globalThis.baseUrl = {base_json};\n{js}");
+        let key_json = match self.key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(k) => serde_json::to_string(k).unwrap_or_else(|_| "null".to_string()),
+            None => "null".to_string(),
+        };
+        let page_json = match self
+            .page
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => match p.parse::<i64>() {
+                Ok(n) => n.to_string(),
+                Err(_) => serde_json::to_string(p).unwrap_or_else(|_| "null".to_string()),
+            },
+            None => "null".to_string(),
+        };
+        let cookie_js = Self::BODY_JS_COOKIE_JS;
+        let code = format!(
+            "globalThis.baseUrl = {base_json};\nglobalThis.key = {key_json};\nglobalThis.page = {page_json};\nif (typeof globalThis.cookie === 'undefined' || globalThis.cookie === null) {{ globalThis.cookie = {cookie_js}; }}\n{js}"
+        );
         js_executor
             .execute_js_with_result(&code, &body_json)
             .map_err(|e| LegadoError::JsEngine(format!("bodyJs 执行失败: {e}")))
@@ -2704,6 +2807,65 @@ mod tests {
         assert!(!url.use_web_view());
     }
 
+    /// P3-4（对齐上游 `useWebView()`，AnalyzeUrl.kt:926-931）：只有不写、
+    /// 空字符串、`false`、`"false"` 表示关闭，其余（含 `"0"`、数字、其他
+    /// 字符串）一律开启。审查修正前 `"0"` 被误当关闭——本用例钉死矩阵。
+    #[test]
+    fn test_webview_option_value_matrix() {
+        // 开启族："1"/"0"（P3-4 修正点）、数字、其他字符串
+        for raw in [
+            r#"{"webView":"1"}"#,
+            r#"{"webView":"0"}"#,
+            r#"{"webView":1}"#,
+            r#"{"webView":0}"#,
+            r#"{"webView":"yes"}"#,
+        ] {
+            let url = AnalyzeUrl::new(
+                &format!("https://example.com/page,{raw}"),
+                None,
+                None,
+                "",
+                None,
+            );
+            assert!(url.use_web_view(), "应开启: {raw}");
+        }
+        // 关闭族：空字符串 / false / "false" / null（上游 when 的 null 分支）
+        for raw in [
+            r#"{"webView":""}"#,
+            r#"{"webView":false}"#,
+            r#"{"webView":"false"}"#,
+            r#"{"webView":null}"#,
+        ] {
+            let url = AnalyzeUrl::new(
+                &format!("https://example.com/page,{raw}"),
+                None,
+                None,
+                "",
+                None,
+            );
+            assert!(!url.use_web_view(), "应关闭: {raw}");
+        }
+        // 不写：关闭
+        let url = AnalyzeUrl::new("https://example.com/page", None, None, "", None);
+        assert!(!url.use_web_view(), "不写应关闭");
+    }
+
+    /// P3-4 边界补充：`"0"` 开启时 webJs/延时等其余选项照常解析
+    /// （与 `true` 路径共用同一字段提取，无 `"0"` 专属副作用）。
+    #[test]
+    fn test_webview_option_zero_with_other_fields() {
+        let url = AnalyzeUrl::new(
+            r#"https://example.com/page,{"webView":"0","webJs":"document.body.innerHTML","webViewDelayTime":300}"#,
+            None,
+            None,
+            "",
+            None,
+        );
+        assert!(url.use_web_view());
+        assert_eq!(url.web_js(), Some("document.body.innerHTML"));
+        assert_eq!(url.web_view_delay_time(), 300);
+    }
+
     // --- 19. UrlOption 新增字段解析 ---
     #[test]
     fn test_url_option_js_field() {
@@ -2784,6 +2946,147 @@ mod tests {
         assert_eq!(
             seen[0].1, "\"old-body\"",
             "result 绑定为响应正文 JSON 字符串"
+        );
+    }
+
+    /// P3-3：`key`/`page` 构造参数绑定——搜索/发现有值，详情/目录/正文为
+    /// null（上游 AnalyzeUrl.kt:401-402 + WebBook.kt:68/142/222/322/448）。
+    /// `page` 可解析为整数时渲染为数字字面量（对齐上游 `Int?`）。
+    #[test]
+    fn test_eval_body_js_binds_key_and_page_from_constructor_args() {
+        // 搜索形态：构造参数 key + page 有值（AnalyzeUrl::new）
+        let url = AnalyzeUrl::new(
+            r#"https://example.com/api,{"bodyJs":"key + '/' + page"}"#,
+            Some("rust"),
+            Some(3),
+            "",
+            None,
+        );
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        url.eval_body_js("body", &ex).expect("bodyJs 应成功");
+        let seen = ex.seen.lock().unwrap();
+        assert!(
+            seen[0].0.contains("globalThis.key = \"rust\""),
+            "key 绑定应注入: {}",
+            seen[0].0
+        );
+        assert!(
+            seen[0].0.contains("globalThis.page = 3"),
+            "page 应渲染为数字字面量: {}",
+            seen[0].0
+        );
+    }
+
+    #[test]
+    fn test_eval_body_js_key_page_null_without_args() {
+        // 详情/目录/正文形态：构造参数不传 key/page → null（parse 的 page=1
+        // 参数仅用于页码列表替换，不得误绑定 page）
+        let url = AnalyzeUrl::parse(
+            r#"https://example.com/api,{"bodyJs":"page"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .unwrap();
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        url.eval_body_js("body", &ex).expect("bodyJs 应成功");
+        let seen = ex.seen.lock().unwrap();
+        assert!(
+            seen[0].0.contains("globalThis.key = null"),
+            "未传 key 应为 null: {}",
+            seen[0].0
+        );
+        assert!(
+            seen[0].0.contains("globalThis.page = null"),
+            "parse 的 page=1 参数不应误绑 page（应为 null）: {}",
+            seen[0].0
+        );
+    }
+
+    #[test]
+    fn test_eval_body_js_key_page_from_variables() {
+        // 搜索/发现 JS 路径：js_adapter 向变量表注入 key/page → 从原始变量表
+        // 捕获（先于 page 合并）。非整数字符串按 JSON 字符串渲染（对齐上游
+        // extraParams `toIntOrNull() ?: value` 口径）。
+        let mut vars = HashMap::new();
+        vars.insert("key".to_string(), "kw".to_string());
+        vars.insert("page".to_string(), "2".to_string());
+        let url =
+            AnalyzeUrl::parse(r#"https://example.com/api,{"bodyJs":"key"}"#, &vars, 1).unwrap();
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        url.eval_body_js("body", &ex).expect("bodyJs 应成功");
+        let seen = ex.seen.lock().unwrap();
+        assert!(
+            seen[0].0.contains("globalThis.key = \"kw\""),
+            "变量表 key 应捕获: {}",
+            seen[0].0
+        );
+        assert!(
+            seen[0].0.contains("globalThis.page = 2"),
+            "变量表整数 page 应渲染为数字: {}",
+            seen[0].0
+        );
+
+        // 非整数 page → JSON 字符串字面量
+        let mut vars2 = HashMap::new();
+        vars2.insert("page".to_string(), "abc".to_string());
+        let url2 =
+            AnalyzeUrl::parse(r#"https://example.com/api,{"bodyJs":"page"}"#, &vars2, 1).unwrap();
+        let ex2 = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        url2.eval_body_js("body", &ex2).expect("bodyJs 应成功");
+        let seen2 = ex2.seen.lock().unwrap();
+        assert!(
+            seen2[0].0.contains("globalThis.page = \"abc\""),
+            "非整数 page 应渲染为字符串: {}",
+            seen2[0].0
+        );
+    }
+
+    /// P3-3：`cookie` 全局对象前导绑定——形态与书源 setup 脚本的 cookie
+    /// 一致（委托引擎内置 java.* 原语）；typeof 守卫：setup 已注入同形态
+    /// 对象时不覆盖。
+    #[test]
+    fn test_eval_body_js_cookie_binding_preamble() {
+        let url = AnalyzeUrl::new(
+            r#"https://example.com/api,{"bodyJs":"cookie.getCookie('https://x.test')"}"#,
+            None,
+            None,
+            "",
+            None,
+        );
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        url.eval_body_js("body", &ex).expect("bodyJs 应成功");
+        let seen = ex.seen.lock().unwrap();
+        assert!(
+            seen[0]
+                .0
+                .contains("typeof globalThis.cookie === 'undefined'"),
+            "cookie 绑定应带 typeof 守卫（不覆盖 setup 注入）: {}",
+            seen[0].0
+        );
+        assert!(
+            seen[0].0.contains("getCookie: function(url, key)"),
+            "cookie 对象应含 getCookie: {}",
+            seen[0].0
+        );
+        assert!(
+            seen[0].0.contains("java.getCookie"),
+            "cookie 方法应委托引擎内置 java.* 原语: {}",
+            seen[0].0
         );
     }
 

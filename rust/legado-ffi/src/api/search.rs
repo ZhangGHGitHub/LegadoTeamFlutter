@@ -1254,8 +1254,11 @@ pub(crate) async fn search_single_source(
     let build_base = source.book_source_url.clone();
     let source_lib = source.js_lib.clone();
     // 书源上下文 setup：搜索模板 `{{source.getKey()}}` 等依赖 source/cookie
-    // 绑定（爱下电子等源）——对齐原版 AnalyzeUrl.kt evalJS source 绑定
-    let search_setup = crate::api::source_js_bindings::book_source_js_setup_script(source).ok();
+    // 绑定（爱下电子等源）——对齐原版 AnalyzeUrl.kt evalJS source 绑定。
+    // P3-3 审查第二项：搜索路径用 `book_source_js_setup_script_search`
+    // （infoMap 覆盖为 null，对齐原版搜索 AnalyzeUrl 不传 infoMap）
+    let search_setup =
+        crate::api::source_js_bindings::book_source_js_setup_script_search(source).ok();
     // loginCheckJs 复用同一书源上下文（P2-8）：setup 随 URL 构建闭包移动，
     // 登录检测段保留克隆（source/cookie/cache + jsLib 绑定，对齐上游
     // `analyzeUrl.evalJS(checkJs, it)`）。
@@ -1416,8 +1419,31 @@ pub(crate) async fn search_single_source(
         // `AnalyzeUrl.kt:523-526`（type != null 提前返回）与契约 §2.3 bodyJs 条
         // 「`type != null`（hex）分支不执行」；审查修正 2026-12-27。`type != null`
         // 分支搜索侧网络路径沿用既有不做 hex 编码口径——登记偏差 R9-①，本批不改变）
+        // P3-3：搜索路径 bodyJs 书源上下文——tag=书源 URL（与规则/loginCheck
+        // 执行器引擎缓存键同源）、jsLib sanitize、setup 复用 `login_setup`
+        // （书源 JS setup：source/cookie/java 扩展 + infoMap=null，与搜索模板
+        // 构建同源，对齐上游搜索 evalJS 的 source 绑定与 infoMap 缺省 null
+        // WebBook.kt:68 / AnalyzeUrl.kt:97,411）。仅 bodyJs 已配置时构造
+        // （无 bodyJs 的书源不生成 setup）。
         let body = if analyze_url.response_type().is_none() {
-            legado_fetcher::web_book::apply_body_js_option(body, &analyze_url)?
+            let body_js_ctx = if analyze_url
+                .body_js()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                None
+            } else {
+                Some(legado_fetcher::web_book::BodyJsContext {
+                    source_tag: source.book_source_url.clone(),
+                    js_lib: source
+                        .js_lib
+                        .as_deref()
+                        .map(legado_fetcher::js_adapter::sanitize_js_lib_for_quickjs),
+                    setup_script: login_setup.clone(),
+                })
+            };
+            legado_fetcher::web_book::apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
         } else {
             body
         };
@@ -1568,7 +1594,10 @@ fn parse_search_response_ex(
     // （source/cookie 绑定 + BookSource 方法），使搜索规则中 `{{source.getKey()}}`、
     // jsLib 函数 `let { source, cookie } = this` 等依赖生效——对齐发现页已用的
     // construct_analyzer_with_source_context（此前搜索主路径仅注入 jsLib，无 setup）。
-    let setup_script = crate::api::source_js_bindings::book_source_js_setup_script(source).ok();
+    // P3-3 审查第二项：搜索规则解析同用 infoMap=null 变体（对齐原版搜索
+    // AnalyzeUrl 不传 infoMap）
+    let setup_script =
+        crate::api::source_js_bindings::book_source_js_setup_script_search(source).ok();
     let analyzer = crate::js_executor::construct_analyzer_with_source_context(
         body.to_string(),
         base_url.to_string(),
@@ -2234,6 +2263,53 @@ mod s0e_tests {
         .expect("二次 eval 返回 code != 500 对象应放行");
         assert_eq!(resp.code, 200, "应采用二次结果的 code");
         assert_eq!(resp.body, "recovered", "应采用二次修改后的 body");
+    }
+
+    /// P3-3 审查第二项/第四项：搜索路径 bodyJs 书源上下文——搜索专用 setup
+    /// （infoMap 覆盖为 null）与书源 jsLib 函数库在执行 bodyJs 时均能正常使用。
+    ///
+    /// 判别项（`BodyJsContext` 构造与 `search_single_source` bodyJs 分支同源）：
+    /// - `source` 可见（搜索 setup 注入书源绑定，对齐原版搜索 evalJS source
+    ///   绑定 WebBook.kt:68）；
+    /// - jsLib 函数库可用（sanitize 注入，`myLibFn`）；
+    /// - `infoMap === null`（P3-3 审查第二项：原版搜索 `AnalyzeUrl` 不传
+    ///   infoMap → null，AnalyzeUrl.kt:97,411，而非 explore 快照对象）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_search_body_js_uses_source_setup_jslib_and_null_infomap() {
+        let source = BookSource {
+            book_source_url: "https://p3-search-bodyjs.test".to_string(),
+            js_lib: Some("function myLibFn(x) { return 'lib:' + x; }".to_string()),
+            ..BookSource::default()
+        };
+        // 搜索专用 setup（与 search_single_source 同源：infoMap=null 变体）
+        let setup = crate::api::source_js_bindings::book_source_js_setup_script_search(&source)
+            .expect("搜索 setup 生成应成功");
+        let analyze_url = AnalyzeUrl::parse(
+            r#"https://p3-search-bodyjs.test/x,{"bodyJs":"JSON.stringify([typeof source, source && source.bookSourceUrl, typeof myLibFn, myLibFn('x'), infoMap === null])"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        // BodyJsContext 构造与 search_single_source bodyJs 分支同源
+        let ctx = legado_fetcher::web_book::BodyJsContext {
+            source_tag: source.book_source_url.clone(),
+            js_lib: source
+                .js_lib
+                .as_deref()
+                .map(legado_fetcher::js_adapter::sanitize_js_lib_for_quickjs),
+            setup_script: Some(setup),
+        };
+        let out = legado_fetcher::web_book::apply_body_js_option_with(
+            "b".to_string(),
+            &analyze_url,
+            Some(ctx),
+        )
+        .expect("搜索 bodyJs 应成功");
+        assert_eq!(
+            out, r#"["object","https://p3-search-bodyjs.test","function","lib:x",true]"#,
+            "搜索 bodyJs 应可见 source/jsLib 函数库，且 infoMap 为 null（原版搜索不传 infoMap）"
+        );
     }
 }
 

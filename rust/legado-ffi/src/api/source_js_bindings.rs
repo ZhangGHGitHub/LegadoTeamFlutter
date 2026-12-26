@@ -191,6 +191,39 @@ pub fn book_source_js_setup_script(_source: &BookSource) -> LegadoResult<String>
     Ok(String::new())
 }
 
+/// 生成**搜索请求**专用书源 JS setup 脚本（P3-3 审查第二项）
+///
+/// 复用通用 setup（[`book_source_js_setup_script`]：source/cookie/cache/java
+/// 绑定 + jsLib + 登录缓存），随后把 `infoMap` 覆盖为 `null`——对齐原版搜索
+/// 请求：`WebBook.searchBookAwait`（`WebBook.kt:68-76`）构造 `AnalyzeUrl`
+/// **不传** `infoMap`（缺省 `null`，`AnalyzeUrl.kt:97`），`evalJS` 绑定
+/// `bindings["infoMap"] = null`（`AnalyzeUrl.kt:411`）——搜索脚本看到的
+/// `infoMap` 是 `null` 而非 explore 快照对象。发现（`explore_api`）仍用
+/// [`book_source_js_setup_script`]（携带 `exploreInfoMap` 快照，对齐原版
+/// `exploreBookAwait` 传 `infoMap = exploreInfoMap`，`WebBook.kt:149`）。
+///
+/// 实现说明：通用 setup 先构建 infoMap Proxy，此处再覆盖为 `null`
+/// （`globalThis.infoMap` 为可写属性，重新赋值即生效；Proxy 的 get/set 陷阱
+/// 只拦截对 infoMap 自身属性的读写，不影响整体重绑定）。explore 快照读取是
+/// 纯内存/DB 读取、无副作用，搜索路径覆盖后不依赖其值。详情/目录/正文等
+/// 其他请求保持 [`book_source_js_setup_script`] 现状（审查明确不改）。
+#[cfg(feature = "quickjs")]
+pub fn book_source_js_setup_script_search(source: &BookSource) -> LegadoResult<String> {
+    let mut script = book_source_js_setup_script(source)?;
+    script.push_str(
+        "\n// P3-3 审查第二项：搜索路径对齐原版（AnalyzeUrl 搜索不传 infoMap → null）\n\
+         // 上方通用 setup 已构建 infoMap Proxy（explore 快照），此处覆盖为 null，\n\
+         // 使搜索脚本看到的 infoMap 为 null（对齐原版 evalJS bindings[\"infoMap\"]=null）\n\
+         globalThis.infoMap = null;\n",
+    );
+    Ok(script)
+}
+
+#[cfg(not(feature = "quickjs"))]
+pub fn book_source_js_setup_script_search(_source: &BookSource) -> LegadoResult<String> {
+    Ok(String::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
