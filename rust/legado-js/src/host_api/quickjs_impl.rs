@@ -5484,7 +5484,7 @@ fn register_archive_apis<'js>(
     )?;
 
     // unrarFile(rarPath, outputPath?) -> String
-    // 纯 Rust RAR4/RAR5 解压（rar crate），失败返回 [ERROR] 前缀错误信息
+    // 纯 Rust RAR 解压（rars crate，RAR 1.3–7.5），失败返回 [ERROR] 前缀错误信息
     mount_dual(
         java,
         globals,
@@ -7081,7 +7081,7 @@ cipher.decryptStr(b64);
 
     #[test]
     fn test_java_unrar_file_missing_file_error() {
-        // 真实实现（rar crate）：不存在的文件返回 [ERROR] 前缀错误信息
+        // 真实实现（rars crate）：不存在的文件返回 [ERROR] 前缀错误信息
         let engine = make_engine();
         let result = engine.eval("java.unrarFile('test.rar')").unwrap();
         assert!(result.contains("[ERROR]"));

@@ -25,6 +25,44 @@ sha256（2026-10-01 迁移时）：
 6a1a5cfa1c4af8dcb05da4758c9d192957cd41924b4336c9919d0dfd458e8bc5  search.json
 ```
 
+## rar 清单
+
+`rar/` 于 2026-12-27（ARMv7 JS 验证：`rar` 0.4 → `rars`）从 `legado-book/tests/fixtures/`
+逐字复制而来，覆盖旧 `rar` 0.4 不具备的能力面（RAR4 STORE/压缩/固实、RAR5 压缩/固实、
+加密、以及分卷/路径穿越/绝对路径等安全拒绝用例）。夹具由脚本/工具构造（非真实站点采集），
+消费测试为 `src/host_api/archive_utils.rs` 单元测试。请勿手改字节；如需更新请重新构造并
+同步更新本文件 sha256（与 `legado-book` 副本保持一致）。
+
+| 文件 | 用途 |
+|---|---|
+| `rar4_store.rar` | RAR4 STORE 解压（旧库完全不支持 RAR4） |
+| `rar4_compressed.rar` | RAR4 压缩（LZSS/PPMd）+ 传统编码中文文件名 |
+| `rar4_solid.rar` | RAR4 固实（共享历史解码） |
+| `rar5_store.rar` | RAR5 STORE 多条目（含二进制条目） |
+| `rar5_compressed.rar` | RAR5 压缩条目 |
+| `rar5_solid.rar` | RAR5 固实（非固实前驱条目交错） |
+| `rar5_encrypted.rar` | 明文头 + 加密载荷（无密码须失败） |
+| `rar5_header_encrypted.rar` | 头部加密（无密码解析期失败） |
+| `rar5_absolute.rar` | 绝对路径条目（整包拒绝） |
+| `rar5_traversal.rar` | `../` 路径穿越条目（整包拒绝、不写出） |
+| `rar5_volume_part1.rar` | 分卷归档（明确拒绝） |
+
+sha256（2026-12-27 复制时，与 legado-book 副本一致）：
+
+```
+31871b1b9d0b80a7d427dab4a7b73f5e7c1ba8506b0c91ef37c613d254c2cd71  rar4_compressed.rar
+d86e6d4d15f29bc57a73982b3e4fd7450ca50d41892b6b81bda897aed717c85d  rar4_solid.rar
+8630020356e4b2d693d51f7e736d00898ed8e4e52395c515ec222580e426fd63  rar4_store.rar
+9d6525b92513e4b418f4493c67c4f67272191688f55bc2fc5e633565817f9c15  rar5_absolute.rar
+ffd7fd5f4c32e7462fb06271aaa0528d6d7d98742aa2144eb2f7db9be6200d46  rar5_compressed.rar
+54dcda06a58bfe1568598e6fd846008bdf9d1f70a589643d96ebf76b84f3b6a3  rar5_encrypted.rar
+7f3bcf69500caa82a190e2b96fef1d6b45e7ade48044af375a9c43749218a5b3  rar5_header_encrypted.rar
+e66379050908fc47a9ac0d01f24fd15b124e36d81a49e01e59351289842290ed  rar5_solid.rar
+80dde8e99bc8b189ce55b63fd052506cf117b65d344062058585796c3ae51ac8  rar5_store.rar
+6da4db82f082aea8b22217f24f61ec0527611df9bdf94f8a76b89416a0399b78  rar5_traversal.rar
+50fb2485aee5a3b1c9b60c598f1dcb174421fd2f3fd159000691b96f115de644  rar5_volume_part1.rar
+```
+
 ## 双同步纪律
 
 - `search.json` 为 legado-js 与 `legado-ffi` **双方持有**的同源副本：任何改动必须双处

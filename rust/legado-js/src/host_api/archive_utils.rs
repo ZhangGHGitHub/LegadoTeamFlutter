@@ -3,14 +3,16 @@
 //! 对应 Kotlin `ArchiveUtils.kt`，提供 ZIP / 7z / RAR 解压能力。
 //! - ZIP：使用 `zip` crate 完整实现
 //! - 7z：使用 `sevenz-rust2` crate 纯 Rust 实现（需 quickjs feature）
-//! - RAR：使用 `rar` crate 纯 Rust 实现（需 quickjs feature；当前仅实现
-//!   RAR5 解压，RAR4 未实现，见 crate README）。解压/读取前统一预扫描条目名
-//!   （只允许普通相对路径组件），防 `../` / 绝对路径条目写出输出目录
+//! - RAR：使用 `rars` crate 纯 Rust 实现（需 quickjs feature；RAR 1.3–7，
+//!   支持压缩/固实/加密头解析。[2026-12-27] 由 `rar` 0.4 替换——旧库仅支持
+//!   RAR5-STORE 且在 32 位 armv7 无法编译，是 armv7 包不带 quickjs 的根因）。
+//!   解压/读取前统一校验全部条目名（只允许普通相对路径组件），防 `../` /
+//!   绝对路径条目写出输出目录
 //! - raw-deflate：使用 `flate2` crate（需 quickjs feature），供
 //!   `java.util.zip.Inflater` 语料面（`java.inflateRawBytes` 宿主桥）
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 // ============================================================
@@ -44,12 +46,6 @@ const ARCHIVE_LIMIT_ERROR_PREFIX: &str = "解压超出大小上限";
 
 /// 读取文件 magic 的前缀字节数（只需覆盖 7z/RAR/ZIP 签名，512B 富余）
 const MAGIC_PREFIX_BYTES: usize = 512;
-
-/// RAR5 头部大小上限（1MB）
-///
-/// 头部含条目名与可选 extra area；RAR5 规范条目名上限 64KB，1MB 对合法
-/// 归档足够富余，同时防止伪造超大 `HeaderSize` 触发巨额分配。
-const RAR5_MAX_HEADER_BYTES: u64 = 1024 * 1024;
 
 /// 单条目超限错误
 fn entry_limit_error(entry: impl std::fmt::Display, size: u64) -> String {
@@ -479,15 +475,17 @@ pub fn un7z_file(_seven_z_path: &str, _output_path: Option<&str>) -> Result<Stri
 }
 
 // ============================================================
-// RAR 条目名安全闸门（批21-B 回修 P0/P1）
+// RAR 条目名安全闸门（批21-B 回修 P0/P1；[2026-12-27] rar → rars）
 //
-// rar crate 0.4 在 `extract_all` 中用**未净化的原始条目名**落盘
-// （`file_writer.rs: File::create(format!("{}/{}", path, file.name))`），
-// 且仅提供「解析即解压」入口，无法先拿到条目列表。因此：
-// - 解压前按 RAR5 头部格式预扫描全部条目名，发现任一非法即整体拒绝，
-//   不创建输出目录、不写任何文件；
-// - 读取单个条目时同样先校验条目名（`Path::join` 遇绝对路径会覆盖基准
-//   目录，`..` 可穿越），再 canonicalize 确认最终路径仍在输出目录内。
+// [2026-12-27 | ARMv7 JS 验证] 解压引擎由 rar 0.4 换为纯 Rust `rars`
+// （旧库在 32 位 armv7 无法编译，是 armv7 包不带 quickjs 的根因，见 P2-24）。
+// rars 原生提供成员列表（`Archive::members`），不再需要自研 RAR5 头部预扫描，
+// 但安全契约保持不变：
+// - 解压/读取前校验**全部**成员名（含目录与重定向条目），任一非法即整体
+//   拒绝，不创建输出目录、不写任何文件；
+// - 文件写出位置一律由「校验并规范化后的相对路径」join 输出目录构成，
+//   重定向条目（符号链接等）不落盘；解压后仍做 canonicalize containment
+//   复核（B22，纵深防御）。
 // ============================================================
 
 /// RAR 条目名安全校验错误前缀
@@ -536,254 +534,90 @@ fn normalized_entry_name(prefix: &str, name: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// 在输出目录内安全读取已解压的 RAR 条目
+/// RAR 头部明文累计上限（64 MiB，纵深防御；与 legado-book 口径一致）
 ///
-/// 条目名先过 [`normalized_rar_entry_name`]，再 canonicalize 双重确认
-/// （防御解压产物中的符号链接把最终路径带出输出目录）。
-/// P3-1：读取同样受单条目限额约束（超限显式报错，不把整条目读入内存）。
-fn read_rar_entry_inside(out_dir: &Path, entry_name: &str) -> Result<Vec<u8>, String> {
-    let safe_entry = normalized_rar_entry_name(entry_name)?;
-    let target = out_dir.join(&safe_entry);
-    if !target.is_file() {
-        return Err(format!("Entry '{entry_name}' not found in RAR"));
-    }
-    let canonical_root =
-        fs::canonicalize(out_dir).map_err(|e| format!("Failed to resolve RAR output dir: {e}"))?;
-    let canonical_target =
-        fs::canonicalize(&target).map_err(|e| format!("Failed to resolve entry path: {e}"))?;
-    if !canonical_target.starts_with(&canonical_root) {
-        return Err(format!("RAR 条目读取被拒绝（解析后越界）: {entry_name:?}"));
-    }
-    let file = fs::File::open(&canonical_target)
-        .map_err(|e| format!("Failed to read entry '{entry_name}': {e}"))?;
-    let mut buf = Vec::new();
-    file.take(ARCHIVE_MAX_ENTRY_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed to read entry '{entry_name}': {e}"))?;
-    if buf.len() as u64 > ARCHIVE_MAX_ENTRY_BYTES {
-        return Err(entry_limit_error(entry_name, buf.len() as u64));
-    }
-    Ok(buf)
-}
+/// 旧预扫描对单个头部限 1 MiB；rars 按「一次解析的累计明文头部字节」计数，
+/// 与 [`RAR_MAX_HEADER_COUNT`] 共同约束头部解析内存。
+const RAR_MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 
-/// RAR5 签名（`Rar!\x1a\x07\x01\x00`）；RAR4 签名 `...\x00` 不受支持
-const RAR5_SIGNATURE: &[u8] = b"Rar!\x1a\x07\x01\x00";
+/// RAR 顶层头部数量上限（10_000，沿用旧预扫描「头部数量异常」口径）
+const RAR_MAX_HEADER_COUNT: u64 = 10_000;
 
-/// 读取 RAR5 变长整数（base-128 little-endian，高位续传）
+/// RAR5/7 声明字典大小上限（128 MiB，与 legado-book / 7z 字典上限口径一致）
 ///
-/// 与 rar-0.4.0 `vint.rs` 同构；`pos` 为起始偏移，返回（值, 新偏移）。
-fn read_rar5_vint(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
-    if pos >= data.len() {
-        return Err("RAR 预扫描失败：头部被截断".to_string());
-    }
-    let mut len = 0usize;
-    let mut found_end = false;
-    for (i, &byte) in data[pos..].iter().enumerate() {
-        len = i + 1;
-        if byte & 0x80 == 0 {
-            found_end = true;
-            break;
-        }
-        if i >= 8 {
-            return Err("RAR 预扫描失败：变长整数过长".to_string());
-        }
-    }
-    if !found_end {
-        return Err("RAR 预扫描失败：变长整数不完整".to_string());
-    }
-    let mut out = data[pos + len - 1] as u64;
-    for i in (0..len - 1).rev() {
-        out = (out << 7) | (data[pos + i] & 0x7F) as u64;
-    }
-    Ok((out, pos + len))
-}
+/// 防止伪造超大字典声明触发移动端 OOM；rars 未设置时不限制字典大小。
+const RAR_MAX_DICT_BYTES: u64 = 128 * 1024 * 1024;
 
-/// 越界安全的偏移推进
-fn advance_rar_offset(data_len: usize, pos: usize, amount: u64) -> Result<usize, String> {
-    let amount =
-        usize::try_from(amount).map_err(|_| "RAR 预扫描失败：长度超出地址空间".to_string())?;
-    pos.checked_add(amount)
-        .filter(|end| *end <= data_len)
-        .ok_or_else(|| "RAR 预扫描失败：头部/数据区长度越界".to_string())
-}
+/// 分卷 RAR 拒绝文案（JS API 处理单文件，不支持跨卷读取）
+const RAR_VOLUME_ERROR: &str = "不支持分卷 RAR（请使用单文件 RAR 后重试）";
 
-/// 从流中读取 RAR5 变长整数（base-128 little-endian，返回（值, 消耗字节数））
+/// 构造 rars 读取选项（无密码：JS API 无密码参数，加密档案按 rars 的
+/// PasswordRequired 失败——与旧 rar 0.4「恒传空密码」及原版 Kotlin 行为一致）
 ///
-/// 与 [`read_rar5_vint`] 同语义/同长度上限（最多 9 字节），供流式预扫描使用。
-fn read_rar5_vint_stream<R: Read>(reader: &mut R) -> Result<(u64, u64), String> {
-    let mut value = 0u64;
-    for i in 0..9u32 {
-        let mut byte = [0u8; 1];
-        reader
-            .read_exact(&mut byte)
-            .map_err(|_| "RAR 预扫描失败：头部被截断".to_string())?;
-        let b = byte[0];
-        if b & 0x80 == 0 {
-            value |= (b as u64) << (7 * i);
-            return Ok((value, u64::from(i) + 1));
-        }
-        value |= ((b & 0x7F) as u64) << (7 * i);
-    }
-    Err("RAR 预扫描失败：变长整数过长".to_string())
+/// - 输出限额与本文件 zip/7z 口径一致（单条目 32MB / 总量 512MB），rars 在
+///   解码期按声明值 + 实际输出拦截；跨成员的总量累计由调用方按实际写入字节
+///   复核（`unrar_file` 写循环 / `rar_entry_bytes` 的声明总量检查）；
+/// - 头部数量 / 明文字节数限额防伪造超大头部触发巨额分配；
+/// - 字典限额防 RAR5/7 伪造字典声明触发移动端 OOM。
+fn rar_read_options() -> rars::ArchiveReadOptions<'static> {
+    rars::ArchiveReadOptions::new()
+        .with_max_header_count(RAR_MAX_HEADER_COUNT)
+        .with_max_header_bytes(RAR_MAX_HEADER_BYTES)
+        .with_max_member_output_bytes(ARCHIVE_MAX_ENTRY_BYTES)
+        .with_max_total_output_bytes(ARCHIVE_MAX_TOTAL_BYTES)
+        .with_max_rar50_dictionary_bytes(RAR_MAX_DICT_BYTES)
+        .with_max_reader_workspace_bytes(ARCHIVE_MAX_TOTAL_BYTES)
 }
 
-/// 校验 RAR5 条目声明的解压后大小（P3-1：单条目 + 累计总量）
-///
-/// RAR5 FileBlock 头部自带 UnpackedSize；rar crate 在 `extract_all` 前无法
-/// 逐条目拦截，因此在预扫描阶段按声明值拒绝超限归档（不在解压后才复核）。
-fn check_rar5_unpacked_size(
-    entry_name: &str,
-    unpacked: u64,
-    total: &mut u64,
-) -> Result<(), String> {
-    if unpacked > ARCHIVE_MAX_ENTRY_BYTES {
-        return Err(entry_limit_error(entry_name, unpacked));
-    }
-    *total = total
-        .checked_add(unpacked)
-        .ok_or_else(|| total_limit_error(u64::MAX))?;
-    if *total > ARCHIVE_MAX_TOTAL_BYTES {
-        return Err(total_limit_error(*total));
-    }
-    Ok(())
-}
-
-/// 流式预扫描 RAR5 归档的全部条目名与解压后大小（解压前安全闸门）
-///
-/// 只读取块头部（数据区经 `seek` 跳过，不读入内存）；遍历 File/Service 块
-/// 并校验每个条目名与声明解压大小；任一非法立即返回错误，调用方在
-/// `extract_all` 之前中止。非 RAR5 输入 fail-closed（rar crate 的 RAR4
-/// 解压未实现，此前同样无法解压）。
-fn scan_rar5_entry_names_reader<R: Read + Seek>(reader: &mut R) -> Result<Vec<String>, String> {
-    // 先取归档总长，用于所有偏移/长度的越界校验（seek 越过 EOF 不会报错）
-    let total_len = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|e| format!("RAR 预扫描失败：无法定位归档末尾（{e}）"))?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| format!("RAR 预扫描失败：无法回到归档开头（{e}）"))?;
-
-    let mut signature = [0u8; 8];
-    if reader.read_exact(&mut signature).is_err() || signature.as_slice() != RAR5_SIGNATURE {
-        return Err("RAR 预扫描失败：仅支持 RAR5 归档（RAR4 解压未实现）".to_string());
-    }
-
-    let mut pos = RAR5_SIGNATURE.len() as u64;
-    let mut names = Vec::new();
-    let mut total_unpacked = 0u64;
-    let mut block_count = 0usize;
-    loop {
-        block_count += 1;
-        if block_count > 10_000 {
-            return Err("RAR 预扫描失败：头部数量异常".to_string());
+/// `rars` 错误 → 中文说明（保留底层上下文；与 legado-book `format_rar_error` 同口径）
+fn format_rar_error(err: &rars::Error) -> String {
+    use rars::ErrorKind;
+    match err.kind() {
+        ErrorKind::PasswordRequired => "RAR 文件已加密（需要密码）".to_string(),
+        ErrorKind::BadPassword => "RAR 密码错误或加密数据损坏".to_string(),
+        ErrorKind::UnsupportedFormat => format!("不是有效的 RAR 文件（{err}）"),
+        ErrorKind::UnsupportedFeature => format!("不支持的 RAR 特性（{err}）"),
+        ErrorKind::ResourceLimit => format!("RAR 解压资源超限（{err}）"),
+        ErrorKind::ChecksumMismatch => {
+            format!("RAR 文件校验失败（CRC 错误，文件可能损坏）: {err}")
         }
-        // HeadBlock：CRC32（4 字节，crate 亦不校验）+ vint(HeaderSize)
-        let crc_end = pos
-            .checked_add(4)
-            .filter(|end| *end <= total_len)
-            .ok_or_else(|| "RAR 预扫描失败：头部被截断".to_string())?;
-        let mut crc = [0u8; 4];
-        reader
-            .read_exact(&mut crc)
-            .map_err(|_| "RAR 预扫描失败：头部被截断".to_string())?;
-        pos = crc_end;
-
-        let (header_size, consumed) = read_rar5_vint_stream(reader)?;
-        pos = pos
-            .checked_add(consumed)
-            .ok_or_else(|| "RAR 预扫描失败：长度超出地址空间".to_string())?;
-        if header_size == 0 || header_size > RAR5_MAX_HEADER_BYTES {
-            return Err("RAR 预扫描失败：头部长度异常".to_string());
-        }
-        let header_end = pos
-            .checked_add(header_size)
-            .filter(|end| *end <= total_len)
-            .ok_or_else(|| "RAR 预扫描失败：头部/数据区长度越界".to_string())?;
-
-        // HeaderSize 覆盖从 HeaderType 起的全部头部字段（含条目名），整块读入
-        let mut header = vec![0u8; header_size as usize];
-        reader
-            .read_exact(&mut header)
-            .map_err(|_| "RAR 预扫描失败：头部被截断".to_string())?;
-
-        let header_len = header.len();
-        let mut hpos = 0usize;
-        let (typ, next) = read_rar5_vint(&header, hpos)?;
-        hpos = next;
-        let (flags, next) = read_rar5_vint(&header, hpos)?;
-        hpos = next;
-        if flags & 0x01 != 0 {
-            // Extra area size（内容跳过，后面按 HeaderSize 对齐）
-            let (_, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-        }
-        let mut data_size = 0u64;
-        if flags & 0x02 != 0 {
-            let (size, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            data_size = size;
-        }
-        if typ == 2 || typ == 3 {
-            // FileBlock：flags/unpacked/attrs/[mtime]/[crc]/compression/os/name
-            let (file_flags, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            let (unpacked_size, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            let (_, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            if file_flags & 0x02 != 0 {
-                hpos = advance_rar_offset(header_len, hpos, 4)?; // mtime u32
-            }
-            if file_flags & 0x04 != 0 {
-                hpos = advance_rar_offset(header_len, hpos, 4)?; // data CRC32
-            }
-            let (_, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            let (_, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            let (name_len, next) = read_rar5_vint(&header, hpos)?;
-            hpos = next;
-            let name_end = advance_rar_offset(header_len, hpos, name_len)?;
-            let name = std::str::from_utf8(&header[hpos..name_end])
-                .map_err(|_| "RAR 预扫描失败：条目名非 UTF-8".to_string())?;
-            normalized_rar_entry_name(name)?;
-            check_rar5_unpacked_size(name, unpacked_size, &mut total_unpacked)?;
-            names.push(name.to_string());
-        }
-
-        // 跳到数据区末尾（流式：只 seek，不读入内存）
-        pos = header_end
-            .checked_add(data_size)
-            .filter(|end| *end <= total_len)
-            .ok_or_else(|| "RAR 预扫描失败：头部/数据区长度越界".to_string())?;
-        reader
-            .seek(SeekFrom::Start(pos))
-            .map_err(|e| format!("RAR 预扫描失败：无法跳过数据区（{e}）"))?;
-
-        if typ == 5 {
-            // 归档结束块
-            return Ok(names);
-        }
-        if pos >= total_len {
-            return Err("RAR 预扫描失败：缺少归档结束块".to_string());
-        }
+        _ => err.to_string(),
     }
 }
 
-/// 预扫描 RAR5 归档的全部条目名（内存字节入口，委托流式实现）
-fn scan_rar5_entry_names(data: &[u8]) -> Result<Vec<String>, String> {
-    scan_rar5_entry_names_reader(&mut std::io::Cursor::new(data))
+/// `MemberReader` 的 `io::Error` 可能包裹 `rars::Error`（CRC/密码/限额），
+/// 优先还原中文说明
+fn format_rar_io_error(err: &std::io::Error) -> String {
+    if let Some(inner) = err.get_ref() {
+        if let Some(rar_err) = inner.downcast_ref::<rars::Error>() {
+            return format_rar_error(rar_err);
+        }
+    }
+    err.to_string()
+}
+
+/// 取成员显示名（RAR4 传统文件名按检测到的编码解码，失败回退有损 UTF-8；
+/// 与 legado-book `rar_member_name` 同口径）
+fn rar_member_display_name(
+    member: &rars::ArchiveMember,
+    encoding: Option<rars::filename::LegacyNameEncoding>,
+) -> String {
+    match member.decoded_name(encoding) {
+        Ok(name) => String::from_utf8_lossy(&name).into_owned(),
+        Err(_) => member.meta.name_lossy(),
+    }
 }
 
 /// unrarFile(rarPath, outputPath?) — 解压 RAR 文件
 ///
-/// 使用 `rar` crate 纯 Rust 实现（需 quickjs feature；当前仅 RAR5，RAR4
-/// 解压未实现）。
+/// 使用 `rars` crate 纯 Rust 实现（需 quickjs feature；RAR 1.3–7.5，支持
+/// STORE/压缩/固实条目；加密条目因 JS API 无密码参数按失败处理）。
 /// 返回解压目标目录路径。
 ///
-/// 安全：解压前预扫描全部条目名（[`scan_rar5_entry_names`]），含绝对路径 /
-/// `../` 等越界条目时整体拒绝且不创建输出目录（rar crate 直接以原始条目名
-/// 落盘，不能等解压后再校验）。
+/// 安全：落盘前枚举校验**全部**成员名（含目录与重定向条目），含绝对路径 /
+/// `../` 等越界条目时整体拒绝且不创建输出目录；声明大小按单条目/累计总量
+/// 前置拒绝，写出时再按实际字节复核（双重约束）。解压后做 canonicalize
+/// containment 复核（B22，纵深防御），失败路径由 [`ExtractionGuard`] 清理半成品。
 ///
 /// Kotlin 原版走 libarchive（`ArchiveUtils.deCompress`），此处以纯 Rust 方案对等替代。
 #[cfg(feature = "quickjs")]
@@ -793,11 +627,47 @@ pub fn unrar_file(rar_path: &str, output_path: Option<&str>) -> Result<String, S
         return Err(format!("RAR file not found: {}", src.display()));
     }
 
-    // 解压前预扫描：rar crate 边解析边落盘，必须在任何写入之前拒绝恶意条目。
-    // P3-1：流式读头部（不再 `fs::read` 整包），数据区只 seek 跳过。
-    let archive_file =
-        fs::File::open(src).map_err(|e| format!("Failed to read RAR archive: {e}"))?;
-    scan_rar5_entry_names_reader(&mut std::io::BufReader::new(archive_file))?;
+    // 按路径解析（rars 流式读头部，不整包入内存）；分卷归档明确拒绝
+    let archive = rars::ArchiveReader::read_path_with_options(src, rar_read_options())
+        .map_err(|e| format!("Invalid RAR archive: {}", format_rar_error(&e)))?;
+    if archive.is_volume() {
+        return Err(RAR_VOLUME_ERROR.to_string());
+    }
+
+    // 枚举预校验（解压前安全闸门）：
+    // - 任一成员名非法 → 整体拒绝（此时尚未创建输出目录）；
+    // - 成员级分卷标记 → 整体拒绝（与 is_volume 双保险）；
+    // - 声明大小超单条目/累计总量上限 → 前置拒绝（rars 解码期还会按
+    //   声明 + 实际输出再拦截一次）；
+    // - 目录与有数据区的文件进入落盘计划；无数据区的重定向条目不落盘。
+    let encoding = archive.detect_legacy_name_encoding();
+    let mut plan: Vec<(usize, String, bool)> = Vec::new(); // (归档序索引, 规范化相对路径, 是否目录)
+    let mut total_declared: u64 = 0;
+    for (index, member) in archive.members().enumerate() {
+        let name = rar_member_display_name(&member, encoding);
+        let safe_name = normalized_rar_entry_name(&name)?;
+        if member.meta.is_split_before || member.meta.is_split_after {
+            return Err(RAR_VOLUME_ERROR.to_string());
+        }
+        if member.meta.is_directory {
+            plan.push((index, safe_name, true));
+            continue;
+        }
+        if member.meta.unpacked_size > ARCHIVE_MAX_ENTRY_BYTES {
+            return Err(entry_limit_error(&name, member.meta.unpacked_size));
+        }
+        total_declared = total_declared
+            .checked_add(member.meta.unpacked_size)
+            .ok_or_else(|| total_limit_error(u64::MAX))?;
+        if total_declared > ARCHIVE_MAX_TOTAL_BYTES {
+            return Err(total_limit_error(total_declared));
+        }
+        if !member.meta.has_payload() {
+            // RAR5 无数据区重定向（符号链接等）：不落盘
+            continue;
+        }
+        plan.push((index, safe_name, false));
+    }
 
     let out_dir = match output_path {
         Some(p) => p.to_string(),
@@ -811,24 +681,65 @@ pub fn unrar_file(rar_path: &str, output_path: Option<&str>) -> Result<String, S
         }
     };
 
-    fs::create_dir_all(&out_dir).map_err(|e| format!("Failed to create output dir: {e}"))?;
+    // 失败路径由守卫清理本次创建的目录/文件（含用户已有目录不受波及）
+    let mut guard = ExtractionGuard::new();
+    guard.ensure_dir(Path::new(&out_dir))?;
 
-    // rar crate 仅支持文件路径入参；空密码表示无加密
-    rar::Archive::extract_all(rar_path, &out_dir, "")
-        .map_err(|e| format!("RAR decompression failed: {e}"))?;
-
-    // [B22] 解压后 containment 复核
-    //
-    // 预扫描只校验了**头部声明的条目名**；rar crate 用原始条目名落盘，若
-    // 条目带符号链接属性（Unix attrs）或 crate 对名字做了不同解释，落盘结果
-    // 仍可能越界。此处对解压产物做一次 canonicalize 复核，并拒绝任何符号
-    // 链接（RAR 场景不需要它们，且 symlink 是最直接的越界载体）。
-    // 复核失败时删除已解压内容，不留半成品。
-    if let Err(err) = verify_extracted_tree_contained(Path::new(&out_dir)) {
-        let _ = fs::remove_dir_all(&out_dir);
-        return Err(err);
+    let mut total_written: u64 = 0;
+    for (index, safe_name, is_dir) in &plan {
+        let target = Path::new(&out_dir).join(safe_name);
+        if *is_dir {
+            guard.ensure_dir(&target)?;
+            continue;
+        }
+        // 先 open 再建文件：成员级失败（加密无密码/数据损坏/限额）fail-fast，
+        // 不留半成品文件；错误文案保留条目名便于书源排查
+        let mut reader = archive
+            .open_member(*index, rar_read_options())
+            .map_err(|e| {
+                format!(
+                    "RAR decompression failed [{safe_name}]: {}",
+                    format_rar_error(&e)
+                )
+            })?;
+        if let Some(parent) = target.parent() {
+            guard.ensure_dir(parent)?;
+        }
+        let mut file = fs::File::create(&target)
+            .map_err(|e| format!("Failed to write {}: {e}", target.display()))?;
+        guard.track_file(&target);
+        // 实际写出字节按单条目/累计总量复核（声明检查之外的第二道闸）
+        let mut entry_written: u64 = 0;
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            let read = reader.read(&mut chunk).map_err(|e| {
+                format!(
+                    "RAR decompression failed [{safe_name}]: {}",
+                    format_rar_io_error(&e)
+                )
+            })?;
+            if read == 0 {
+                break;
+            }
+            entry_written = entry_written.saturating_add(read as u64);
+            if entry_written > ARCHIVE_MAX_ENTRY_BYTES {
+                return Err(entry_limit_error(safe_name, entry_written));
+            }
+            total_written = total_written.saturating_add(read as u64);
+            if total_written > ARCHIVE_MAX_TOTAL_BYTES {
+                return Err(total_limit_error(total_written));
+            }
+            file.write_all(&chunk[..read])
+                .map_err(|e| format!("Failed to write {}: {e}", target.display()))?;
+        }
     }
 
+    // [B22] 解压后 containment 复核（防御性纵深：条目名已校验 + 写出路径由
+    // 规范化相对路径 join 构成，此处再对落盘产物 canonicalize 复核并拒绝
+    // 符号链接）。复核失败不 commit，守卫清理半成品。
+    verify_extracted_tree_contained(Path::new(&out_dir))?;
+
+    guard.commit();
     Ok(out_dir)
 }
 
@@ -875,7 +786,7 @@ fn verify_extracted_tree_contained(out_dir: &Path) -> Result<(), String> {
 /// unrarFile — 无 quickjs feature 时的回退桩
 #[cfg(not(feature = "quickjs"))]
 pub fn unrar_file(_rar_path: &str, _output_path: Option<&str>) -> Result<String, String> {
-    Err("[ERROR] RAR decompression requires 'quickjs' feature (rar crate)".to_string())
+    Err("[ERROR] RAR decompression requires 'quickjs' feature (rars)".to_string())
 }
 
 /// sevenZEntryBytes — 从内存中的 7z 字节数据读取指定条目
@@ -913,55 +824,84 @@ pub fn seven_z_entry_bytes(_seven_z_bytes: &[u8], _entry_name: &str) -> Result<V
 /// rarEntryBytes — 从内存中的 RAR 字节数据读取指定条目
 ///
 /// 对应 Kotlin `getRarByteArrayContent` 的流式读取逻辑。
-/// rar crate 仅支持文件路径，故经临时文件中转：写入临时 .rar → 解压到临时目录 → 读取条目。
+/// [2026-12-27 | ARMv7 JS 验证] `rars` 可直接从内存解析并流式读取单个成员，
+/// 不再需要旧 rar 0.4 的「临时文件中转」（旧 crate 仅支持文件路径入参）。
+///
+/// 匹配口径：`entry_name` 与成员名都经 [`normalized_rar_entry_name`] 规范化
+/// （`\` → `/`、校验组件）后按**完整相对路径**比较——与旧实现一致（旧实现
+/// 解压后 `out_dir.join(规范化请求名)` 读回，本质也是全路径匹配）。RAR4 传统
+/// 条目名常含 `\` 分隔与目录前缀（如 `目录\中文书名.txt`），规范化后两侧对齐。
 ///
 /// 安全（批21-B 回修 P0）：`entry_name` 由书源控制，必须先校验（仅普通相对
-/// 路径组件），否则 `out_dir.join(绝对路径)` 会覆盖基准目录、`..` 可穿越；
-/// 归档本身也先预扫描条目名再解压（防恶意条目写到临时目录之外）。
+/// 路径组件），否则请求名可指向任意位置；归档本身也枚举校验全部成员名
+/// （任一非法即整体拒绝）；声明大小按单条目/总量上限前置拒绝，实际读取
+/// 再以 take 硬上限 + 长度复核双重兜底。
 #[cfg(feature = "quickjs")]
 pub fn rar_entry_bytes(rar_bytes: &[u8], entry_name: &str) -> Result<Vec<u8>, String> {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    // 1) 请求条目名先校验并规范化（保留用于全路径匹配）；
+    // 2) 解析归档并枚举成员（整包安全闸门，读数据之前）
+    let requested = normalized_rar_entry_name(entry_name)?;
+    let archive = rars::ArchiveReader::read_with_options(rar_bytes, rar_read_options())
+        .map_err(|e| format!("Invalid RAR archive: {}", format_rar_error(&e)))?;
+    if archive.is_volume() {
+        return Err(RAR_VOLUME_ERROR.to_string());
+    }
 
-    // 1) 条目名先校验；2) 归档条目名预扫描（两者都在写临时文件/解压之前）
-    normalized_rar_entry_name(entry_name)?;
-    scan_rar5_entry_names(rar_bytes)?;
+    let encoding = archive.detect_legacy_name_encoding();
+    let mut total_declared: u64 = 0;
+    let mut matched: Option<usize> = None;
+    for (index, member) in archive.members().enumerate() {
+        let name = rar_member_display_name(&member, encoding);
+        let safe_name = normalized_rar_entry_name(&name)?;
+        if member.meta.is_split_before || member.meta.is_split_after {
+            return Err(RAR_VOLUME_ERROR.to_string());
+        }
+        if member.meta.unpacked_size > ARCHIVE_MAX_ENTRY_BYTES {
+            return Err(entry_limit_error(&name, member.meta.unpacked_size));
+        }
+        total_declared = total_declared
+            .checked_add(member.meta.unpacked_size)
+            .ok_or_else(|| total_limit_error(u64::MAX))?;
+        if total_declared > ARCHIVE_MAX_TOTAL_BYTES {
+            return Err(total_limit_error(total_declared));
+        }
+        // 重名条目取最后一个有数据者的索引（与旧行为一致：旧实现按序落盘
+        // 相互覆盖，最终读到的是最后一次写出的内容）
+        if safe_name == requested && member.meta.has_payload() {
+            matched = Some(index);
+        }
+    }
+    let index = matched.ok_or_else(|| format!("Entry '{entry_name}' not found in RAR"))?;
 
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir =
-        std::env::temp_dir().join(format!("legado_rar_entry_{}_{}", std::process::id(), nanos));
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-
-    let result = (|| -> Result<Vec<u8>, String> {
-        let rar_file = dir.join("data.rar");
-        fs::write(&rar_file, rar_bytes).map_err(|e| format!("Failed to write temp RAR: {e}"))?;
-
-        let out_dir = dir.join("out");
-        fs::create_dir_all(&out_dir).map_err(|e| format!("Failed to create extract dir: {e}"))?;
-
-        let rar_path = rar_file
-            .to_str()
-            .ok_or_else(|| "Temp RAR path is not valid UTF-8".to_string())?;
-        let out_path = out_dir
-            .to_str()
-            .ok_or_else(|| "Temp extract path is not valid UTF-8".to_string())?;
-        rar::Archive::extract_all(rar_path, out_path, "")
-            .map_err(|e| format!("Invalid RAR archive: {e}"))?;
-
-        read_rar_entry_inside(&out_dir, entry_name)
-    })();
-
-    // 无论成败都清理临时目录
-    let _ = fs::remove_dir_all(&dir);
-    result
+    // 流式读取（rars 解码期按声明 + 实际输出拦截；take 硬上限兜底防预算异常）
+    let reader = archive
+        .open_member(index, rar_read_options())
+        .map_err(|e| {
+            format!(
+                "Failed to read entry '{entry_name}': {}",
+                format_rar_error(&e)
+            )
+        })?;
+    let mut buf = Vec::new();
+    reader
+        .take(ARCHIVE_MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| {
+            format!(
+                "Failed to read entry '{entry_name}': {}",
+                format_rar_io_error(&e)
+            )
+        })?;
+    if buf.len() > ARCHIVE_MAX_ENTRY_BYTES as usize {
+        return Err(entry_limit_error(entry_name, buf.len() as u64));
+    }
+    Ok(buf)
 }
 
 /// rarEntryBytes — 无 quickjs feature 时的回退桩
 #[cfg(not(feature = "quickjs"))]
 pub fn rar_entry_bytes(_rar_bytes: &[u8], _entry_name: &str) -> Result<Vec<u8>, String> {
-    Err("[ERROR] RAR entry reading requires 'quickjs' feature (rar crate)".to_string())
+    Err("[ERROR] RAR entry reading requires 'quickjs' feature (rars)".to_string())
 }
 
 /// unArchiveFile(archivePath, outputPath?) — 通用解压（自动检测格式）
@@ -1638,7 +1578,8 @@ mod tests {
     }
 
     // ============================================================
-    // RAR5 头部构造辅助（仅用于预扫描限额测试；CRC 不被预扫描校验）
+    // RAR5 头部构造辅助（限额回归测试用合成归档；[2026-12-27] rars 校验
+    // 块头 CRC32，夹具必须计算真实 CRC——旧预扫描不校验故曾置 0）
     // ============================================================
 
     fn rar5_vint(mut n: u64) -> Vec<u8> {
@@ -1655,6 +1596,26 @@ mod tests {
         }
     }
 
+    /// 标准 CRC-32（IEEE 802.3，反射多项式 0xEDB88320，与 zlib.crc32 同口径；
+    /// 测试专用最小实现，避免为夹具引入额外依赖）
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// 构造 RAR5 块：CRC32(4B LE) + vint(HeaderSize) + vint(type) + vint(flags)
+    /// [+ vint(DataSize)] + body；CRC 覆盖范围为 CRC 字段之后的全部字节
+    /// （与 rars `validate_block_header_crc` 的 `crc32(&header[4..])` 一致）
     fn rar5_block(header_type: u64, flags: u64, body: &[u8], data_size: Option<u64>) -> Vec<u8> {
         let mut head = rar5_vint(header_type);
         head.extend_from_slice(&rar5_vint(flags));
@@ -1662,15 +1623,19 @@ mod tests {
             head.extend_from_slice(&rar5_vint(size));
         }
         head.extend_from_slice(body);
-        let mut out = vec![0u8; 4]; // CRC32 置 0（预扫描不校验）
-        out.extend_from_slice(&rar5_vint(head.len() as u64));
-        out.extend_from_slice(&head);
+        let mut payload = rar5_vint(head.len() as u64);
+        payload.extend_from_slice(&head);
+        let mut out = crc32(&payload).to_le_bytes().to_vec();
+        out.extend_from_slice(&payload);
         out
     }
 
+    /// RAR5 归档签名（测试构造辅助；生产代码已由 rars 内部处理签名识别）
+    const RAR5_SIG: [u8; 8] = *b"Rar!\x1a\x07\x01\x00";
+
     /// 构造最小 RAR5 归档：`entries` 为（条目名, 声明解压后大小），数据区长度为 0
     fn build_rar5_fixture(entries: &[(&str, u64)]) -> Vec<u8> {
-        let mut out = RAR5_SIGNATURE.to_vec();
+        let mut out = RAR5_SIG.to_vec();
         out.extend_from_slice(&rar5_block(1, 0, &rar5_vint(0), None)); // 主头
         for (name, declared_unpacked) in entries {
             let mut body = rar5_vint(0); // file flags：无 mtime/CRC
@@ -1686,17 +1651,38 @@ mod tests {
         out
     }
 
+    /// 构造带数据区的 RAR5 STORE 文件块（重名条目测试用）
+    ///
+    /// file header body 布局与 [`build_rar5_fixture`] 相同；flags 含 `HFL_DATA`
+    /// （0x0002）故块头带 DataSize vint，数据字节紧随整个块头之后（rars 的
+    /// `data_start = offset + disk_header_len`，STORE 成员直读 `data_range`，
+    /// 数据区不计入块头 CRC32——CRC 只覆盖 vint(HeaderSize)+头部体）。
+    fn rar5_file_block_with_data(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut body = rar5_vint(0); // file flags：无 mtime/CRC/目录标记
+        body.extend_from_slice(&rar5_vint(data.len() as u64)); // unpacked size = 实际数据长度
+        body.extend_from_slice(&rar5_vint(0x20)); // attributes
+        body.extend_from_slice(&rar5_vint(0)); // compression info（store）
+        body.extend_from_slice(&rar5_vint(1)); // host os
+        body.extend_from_slice(&rar5_vint(name.len() as u64));
+        body.extend_from_slice(name.as_bytes());
+        let mut block = rar5_block(2, 0x0002, &body, Some(data.len() as u64));
+        block.extend_from_slice(data); // 数据区：紧随整个块头
+        block
+    }
+
     #[test]
-    fn test_scan_rar5_rejects_oversized_entry() {
-        // P3-1 回归锁：声明解压后大小超过单条目上限 → 预扫描即拒绝
+    #[cfg(feature = "quickjs")]
+    fn test_rar_entry_bytes_rejects_oversized_entry() {
+        // P3-1 回归锁：声明解压后大小超过单条目上限 → 枚举校验即拒绝（读数据前）
         let fixture = build_rar5_fixture(&[("big.bin", ARCHIVE_MAX_ENTRY_BYTES + 1)]);
-        let err = scan_rar5_entry_names(&fixture).unwrap_err();
+        let err = rar_entry_bytes(&fixture, "big.bin").unwrap_err();
         assert!(err.contains("单条目上限"), "err = {err}");
     }
 
     #[test]
-    fn test_scan_rar5_rejects_oversized_total() {
-        // P3-1 回归锁：多条各自未超限、累计超过 512MB 总量 → 预扫描拒绝
+    #[cfg(feature = "quickjs")]
+    fn test_rar_entry_bytes_rejects_oversized_total() {
+        // P3-1 回归锁：多条各自未超限、累计超过 512MB 总量 → 枚举校验拒绝
         let per_entry = ARCHIVE_MAX_ENTRY_BYTES; // 恰好等于单条目上限（允许）
         let count = (ARCHIVE_MAX_TOTAL_BYTES / per_entry + 1) as usize;
         let entries: Vec<(String, u64)> = (0..count)
@@ -1707,14 +1693,30 @@ mod tests {
             .map(|(name, size)| (name.as_str(), *size))
             .collect();
         let fixture = build_rar5_fixture(&refs);
-        let err = scan_rar5_entry_names(&fixture).unwrap_err();
+        let err = rar_entry_bytes(&fixture, "part-0.bin").unwrap_err();
         assert!(err.contains("总量上限"), "err = {err}");
     }
 
     #[test]
     #[cfg(feature = "quickjs")]
-    fn test_unrar_file_streaming_scan_rejects_oversized_entry() {
-        // P3-1：unrar_file 走流式预扫描，超限归档必须在创建输出目录前拒绝
+    fn test_rar_entry_bytes_duplicate_name_last_wins() {
+        // 行为固定：归档内出现两个同名条目时，rar_entry_bytes 取**排在后面**
+        // 且有数据的那个（与旧 rar 0.4 行为一致——旧实现按序落盘相互覆盖，
+        // 最终读到的是最后一次写出的内容；见 rar_entry_bytes 匹配注释）
+        let mut archive = RAR5_SIG.to_vec();
+        archive.extend_from_slice(&rar5_block(1, 0, &rar5_vint(0), None)); // 主头
+        archive.extend_from_slice(&rar5_file_block_with_data("dup.txt", b"first content"));
+        archive.extend_from_slice(&rar5_file_block_with_data("dup.txt", b"second content"));
+        archive.extend_from_slice(&rar5_block(5, 0, &rar5_vint(0), None)); // 结束块
+
+        let got = rar_entry_bytes(&archive, "dup.txt").unwrap();
+        assert_eq!(got, b"second content", "重名条目应取最后一个有数据者");
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_rejects_oversized_entry() {
+        // P3-1：unrar_file 走枚举预校验，超限归档必须在创建输出目录前拒绝
         let dir = std::env::temp_dir().join(format!("legado_rar_bomb_{}", uuid()));
         fs::create_dir_all(&dir).unwrap();
         let rar_path = dir.join("bomb.rar");
@@ -1728,8 +1730,285 @@ mod tests {
         let err =
             unrar_file(rar_path.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
         assert!(err.contains("单条目上限"), "err = {err}");
-        assert!(!out_dir.exists(), "预扫描拒绝时不应创建输出目录");
+        assert!(!out_dir.exists(), "枚举校验拒绝时不应创建输出目录");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_rejects_oversized_total() {
+        // P3-1：unrar_file 枚举预校验按声明大小累计总量，超过 512MB 即在
+        // 创建输出目录之前拒绝（与 test_rar_entry_bytes_rejects_oversized_total
+        // 同口径；单条目超限见 test_unrar_file_rejects_oversized_entry）
+        let per_entry = ARCHIVE_MAX_ENTRY_BYTES; // 恰好等于单条目上限（允许）
+        let count = (ARCHIVE_MAX_TOTAL_BYTES / per_entry + 1) as usize;
+        let entries: Vec<(String, u64)> = (0..count)
+            .map(|i| (format!("part-{i}.bin"), per_entry))
+            .collect();
+        let refs: Vec<(&str, u64)> = entries
+            .iter()
+            .map(|(name, size)| (name.as_str(), *size))
+            .collect();
+
+        let dir = std::env::temp_dir().join(format!("legado_rar_total_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let rar_path = dir.join("total.rar");
+        fs::write(&rar_path, build_rar5_fixture(&refs)).unwrap();
+
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(rar_path.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(err.contains("总量上限"), "err = {err}");
+        // 枚举阶段即拒绝：输出目录未创建，自然不残留任何超限文件
+        assert!(!out_dir.exists(), "总量超限拒绝时不应创建输出目录");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ============================================================
+    // RAR 夹具测试（[2026-12-27] rar → rars；夹具复制自 legado-book
+    // tests/fixtures/，覆盖旧 rar 0.4 不具备的 RAR4/压缩/固实/加密面）
+    // ============================================================
+
+    /// 把 `tests/fixtures/rar/` 下的 RAR 夹具复制到测试临时目录
+    fn copy_rar_fixture(dir: &Path, name: &str) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("rar")
+            .join(name);
+        let dst = dir.join(name);
+        fs::copy(&src, &dst).unwrap_or_else(|e| panic!("复制夹具失败 [{}]: {e}", src.display()));
+        dst
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_rar4_support() {
+        // RAR4 STORE（旧 rar 0.4 完全不支持 RAR4）
+        let dir = std::env::temp_dir().join(format!("legado_rar4_store_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar4_store.rar");
+        let out_dir = dir.join("out");
+        let result = unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap()));
+        assert!(result.is_ok(), "unrar_file failed: {:?}", result.err());
+        assert_eq!(
+            fs::read_to_string(out_dir.join("rar_normal.txt")).unwrap(),
+            "RAR 回归中文正文 rar regression\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR4 压缩（LZSS/PPMd）+ 传统编码中文文件名（成员名 `目录\中文书名.txt`
+        // 含 `\` 分隔与目录前缀，规范化后解压到 `目录/` 子目录）
+        let dir = std::env::temp_dir().join(format!("legado_rar4_comp_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar4_compressed.rar");
+        let out_dir = dir.join("out");
+        unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
+        let expected = "RAR4 压缩正文内容\n".repeat(80);
+        assert_eq!(
+            fs::read_to_string(out_dir.join("rar4_novel.txt")).unwrap(),
+            expected
+        );
+        assert!(out_dir.join("目录").is_dir(), "应创建 `目录` 子目录");
+        assert_eq!(
+            fs::read_to_string(out_dir.join("目录").join("中文书名.txt")).unwrap(),
+            expected
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR4 固实（共享历史解码）
+        let dir = std::env::temp_dir().join(format!("legado_rar4_solid_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar4_solid.rar");
+        let out_dir = dir.join("out");
+        unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
+        let shared = "RAR4 solid shared history 固实 ".repeat(40);
+        assert_eq!(
+            fs::read_to_string(out_dir.join("rar4_solid_novel.txt")).unwrap(),
+            format!("{shared} novel")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_rar5_store_compressed_solid() {
+        // RAR5 STORE 多条目（含二进制条目）
+        let dir = std::env::temp_dir().join(format!("legado_rar5_store_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_store.rar");
+        let out_dir = dir.join("out");
+        unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
+        assert_eq!(
+            fs::read_to_string(out_dir.join("novel.txt")).unwrap(),
+            "RAR5 store 测试内容\n"
+        );
+        // book.epub 位于子目录 sub/（夹具成员名为 `sub/book.epub`）
+        assert_eq!(
+            fs::read(out_dir.join("sub").join("book.epub")).unwrap(),
+            b"EPUB-RAR5-DATA"
+        );
+        assert!(out_dir.join("readme.md").exists());
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR5 压缩条目（成员名带 `目录/` 前缀，解压须创建子目录）
+        let dir = std::env::temp_dir().join(format!("legado_rar5_comp_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_compressed.rar");
+        let out_dir = dir.join("out");
+        unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
+        assert!(out_dir.join("目录").is_dir(), "应创建 `目录` 子目录");
+        assert_eq!(
+            fs::read_to_string(out_dir.join("目录").join("第一章.txt")).unwrap(),
+            "第一章 开始\n".repeat(120)
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("目录").join("第二部.epub")).unwrap(),
+            "compressed epub payload ".repeat(30)
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR5 固实（非固实前驱条目交错时仍须正确解码共享历史）
+        let dir = std::env::temp_dir().join(format!("legado_rar5_solid_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_solid.rar");
+        let out_dir = dir.join("out");
+        unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
+        let shared = "solid common prefix 固实压缩共享历史 ".repeat(40);
+        assert_eq!(
+            fs::read_to_string(out_dir.join("solid_novel.txt")).unwrap(),
+            format!("{shared} novel body")
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("solid_epub.epub")).unwrap(),
+            format!("{shared} epub body")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_rar_entry_bytes_rar4_cjk_and_compressed() {
+        // RAR4 压缩 + 传统中文文件名：内存直读（不再经临时文件中转）。
+        // 成员名 `目录\中文书名.txt` 含 `\` 分隔与目录前缀；按完整相对路径
+        // 匹配（请求侧 `目录/中文书名.txt` 规范化后与成员名对齐）。
+        let dir = std::env::temp_dir().join(format!("legado_rar4_mem_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar4_compressed.rar");
+        let bytes = fs::read(&archive).unwrap();
+        let expected = "RAR4 压缩正文内容\n".repeat(80);
+        assert_eq!(
+            rar_entry_bytes(&bytes, "目录/中文书名.txt").unwrap(),
+            expected.into_bytes()
+        );
+        // 仅 basename（缺目录前缀）不匹配——与旧实现的全路径语义一致
+        assert!(rar_entry_bytes(&bytes, "中文书名.txt").is_err());
+        // 不存在的条目应报错
+        assert!(rar_entry_bytes(&bytes, "no-such.txt").is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR5 压缩条目内存直读（成员名 `目录/第一章.txt`）
+        let dir = std::env::temp_dir().join(format!("legado_rar5_mem_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_compressed.rar");
+        let bytes = fs::read(&archive).unwrap();
+        assert_eq!(
+            rar_entry_bytes(&bytes, "目录/第一章.txt").unwrap(),
+            "第一章 开始\n".repeat(120).into_bytes()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_rar_entry_bytes_solid() {
+        // 固实归档单条目读取：rars 解码固实历史后仅返回目标条目内容
+        let dir = std::env::temp_dir().join(format!("legado_rar5_solid_mem_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_solid.rar");
+        let bytes = fs::read(&archive).unwrap();
+        let shared = "solid common prefix 固实压缩共享历史 ".repeat(40);
+        assert_eq!(
+            rar_entry_bytes(&bytes, "solid_novel.txt").unwrap(),
+            format!("{shared} novel body").into_bytes()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_encrypted_without_password() {
+        // 明文头 + 加密载荷：条目名可枚举，但 JS API 无密码参数，解压必须失败
+        // 且不留下半成品文件（错误文案含「加密/密码」）
+        let dir = std::env::temp_dir().join(format!("legado_rar_enc_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_encrypted.rar");
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(
+            err.contains("密码") || err.contains("加密"),
+            "无密码解压加密 RAR 应报密码/加密错误: {err}"
+        );
+        assert!(!out_dir.join("secret.txt").exists(), "失败不得留下半成品");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 头部加密：无密码在解析期即失败
+        let dir = std::env::temp_dir().join(format!("legado_rar_henc_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_header_encrypted.rar");
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(
+            err.contains("密码") || err.contains("加密"),
+            "加密头无密码应失败: {err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn test_unrar_file_rejects_unsafe_names_and_volumes() {
+        // 路径穿越条目：整包拒绝、不创建输出目录、越界文件不写出
+        let dir = std::env::temp_dir().join(format!("legado_rar_trav2_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_traversal.rar");
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(err.contains("条目名非法"), "err = {err}");
+        assert!(!out_dir.exists(), "拒绝时不应创建输出目录");
+        assert!(!dir.join("evil.txt").exists(), "越界条目不得写出");
+        // 读取侧对同一恶意归档同样整体拒绝
+        let bytes = fs::read(&archive).unwrap();
+        assert!(rar_entry_bytes(&bytes, "good.txt").is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        // 绝对路径条目：整体拒绝
+        let dir = std::env::temp_dir().join(format!("legado_rar_abs2_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_absolute.rar");
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(err.contains("条目名非法"), "err = {err}");
+        assert!(!out_dir.exists(), "拒绝时不应创建输出目录");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 分卷归档：unrarFile 与 rar_entry_bytes 两侧均明确拒绝
+        let dir = std::env::temp_dir().join(format!("legado_rar_vol_{}", uuid()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = copy_rar_fixture(&dir, "rar5_volume_part1.rar");
+        let out_dir = dir.join("out");
+        let err =
+            unrar_file(archive.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap_err();
+        assert!(err.contains("不支持分卷"), "err = {err}");
+        let bytes = fs::read(&archive).unwrap();
+        let err = rar_entry_bytes(&bytes, "anything.txt").unwrap_err();
+        assert!(err.contains("不支持分卷"), "err = {err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
