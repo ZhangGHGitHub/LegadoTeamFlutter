@@ -293,6 +293,9 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
     } catch (e) {
       _showError(AppStrings.groupReorderFailed(errorMessage(e)));
       await _loadGroups();
+      // [同步修复 | 20261227] 中途失败时可能已有部分分组写入了新顺序：
+      // 同样同步刷新书架侧，避免书架标签顺序停留在部分成功的旧状态。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     }
   }
 

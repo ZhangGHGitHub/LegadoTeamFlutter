@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart'
 
 import '../models/models.dart';
 import '../l10n/app_strings.dart';
+import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/explore/explore_show_notifier.dart';
 import '../providers/providers.dart';
 import '../widgets/app_scaffold.dart';
@@ -91,6 +92,10 @@ class _ExploreShowScreenState extends ConsumerState<ExploreShowScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppStrings.exploreShowAddedCount(added))),
       );
+      // [同步修复 | 20261227] 批量加书架改变了书架内容：同步刷新书架
+      // 通知器（沿用分组管理/书架管理页的既有做法），否则新加的书要等
+      // 下次书架刷新才可见。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

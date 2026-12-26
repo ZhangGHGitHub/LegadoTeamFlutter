@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart' hide Provider, ChangeNot
 
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
+import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/privacy/privacy_content_notifier.dart';
 import '../providers/providers.dart';
 import '../services/book_api.dart';
@@ -267,6 +268,12 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
 
       final api = ref.read(bookApiProvider);
       await api.updateBook(updated);
+
+      // [同步修复 | 20261227] 书名/作者/封面/简介已改变：同步刷新书架
+      // 通知器（沿用书架管理/分组管理页的既有做法）。放在保存单点即覆盖
+      // 全部调用方（详情页顶栏编辑图标、详情页菜单「编辑」等），否则
+      // 书架上仍显示旧信息。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
 
       // 重读隐私快照，让阅读记录/书签列表立即用新别名反查（否则上一轮
       // 快照会缓存到下次启动）。失败不阻断保存。

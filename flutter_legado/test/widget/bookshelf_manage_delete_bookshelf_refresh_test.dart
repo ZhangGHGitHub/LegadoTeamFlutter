@@ -8,8 +8,8 @@
 // （删除/移动分组/置顶/批量换源/单本删除）后调用
 // bookshelfNotifierProvider.notifier.refresh()（沿用分组管理页的既有做法）。
 //
-// 本用例钉住：管理页勾选删除一本书并返回书架后，该书不再显示在书架上，
-// 其余书籍不受影响。
+// 本文件钉住两条删除路径：① 底栏批量勾选删除；② 行内单本删除。管理页
+// 删除并返回书架后，该书不再显示在书架上，其余书籍不受影响。
 library;
 
 import 'package:flutter/material.dart';
@@ -99,6 +99,80 @@ void main() {
       find.text('幽灵书'),
       findsNothing,
       reason: '管理页删除后书架页不得再渲染幽灵书籍（修复前：仍显示）',
+    );
+    expect(find.text('留下的书'), findsOneWidget);
+    verify(() => api.deleteBook('book://ghost')).called(1);
+  });
+
+  testWidgets('管理页单本删除书籍后，书架页不再显示该书', (tester) async {
+    // [设置批6a-1] 列表布局：书籍行渲染书名字文本（断言对象）
+    SharedPreferences.setMockInitialValues({
+      'bookshelfLayoutPortrait': 0,
+      'bookshelf_layout_landscape': 0,
+    });
+    final api = MockRustApi();
+    // 模拟数据库：书籍可变，deleteBook 移除记录（getBooks 返回副本）
+    final db = <Book>[
+      const Book(bookUrl: 'book://ghost', name: '幽灵书', author: '作者甲'),
+      const Book(bookUrl: 'book://keep', name: '留下的书', author: '作者乙'),
+    ];
+    when(() => api.getBooks()).thenAnswer((_) async => List.of(db));
+    when(() => api.getBookGroups()).thenAnswer((_) async => <BookGroup>[]);
+    when(() => api.deleteBook(any())).thenAnswer((inv) async {
+      final url = inv.positionalArguments[0] as String;
+      db.removeWhere((b) => b.bookUrl == url);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [bookApiProvider.overrideWithValue(api)],
+        child: MaterialApp(
+          home: const BookshelfScreen(),
+          routes: {
+            // 与书架「更多 → 书架管理」菜单同一路由入口
+            AppRoutes.bookshelfManage: (_) => const BookshelfManageScreen(),
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('幽灵书'), findsOneWidget);
+
+    // 进入书架管理页：点「幽灵书」行的行内删除按钮（对标原版 item 内
+    // tv_delete）→ 对话框确认
+    Navigator.of(tester.element(find.byType(BookshelfScreen)))
+        .pushNamed(AppRoutes.bookshelfManage);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(AppStrings.delete).first);
+    await tester.pumpAndSettle();
+    // 对话框应点名待删的书（确认删的是「幽灵书」）
+    expect(
+      find.text(AppStrings.confirmDeleteBookNamed('幽灵书')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(AppStrings.delete),
+          )
+          .hitTestable(),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      db.map((b) => b.bookUrl),
+      ['book://keep'],
+      reason: '单本删除应已持久化到数据库侧',
+    );
+
+    // 返回书架页：已删的书不再显示，其余书不受影响
+    Navigator.of(tester.element(find.byType(BookshelfManageScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(
+      find.text('幽灵书'),
+      findsNothing,
+      reason: '单本删除后书架页不得再渲染该书（修复前：仍显示）',
     );
     expect(find.text('留下的书'), findsOneWidget);
     verify(() => api.deleteBook('book://ghost')).called(1);

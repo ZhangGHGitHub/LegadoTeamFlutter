@@ -120,6 +120,15 @@ extension _BookInfoLoad on _BookInfoScreenState {
             .any((b) => b.bookUrl == url);
         if (stillListedOnShelf) {
           if (mounted) {
+            // [同步修复 | 20261227] 先置终端错误态（沿用上方
+            // missingBookParams 的 ErrorView 做法），再提示并返回：
+            // 即使 maybePop 未成功（如本页是栈中唯一页面），页面也不会
+            // 继续显示删除前的旧数据。
+            setState(() {
+              _pageLoading = false;
+              _privacyResolved = true;
+              _loadError = AppStrings.bookNotExist;
+            });
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(AppStrings.bookNotExist)),
             );
@@ -127,6 +136,21 @@ extension _BookInfoLoad on _BookInfoScreenState {
           }
           return;
         }
+      }
+      // [同步修复 | 20261227] 纯 url 深链入口（路由 String 参数兼容分支，
+      // 不带 Book 对象）且 DB 无记录：书不存在（已删除/无效链接）。原行为
+      // book=null 令 _pageLoading 恒为 true、整页骨架无限加载；现改为
+      // 终端错误态「书籍不存在」。带 Book 对象的入口（搜索/发现/书架/
+      // 阅读器）不命中本分支，保持既有兜底渲染。
+      if (dbBook == null && widget.book == null) {
+        if (mounted) {
+          setState(() {
+            _pageLoading = false;
+            _privacyResolved = true;
+            _loadError = AppStrings.bookNotExist;
+          });
+        }
+        return;
       }
       // DB 有记录且未打 notShelf 位才视为已入书架（对标原版 inBookshelf；
       // 搜索/发现打开的在线书会以 notShelf 临时落库，不算在书架内）

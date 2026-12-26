@@ -13,6 +13,7 @@ import '../constants/pref_keys.dart';
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../providers/audio/audio_notifier.dart';
+import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/providers.dart';
 import '../utils/app_route_observer.dart';
 import '../utils/audio_skip_policy.dart';
@@ -1243,21 +1244,30 @@ class _AudioScreenState extends ConsumerState<AudioScreen> with RouteAware {
   }
 
   /// 换源（对标原版从听书页打开 ChangeBookSourceDialog）
-  void _openChangeSource() {
+  Future<void> _openChangeSource() async {
     final book = widget.book;
-    if (book != null) {
-      Navigator.pushNamed(context, AppRoutes.changeSource, arguments: book);
-      return;
+    final result = book != null
+        ? await Navigator.pushNamed(
+            context,
+            AppRoutes.changeSource,
+            arguments: book,
+          )
+        : await Navigator.pushNamed(
+            context,
+            AppRoutes.changeSource,
+            arguments: {
+              'bookUrl': widget.effectiveBookUrl,
+              'bookName': widget.effectiveBookName,
+              'currentSourceUrl': _origin,
+            },
+          );
+    if (!mounted) return;
+    // [同步修复 | 20261227] 换源成功（返回新 bookUrl）改变了书籍
+    // bookUrl/元数据：同步刷新书架通知器（对齐详情页换源流程与书架管理页
+    // 批量换源后的既有做法），否则书架上仍是旧书名/来源/封面。
+    if (result is String && result.isNotEmpty) {
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     }
-    Navigator.pushNamed(
-      context,
-      AppRoutes.changeSource,
-      arguments: {
-        'bookUrl': widget.effectiveBookUrl,
-        'bookName': widget.effectiveBookName,
-        'currentSourceUrl': _origin,
-      },
-    );
   }
 
   /// 登录（按 book.origin 定位书源后打开登录页）

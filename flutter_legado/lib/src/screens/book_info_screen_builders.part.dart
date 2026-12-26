@@ -2158,6 +2158,9 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     if (_inBookshelf) {
       try {
         await ref.read(bookApiProvider).updateBook(updated);
+        // [同步修复 | 20261227] 封面已更新：同步刷新书架侧（沿用书架
+        // 管理页的既有做法），否则书架上仍显示旧封面。
+        await ref.read(bookshelfNotifierProvider.notifier).refresh();
       } catch (e) {
         debugPrint('保存封面失败: $e');
       }
@@ -2414,6 +2417,9 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     // 对齐原版 upGroup：在架 saveBook；未在架且 groupId>0 则 addToBookshelf — Cursor UI
     if (_inBookshelf) {
       await ref.read(bookApiProvider).updateBook(updated);
+      // [同步修复 | 20261227] 分组成员已变化：同步刷新书架侧（沿用书架
+      // 管理/分组管理页的既有做法），否则书架分组 tab 的成员不更新。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     } else if (selected > 0) {
       // [F1-hunt F3 | 2026-09-24] 同 _toggleShelf：写库失败不得把本地
       // 状态翻成在架（假成功），改弹失败提示
@@ -2496,6 +2502,9 @@ extension _BookInfoBuilders on _BookInfoScreenState {
           context,
         ).showSnackBar(SnackBar(content: Text(AppStrings.pinned)));
       }
+      // [同步修复 | 20261227] 置顶改变了书架排序：同步刷新书架通知器
+      // （沿用书架管理页置顶后的既有做法），否则书架顺序不更新。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -2707,6 +2716,11 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     final newBookUrl = result is String ? result : null;
     // 换源成功后 bookUrl 会变化，需要用新 URL 替换当前详情页
     if (newBookUrl != null && newBookUrl.isNotEmpty) {
+      // [同步修复 | 20261227] 换源改变了书籍 bookUrl/元数据：同步刷新
+      // 书架通知器（沿用书架管理页批量换源后的既有做法），否则书架上
+      // 仍是旧书名/来源/封面。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
+      if (!mounted) return;
       Navigator.pushReplacementNamed(
         context,
         AppRoutes.bookInfo,
