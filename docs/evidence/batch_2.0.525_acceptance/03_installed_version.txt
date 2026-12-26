@@ -1,0 +1,16 @@
+# 安装与版本核验（2026-12-27，设备 MuMu Test测试 192.168.100.62:5555）
+# 冒烟脚本：scripts/emulator_smoke_test.ps1 -Device 192.168.100.62:5555 -SkipBuild -CheckUI
+# 结果：7/7 PASS，退出码 0（完整输出见 00_smoke_build_install.log）
+#   在线 / 复用 APK / 安装成功 / 已装版本与 pubspec 一致（2.0.525）/ 进程存活 /
+#   无崩溃日志 / 无历史崩溃弹窗 / UI 主界面正常（书架/发现/订阅/我的）
+--- 安装前（dumpsys package io.legado.flutter_legado）---
+versionCode=525  versionName=2.0.524
+lastUpdateTime=2026-12-27 04:42:27（上一版 2.0.524 补验安装）
+firstInstallTime=2026-11-19 08:20:16
+--- 安装后 ---
+versionCode=526  versionName=2.0.525   ← 与 pubspec / aapt 一致
+lastUpdateTime=2026-12-27 05:06:35     ← 已更新（设备钟；宿主机同期 05:06:20，偏差约 15s）
+firstInstallTime=2026-11-19 08:20:16   ← 未变（覆盖安装、数据保留、未卸载）
+--- 判定 ---
+版本号本身已变化（524→525），且 lastUpdateTime 更新，双重确认装上了含修复 ad9e0ba758
+的新包（仓库最新 623c17d81d = 修复之上的文档更正，构建自当前工作区）。

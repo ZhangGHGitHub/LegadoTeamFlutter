@@ -1,0 +1,24 @@
+# B 项关键证据：canReName 书源改名保存后 U7 刷新的 logcat（flutter 标签过滤）
+# 时间线（设备钟）：编辑页改名「验收改名乙」保存 → 详情页 _reload()：
+#   首屏就绪 4ms name=验收改名乙（DB 新值上屏，chapters=1 已缓存）
+#   → U7 后台 info 刷新 59ms（书源=QA网络-临时允许改名源，ruleBookInfo.canReName="允许" 已配置
+#     → 门控放行，用书源解析值覆盖；站点日志宿主机钟 05:13:36 GET /book/2.html 200，返回原名 QA测试书二）
+#   → 全量完成 71ms → 停留 13s 后详情页显示 QA测试书二（被改回）✓
+#   DB 复核：books 书二行 name 回写为 QA测试书二；书一行仍为 验收改名甲（基本UTF8 源未配置 canReName，门控保留）
+# 附带：改名别名登记（SharedPreferences privacy_record_aliases_v1）新增 3 条（A 手动改名 1 条、
+#   B 手动改名 1 条、B 隐式 U7 改名 1 条「验收改名乙→/book/2.html」）——修复设计保留的别名登记逻辑，
+#   清理阶段按先例不触碰 shared_prefs，仅登记。
+12-27 05:14:02.964  3373  3373 I ImeTracker: io.legado.flutter_legado:6bca348e: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false
+12-27 05:14:02.968   836  1614 I ImeTracker: io.legado.flutter_legado:6bca348e: onCancelled at PHASE_WM_POST_LAYOUT_NOTIFY_CONTROLS_CHANGED
+12-27 05:14:02.978   836  1699 D CoreBackPreview: Window{eca433f u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@cdeace1, mPriority=0, mIsAnimationCallback=true, mOverrideBehavior=0}
+12-27 05:14:03.085  3373  3373 I ImeTracker: io.legado.flutter_legado:6bca348e: onShown
+12-27 05:14:03.086   836  1699 I ImeTracker: io.legado.flutter_legado:6bca348e: setFinished on previously finished token at PHASE_NOT_SET with STATUS_SUCCESS
+12-27 05:14:10.362  3373  3373 I ImeTracker: io.legado.flutter_legado:cd0cd0e9: onRequestHide at ORIGIN_CLIENT reason HIDE_SOFT_INPUT fromUser false
+12-27 05:14:10.362   836  3333 D CoreBackPreview: Window{eca433f u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@a4a8d84, mPriority=0, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-27 05:14:10.365  3373  3373 I flutter : [BookInfo] 首屏就绪 4ms name=验收改名乙 chapters=1 tocLoading=false
+12-27 05:14:10.425  3373  3373 I flutter : [BookInfo] U7 后台 info 刷新 59ms
+12-27 05:14:10.432  3373  3373 I flutter : [BookInfo] 全量完成 71ms
+12-27 05:14:10.521  1530  1530 I ImeTracker: io.legado.flutter_legado:cd0cd0e9: onHidden
+12-27 05:14:26.133  3373  3373 I .flutter_legado: type=1400 audit(0.0:377): avc:  denied  { call } for  scontext=u:r:zygote:s0 tcontext=u:r:shell:s0 tclass=binder permissive=1 app=io.legado.flutter_legado
+12-27 05:14:34.461  4118  4118 F DEBUG   : Cmdline: grep -o flutter.privacy_record_aliases_v1[^<]* shared_prefs/FlutterSharedPreferences.xml
+12-27 05:14:34.445  4115  4115 I grep    : type=1400 audit(0.0:391): avc:  denied  { search } for  name="tombstones" dev="sdc3" ino=7340033 scontext=u:r:runas_app:s0:c71,c256,c512,c768 tcontext=u:object_r:tombstone_data_file:s0 tclass=dir permissive=1 app=io.legado.flutter_legado

@@ -1,0 +1,123 @@
+# 清理执行记录（2026-12-27，2.0.525 设备验证批次 ad9e0ba758）：各操作的核验输出汇总
+# 命令均可复现：adb -s 192.168.100.62:5555（MuMu Test测试，应用 io.legado.flutter_legado 2.0.525/526 debug 含 ad9e0ba758）
+# 时间锚点（宿主机钟，dump/证据文件 mtime）：删书 UI 序列 dump_50-55 于 05:17-05:18（证据 24 mtime 05:18）；
+#   删源 UI 序列 dump_56-58 于 05:18（证据 25 mtime 05:18）；残留表精确 DELETE 与双服务停止 05:18-05:19；
+#   日志存档 26b/26c mtime 05:19；终复核重启冒烟 05:19 后（设备钟 legado.db mtime 05:19 = 启动时 threadCount 自动同步写入）。
+# 全程约束遵守：未清除应用数据、未卸载应用、未修改应用源码与测试网站既有文件；
+#   DB 操作均为只读普查或精确 DELETE，且只删除了本次验证自己加入的测试数据。
+
+== 1. 删除验证中加入书架的书籍（2 本：验收改名甲 / QA测试书二）==
+操作（UI，约 05:17-05:18）：书架 → 更多菜单 (1020,168) → 书架管理 (684,1494) →
+  首行删除按钮 (948,410)（dump_50_manage：两行删除按钮 [888,350][1008,470] / [888,644][1008,764]）→
+  确认框「删除书籍 / 确定要删除《验收改名甲》吗？」→「删除」(773,1131)（dump_51_del1_confirm）；
+  删后书二行上移，按旧坐标 (948,704) 一次点按落空 → 重新 dump 定位新位置 (948,413)（dump_52）→
+  确认框「删除书籍 / 确定要删除《QA测试书二》吗？」→「删除」(773,1134)（dump_53_del2）。
+UI 核验（dump_54_manage_empty / dump_55_shelf_empty，证据 24）：
+  - 管理页为空态「书架为空 / 请先在书架添加书籍」；
+  - 返回书架：空态「书架还空着，先去搜索书籍或从发现里添加吧！」，无任何 QA 残留节点
+    （终复核重启后 dump_final_restart 复认：「书架还空着」×1，QA测试书/验收改名/书籍不存在 均 0）。
+DB：books → 0；chapters → 0（**章节行随 UI 删书联动清理**，无 chapters 孤儿，与 523/524 主体验收/补验观察一致）。
+readRecord / readRecordDaily / cached_chapters 孤儿行见 §3 精确删除。
+附带事故登记（零副作用）：删首本后次本行上移致一次坐标点按落空，重新 dump 定位后成功（§4.4 之外的
+  清理阶段操作事故，与既往「行移位需重 dump」模式一致）。
+
+== 2. 删除全部测试书源（2 个 = QA网络-基本UTF8 + QA网络-临时允许改名源）==
+操作（UI，约 05:18）：书源管理 → 底栏「全选」(252,1795) → 顶栏「全选（2/2）」（dump_56_allsel）→
+  「删除」(825,1796) → 确认框「删除书源 / 确定要删除选中的 2 个书源吗？」→「删除」(780,1152)（dump_57_srcdel_confirm）。
+UI 核验（dump_58_srcdel_done，证据 25）：列表「暂无书源」（副文案「点击右上角菜单『新建书源』新建，或导入书源」）
+  + SnackBar「已删除所选书源」+ 底栏「全选（0/0）」。
+DB：book_sources → 0；book_groups → 0（导入书源的分组标签「QA网络测试」「QA临时测试」随书源删除消失，
+  与 523/524 补验清理观察一致）。
+注：临时源「QA网络-临时允许改名源」（B 项仓库外构造、经宿主机 18932 静态服务供给网络导入）已包含在
+  本次 2 源删除内；其宿主机 JSON 文件位于仓库之外临时目录（见 §6）。
+
+== 3. 残留表普查与精确删除（先只读普查，后逐表精确 DELETE）==
+初查（只读普查，35 表）发现的本次验证残留 → 清理后复核值（终复核全表普查复认，见 §9）：
+  readRecord       2 行 → 0
+    （孤儿行：/book/1.html 第1章、/book/2.html 第1章阅读记录——A/B 项为使 U7 分支条件成立
+      （章节已缓存）经阅读器往返产生；UI 删书不清理阅读记录，与 523/524 既往清理观察一致）
+  readRecordDaily  1 行 → 0（date=2026-12-27，全部来自本次测试书阅读会话）
+  cached_chapters  3 行 → 0（/book/1.html 第1/2章 + /book/2.html 第1章——阅读器会话缓存；
+    UI 删书时 chapters 联动清理但 cached_chapters 不联动，与既往残留模式一致）
+  search_keywords  1 行 → 0（word=QA，本次验证搜索历史）
+  caches           3 行 → 1 行
+    删除：config:searchScope、config:searchGroup（B 项「搜索范围」仅勾选临时源的选择残留）；
+    保留：config:threadCount（应用自管配置，启动自动同步写入，非测试数据——本次终复核重启后该行仍在，
+          设备钟 legado.db mtime 05:19 即该次写入）
+  highlights=0、bookmarks=0、book_source_check_states=0（本次未产生，普查确认）
+删除方式：run-as sqlite3 精确条件 DELETE（沿用既往清理先例「孤儿行按精确条件 DELETE」）。
+  引号方案：设备侧双引号包整条 SQL、SQL 内字面量用单引号（过程登记：一次 LIKE "%…%" 双引号误用被
+  设备 shell 剥引号报语法错误——报告 §4.4 事故③，纠正后复核成功，失败尝试零副作用）。
+  应用全程未停止（DELETE 时 pid 3373 运行中）、未清数据。
+  各 DELETE 的 changes() 实测：readRecord=2、readRecordDaily=1、cached_chapters=3、
+  search_keywords=1、caches=2，与普查值逐一对账一致。
+highlight_tag_rules 1 行**保留未触碰**：「验收高亮组」为既有残留（非本次批次产生——本次验证未做
+  任何高亮/标签规则操作），按「未触碰项」原则如实登记（与 523 §3、524 主体验收/补验登记一致），留待后续处置。
+
+== 4. 改名别名登记副作用 → 应用随删书自动清理（本次新观察，非 QA 操作）==
+会话中登记的别名（SharedPreferences flutter.privacy_record_aliases_v1，修复设计保留的 _recordRenameAlias
+  逻辑，报告 §4.3 已登记）共 3 条：
+  - A 项手动改名 1 条（QA测试书一/QA作者甲 → /book/1.html）
+  - B 项手动改名 1 条（QA测试书二/QA作者乙 → /book/2.html）
+  - B 项隐式 U7 改名 1 条（验收改名乙 → /book/2.html）
+  （A 项 U7 刷新因门控保留本地值 before==after，未登记——与「隐式改名仅在书源显式配置 canReName 时
+    仍可能发生」设计一致。）
+终态核验（清理后）：run-as 拉取 shared_prefs/FlutterSharedPreferences.xml（9,355 字节、111 个键）→
+  键 flutter.privacy_record_aliases_v1 **不存在**（0 条残留）。
+原因（只读代码核查，非 QA 触碰）：应用删书路径按 bookUrl 自动清理别名——
+  bookshelf_manage_notifier.dart:67-71 与 bookshelf_manage_screen.dart:632 调用
+  PrivacyRecordAliasStore.removeByBookUrl；privacy_record_alias_store.dart:143-145 在过滤后列表为空时
+  直接 prefs.remove(key) 删除整个键。本次两书均经 UI 书架管理删除 → 3 条别名全部被应用自身清理、键随之删除。
+结论：SharedPreferences 无本次验证残留；QA 未手工触碰 shared_prefs（与既往先例口径一致，且应用自清
+  使其无需干预）。该行为符合「审查 P2-3」设计意图（别名只为阅读记录/书签旧键服务，已删书无锚定对象
+  即应删除），登记为观察项（非缺陷）。
+
+== 5. 测试网站与临时静态服务进程与端口 ==
+后台任务停止（TaskStop ×2，均 status: killed）：
+  - 测试网站 exec_04ea14a5-e413-4bde-9b12-5e94087d1cc6（python -X utf8 test_site_server.py --port 18931）
+  - 临时静态服务 exec_93917b81-18e9-4657-9679-5e872af22452（python -m http.server 18932 --directory qa_rename_serve）
+adb reverse --remove tcp:18931 / tcp:18932 均退出码 0；reverse --list 空。
+端口释放核验：netstat 无 LISTENING 条目（仅余 1 条本机探测 TIME_WAIT 客户端瞬态套接字，自动消失，
+  非服务占用）；curl 探测两端口均 000（连接拒绝）→ **端口释放确证**（与 523/524 补验同模式）。
+
+== 6. QA 夹具与设备/宿主机文件 ==
+设备文件（均已 rm 并复核）：
+  - /sdcard/Download/qa_cover_525.png（C 项本地封面夹具，74 字节最小合法 PNG，推入供系统文件选择器选取）→ 已删；
+  - /sdcard/ui.xml（本会话 uiautomator dump 产物；终复核 dump 再生成一次）→ 再 rm，复核「No such file or directory」；
+  - /sdcard 今日日期 PNG 扫描为零（本次全部截图经 exec-out 直存宿主机证据目录）；
+  - 旧批次（523/524）遗留 /sdcard 文件未触碰（先例口径：只清本会话产物）。
+应用私有目录：
+  - files/custom_covers/cover_2ae29aa273bf172a.png（C 项选图后应用复制入自有目录的产物；删书后成孤儿）
+    → run-as rm 已删，custom_covers/ 目录现为空。登记与补验先例的差别：该文件为本次验证 C 项直接产生的
+    复制产物（非应用既有文件），按「只清本会话产物」口径删除；私有目录其他既有文件未触碰。
+宿主机文件：临时书源 JSON（qa_rename_tmp.json）与 qa_helper 工作目录位于
+  C:/Users/admin/AppData/Local/Temp/qa_helper/（仓库之外，不入 git），按先例保留。
+
+== 7. 日志存档（服务停止后原样复制）==
+  - 26b_site_log_full.txt：测试网站日志全文（正文 30 行 + 头部说明；原文件 site_525.log，mtime 05:19）。
+    锚点核验齐全：SERVE /sources.json sources=11（导入拉取）、GET /search/utf8?q=QA（A/B 搜索）、
+    GET /book/1.html（A 项重启后 U7 与 C 项各轮刷新）、GET /book/2.html（B 项 U7 刷回）；
+    最后条目 05:17:12（宿主机钟）= C 项重进详情 U7 拉取，与报告 §5.3 logcat 05:17:45（设备钟，+33s 漂移）对应。
+  - 26c_tmpserve_log.txt：临时静态服务日志（正文 2 行：05:11:38 / 05:11:53 GET /qa_rename_tmp.json 200
+    —— B 项网络导入隧道两次拉取确证）。
+
+== 8. 误建检查与应用数据目录完整性 ==
+误建检查：应用 HOME（run-as ls .）无 stray legado.db（「No such file or directory」）。
+app_flutter/ 完好：legado.db 360,448B + legado.db-shm 32,768B + legado.db-wal 0B（checkpoint 正常），
+  mtime 05:19（设备钟）= 终复核重启时 threadCount 自动同步写入；flutter_assets/、backup/、archive_import/
+  等既有目录未受影响。
+
+== 9. 终复核重启冒烟 + DB 全表普查 ==
+am force-stop → monkey 重启 → 新 pid 5598 → 约 8s 后书架 dump：
+  空态「书架还空着，先去搜索书籍或从发现里添加吧！」×1；QA 残留节点（QA测试书/验收改名/书籍不存在）全 0；
+  底部导航完整（书架|Tab 2 of 5 等）。
+crash_log.txt 不存在（无崩溃）。
+重启后 DB 全表普查（35 表）：非零仅 caches=1（config:threadCount，应用自管）与
+  highlight_tag_rules=1（既有行，见 §3），其余 33 表全 0 —— **与导入前干净基线（报告 §2.1）完全一致**。
+
+== 10. 未触碰项与约束遵守 ==
+未触碰：highlight_tag_rules 既有行（非本次产生）；/sdcard 旧批次遗留文件；shared_prefs（未手工触碰，
+  别名经应用删书路径自清，见 §4）；应用私有目录其他既有文件；scripts/booksource_test_site/ 既有文件
+  （全程只读）；应用源码（全程只读）。
+约束遵守：未清除应用数据、未卸载应用；DB 操作均为只读普查或精确 DELETE，只删除本次验证自产测试数据；
+  临时书源 JSON 在仓库之外（宿主机临时目录，不入 git）。

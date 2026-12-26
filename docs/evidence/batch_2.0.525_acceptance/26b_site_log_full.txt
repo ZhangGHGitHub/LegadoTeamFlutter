@@ -1,0 +1,37 @@
+# 测试网站完整访问日志归档（test_site_server.py --port 18931，宿主机后台任务运行期全量 stdout/stderr；
+# 原文件 C:/Users/admin/AppData/Local/Temp/qa_helper/site_525.log，清理阶段停止网站后原样复制）
+# 关键锚点（宿主机钟）：05:06:37 guest 隧道探测 GET / 200；05:07:27 SERVE /sources.json sources=11（11 源网络导入拉取）；
+#   05:08:29 GET /search/utf8?q=QA 200（A 项搜索）；05:08:39/05:09:28 /book/1.html 200（A 项详情打开/保存后刷新）；
+#   05:10:46 /book/1.html 200（A 项重启后 U7 刷新——书源返回原名，门控保留本地值）；
+#   05:11:38/05:11:53 见 26c（临时书源 JSON 拉取）；05:13:00/05:13:17/05:13:36 /book/2.html 200（B 项详情/阅读器/保存后 U7 刷回）。
+# ------------------------------------------------------------
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[05:06:37] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[QA-SITE 05:07:27] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[05:07:27] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[05:08:29] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[05:08:39] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:08:39] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:09:28] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:09:28] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:10:20] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:10:20] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:10:20] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[05:10:20] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[05:10:20] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[05:10:25] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:10:46] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:12:51] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[05:13:00] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[05:13:00] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[05:13:11] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[05:13:11] 127.0.0.1 "GET /chapter/3.html HTTP/1.1" 200 -
+[05:13:17] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[05:13:36] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[05:14:45] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:15:10] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[05:15:54] 127.0.0.1 "GET /search/utf8?q=%E9%AA%8C%E6%94%B6%E6%94%B9%E5%90%8D%E7%94%B2 HTTP/1.1" 200 -
+[05:15:54] 127.0.0.1 "GET /search/utf8?q=%E9%AA%8C%E6%94%B6%E6%94%B9%E5%90%8D%E7%94%B2 HTTP/1.1" 200 -
+[05:17:12] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -

@@ -1,0 +1,13 @@
+# A 项关键证据：强制停止重启后打开详情页的 logcat（flutter 标签过滤）
+# 时间线：force-stop → monkey 重启（新 pid 3373）→ 书架显示「验收改名甲」→ 长按封面 800ms 进详情页
+# → 首屏就绪（DB 新书名上屏，chapters=2 已缓存）→ U7 后台 info 刷新 118ms（实际经网络拉取
+# 书源详情页，站点日志 05:10:46 GET /book/1.html 200——书源返回的原名仍是「QA测试书一」）
+# → 全量完成 190ms → 停留 12s 后详情页与 DB 仍为「验收改名甲/验收作者甲」（门控保留本地值，未覆盖）
+# 注：设备钟与宿主机钟偏差随时间漂移（约 +15s 至 +33s），logcat 为设备钟、站点日志为宿主机钟。
+# ------------------------------------------------------------
+12-27 05:11:19.714  3373  3373 I flutter : [BookInfo] 首屏就绪 40ms name=验收改名甲 chapters=2 tocLoading=false
+12-27 05:11:19.835  3373  3373 I flutter : [BookInfo] U7 后台 info 刷新 118ms
+12-27 05:11:19.864  3373  3373 I flutter : [BookInfo] 全量完成 190ms
+12-27 05:11:33.162  3373  3378 W .flutter_legado: Accessing hidden method Landroid/view/accessibility/AccessibilityNodeInfo;->setChecked(I)V (blocked, linking, denied)
+12-27 05:11:33.163  3373  3378 W .flutter_legado: Accessing hidden method Landroid/view/accessibility/AccessibilityNodeInfo;->setChecked(I)V (blocked, linking, denied)
+12-27 05:11:33.163  3373  3378 W .flutter_legado: Accessing hidden method Landroid/view/accessibility/AccessibilityNodeInfo;->setExpandedState(I)V (blocked, linking, denied)

@@ -1,0 +1,15 @@
+# 构建产物核验（2026-12-27 05:05 宿主机钟）
+# 构建命令：flutter_legado/ 内 CARGO_BUILD_JOBS=4 flutter build apk --debug（前台单条，一次成功）
+- Gradle assembleDebug：32.1s，BUILD_EXIT=0（无超时重跑）
+- 构建日志 cargo/rustc 匹配次数：0（grep -ciE 'cargo|rustc' 实测——Rust 未重编，与任务说明一致）
+- 产物：flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+  大小 335,709,700 字节，mtime 2026-12-27 05:05:27（宿主机钟）
+- aapt dump badging（build-tools/36.1.0）：
+  package: name='io.legado.flutter_legado' versionCode='526' versionName='2.0.525'
+  sdkVersion:'24' targetSdkVersion:'36' compileSdkVersion='36'
+- GradleDaemon 清理：检出命令行含 GradleDaemon 的 java 进程 1 个（PID 92644）→ Stop-Process -Force
+  → 清理后计数 0
+- 模拟器时序：构建前 shutdown（errcode 0，轮询至 is_process_started=false）→ 构建 →
+  GradleDaemon 清理 → launch（errcode 0，4 次轮询至 is_android_started=true / start_finished）→
+  ip addr show → wlan0 192.168.100.62/24 → adb connect → sys.boot_completed=1、id 非 root
+- 构建完成后未再运行任何构建命令。

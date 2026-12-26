@@ -1,0 +1,6 @@
+# 临时静态服务访问日志归档（python -m http.server 18932 --directory qa_rename_serve，宿主机后台任务；
+# 用途：供给 B 项仓库外临时 canReName 书源 JSON http://127.0.0.1:18932/qa_rename_tmp.json 网络导入；
+# 原文件 C:/Users/admin/AppData/Local/Temp/qa_helper/tmpserve_525.log，清理阶段停止服务后原样复制）
+# ------------------------------------------------------------
+::ffff:127.0.0.1 - - [27/Dec/2026 05:11:38] "GET /qa_rename_tmp.json HTTP/1.1" 200 -
+::ffff:127.0.0.1 - - [27/Dec/2026 05:11:53] "GET /qa_rename_tmp.json HTTP/1.1" 200 -
