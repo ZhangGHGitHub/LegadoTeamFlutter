@@ -81,8 +81,9 @@ pub fn import_zip_file(zip_path: &str, output_dir: &str) -> ArchiveImportResult 
 ///
 /// 解压 RAR 文件（支持加密），提取其中的书籍文件到指定输出目录。
 ///
-/// [批32] 与 zip/7z 同口径限额与路径安全（fail-closed）；Android/iOS 仍为
-/// 明确不支持（不做伪解压）。
+/// [批32] 与 zip/7z 同口径限额与路径安全（fail-closed）；[批6a | 2026-12-26]
+/// 起全平台（含 Android/iOS 移动端）统一走纯 Rust `rars` 解压（RAR 1.3–7，
+/// 支持固实与加密），解除原平台条件桩——见 `legado_book::archive::import_rar_file`。
 ///
 /// # 参数
 /// - `rar_path`: RAR 文件路径

@@ -131,6 +131,23 @@ pub(crate) fn search_concurrency() -> usize {
 /// 单源搜索超时（对齐原版 `SearchModel` `withTimeout(30000)`）
 pub(crate) const SEARCH_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 批2C：搜索场景 URL 选项 `webView=true` 的 WebView 等待预算（25s）
+///
+/// - 必须**显式小于**单源预算 [`SEARCH_SOURCE_TIMEOUT`]（30s）：`drive_source_batches`
+///   在外层包裹单源超时，而 `spawn_blocking` 承载的通道阻塞等待不可取消——若等待
+///   预算 ≥ 外层预算，外层必先触发，阻塞线程仍占满至等待超时、通道内请求滞留
+///   （取消守卫可释放，但预算倒挂会使取消语义退化）。留 ~5s 给 loginCheckJs /
+///   规则解析 / 落库。
+/// - 上游对照：搜索外层 `withTimeout(30000)`（`SearchModel.kt:108-113`）取消协程时
+///   BackstageWebView 的 60s 等待（`BackstageWebView.kt:74`）随之中断——有效预算 =
+///   30s 减去已耗时；本实现不计算「精确剩余预算」（外层超时在 drive 层包裹，
+///   `search_single_source` 不知道预算值，且 `precise_search`/`WebSourceSearcher`
+///   本无外层超时），固定 25s 逼近上游语义。
+/// - 换源（`search_for_switch`，外层 60s）同样沿用本常量（保守，登记契约）。
+/// - 边界登记：`concurrentRate` 限流等待发生在 WebView 分支之前，前耗 + 25s
+///   可能超 30s → 由外层 timeout 兜底（error_class 同为 `timeout`，与上游同构）。
+pub(crate) const SEARCH_WEBVIEW_WAIT_TIMEOUT: Duration = Duration::from_secs(25);
+
 // 注：曾试验「CPU 阶段限流 9 并发」信号量（对齐原版 MAX_THREAD=9）——B8 实测对超时
 // 零改善（ok=49/128 超时），根因实为规则编译正则逐次重建 + 列表字段重复解析
 // （2026-08-27 探针定位，已修），限流遂撤销：单源 CPU 工作降至毫秒级后无争用必要。
@@ -1154,13 +1171,6 @@ pub(crate) fn load_search_sources(source_urls_json: &str) -> LegadoResult<Vec<Bo
     Ok(filtered)
 }
 
-/// 对单个书源执行搜索（异步）
-///
-/// 完整链路：AnalyzeUrl 构建请求 → LegadoClient 发送 → AnalyzeRule 解析结果
-/// JS 书源走 JsSourceBookOrchestrator 路径（R1: spawn_blocking 避免嵌套 runtime 死锁）
-///
-/// Task #16 P1：改为 `pub(crate)` 供换源场景（source_switch.rs）复用，
-/// 使换源候选拿到真实的详情页 book_url（而非搜索结果页 URL）。
 /// 换源单源搜索超时（对齐原版 ChangeBookSourceViewModel `withTimeout(60000)`）
 pub(crate) const SWITCH_SOURCE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -1177,6 +1187,16 @@ pub(crate) const SWITCH_SOURCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// （fetch 解析路径共用）；此处 re-export 保持调用点零改动。
 pub(crate) use legado_fetcher::web_book::book_list_elements_or_default;
 
+/// 对单个书源执行搜索（异步）
+///
+/// 完整链路：AnalyzeUrl 构建请求 → 按 URL 选项分支发送（批2C：`webView` 走
+/// WebView 回流通道，`proxy`/`dnsIp` 经 [`legado_fetcher::web_book::send_http_raw_with_client`]
+/// 消费，`bodyJs` 仅普通分支解码后执行——与 `fetch_page` 同一组件实现）→
+/// loginCheckJs → AnalyzeRule 解析结果。
+/// JS 书源走 JsSourceBookOrchestrator 路径（R1: spawn_blocking 避免嵌套 runtime 死锁）
+///
+/// Task #16 P1：改为 `pub(crate)` 供换源场景（source_switch.rs）复用，
+/// 使换源候选拿到真实的详情页 book_url（而非搜索结果页 URL）。
 pub(crate) async fn search_single_source(
     client: &LegadoClient,
     source: &BookSource,
@@ -1288,20 +1308,29 @@ pub(crate) async fn search_single_source(
     // None/Some(false) 不补），发送前由 legado-net 剥离、绝不出网；
     // 读侧 DB cookie 注入由 legado-net 无条件完成，与此无关。
     legado_fetcher::web_book::apply_cookie_jar_marker(&mut headers, source);
-    // 批2a code-review P1-1a：源 header 的 `proxy` 键是代理配置而非 HTTP 头
-    //（上游 `AnalyzeUrl.kt:142-146` 提取后即从 headerMap 删除）；`AnalyzeUrl`
-    // 只删除自己持有的 header 副本，合并回来的**原始源 header** 仍可能带该键，
-    // 发送前必须剔除伪头（大小写不敏感），防代理凭据随普通 HTTP 头外泄。
-    // 注：搜索路径的 proxy 选项消费接线（take_proxy_option → client 代理）
-    // 尚未实现，待后续批（登记见 docs/API_CONTRACT.md §2.3）。
+    // 批2a code-review P1-1a → 批2C 接线：源 header 的 `proxy` 键是代理配置
+    // 而非 HTTP 头（上游 `AnalyzeUrl.kt:142-146` 提取后即从 headerMap 删除）；
+    // `AnalyzeUrl` 只删除自己持有的 header 副本，合并回来的**原始源 header**
+    // 仍可能带该键。批2C 起搜索路径与 web_book 链路同一实现消费 proxy：
+    // 提取代理配置（URL 选项 `proxy` 优先、其次源 header `proxy` 键）并剔除
+    // 伪头（大小写不敏感），防代理凭据随普通 HTTP 头外泄。
+    let proxy = legado_fetcher::web_book::take_proxy_option(&analyze_url, &mut headers);
     legado_fetcher::web_book::strip_proxy_header(&mut headers);
+    // WebView 路径请求头快照（与 fetch_page 同序）：仅显式请求头（源 header +
+    // urlOption header，已剔除 proxy；`CookieJar` 内部标记头由
+    // `serialize_webview_headers` 剔除，不进 WebView 事件头）；搜索路径不合并
+    // 属域 JS cookie（既有差异，登记契约），cookie 走 `WebViewRequest.cookie` 预填。
+    let webview_headers = headers.clone();
     let headers_opt = if headers.is_empty() {
         None
     } else {
         Some(headers)
     };
 
-    // 4. 发送 HTTP 请求
+    // 4. 发送请求（批2C：接通书源 URL 高级请求设置，分支次序对齐 `fetch_page`
+    //    与上游 `AnalyzeUrl.kt:461-463`（type 优先）/`:482-517`（webView 分支）：
+    //    data: URI 与普通选项走 HTTP 汇聚点（内部 data URI 短路），`type != null`
+    //    不走 WebView，`webView=true` 走 WebView 回流通道）
     // P2-19 尾项：统一走原始字节 + 四级解码入口（显式 charset → Content-Type →
     // HTML meta → chardetng 统计探测 → lossy UTF-8）。改前非 explicit 分支经
     // reqwest `.text()`（只认 Content-Type），meta-only / 无标识 GBK 页书名乱码；
@@ -1311,34 +1340,89 @@ pub(crate) async fn search_single_source(
     // 非 2xx 响应体仍进入解析（通常得空列表），仅日志留痕。
     // P2-19 批3：urlOption followRedirects / retry 经 fetcher 汇聚点发送
     //（send_raw 与 send_text 共用 send_with_options，两分支行为一致）。
-    let raw = legado_fetcher::analyze_request::send_raw(client, &analyze_url, headers_opt).await?;
-    // [P2-19 尾项审查 P1-1] 3xx 留痕：改前 raw（显式 charset）分支条件为
-    // `!(200..300)`（3xx 亦留痕），文本分支 `!is_success()`（3xx 不留痕）；
-    // 两分支统一 send_raw 后恢复 raw 分支的 3xx 可见性。审查单条件
-    // `!(200..400)`（文案「非 2xx/3xx」）与其验收句「followRedirects=false 的
-    // 302 应能看到日志」互斥（302 ∈ 200..400 会被静默），故拆两条：4xx/5xx 按
-    // 建议口径留痕，未跟随/不可跟随的 3xx 单独留痕——合取等价于原 raw 分支
-    // `!(200..300)` 的完整语义，登记为行为变化。
-    if !(200..400).contains(&raw.status) {
-        eprintln!(
-            "[search] 非 2xx/3xx HTTP {} url={}",
-            raw.status,
-            analyze_url.url()
+    let (body, final_url, resp_code) = if analyze_url.use_web_view()
+        && analyze_url.response_type().is_none()
+        && !analyze_url.is_data_uri()
+    {
+        // 批2C：URL 选项 `webView=true` → WebView 回流通道（与 fetch_page 同一
+        // `webview_fetch` 实现；等待预算 25s < 单源 30s，见
+        // [`SEARCH_WEBVIEW_WAIT_TIMEOUT`]）。结果已是解码后 Unicode 字符串，
+        // 跳过 decode_web_response（防二次解码乱码）；无订阅者（桌面/服务端/
+        // 无头）/`[ERROR]`/空结果/超时 → 明确错误，**不静默回退普通 HTTP**
+        //（用户裁决 2026-12-26；error_class 落 `parser_error`/`timeout`，以文案为准）。
+        // resp_code 取 200：先例 `RealBookSourceFetcher::search` 对 login check
+        // 传 200（web_book.rs），上游 BackstageWebView 构造 200 响应。
+        // POST 预检语义沿用 `webview_fetch` 既有实现（非 2xx 报错，登记偏差 R7）。
+        let fetched = legado_fetcher::web_book::webview_fetch(
+            &analyze_url,
+            &webview_headers,
+            headers_opt.clone(),
+            client,
+            proxy.as_deref(),
+            SEARCH_WEBVIEW_WAIT_TIMEOUT,
+        )
+        .await?;
+        // 重定向留痕（对齐 fetch_page 的 checkRedirect 日志语义；is_redirect
+        // 来自 WebView 元信息，final_url 为回传的最终 URL——解析 base_url 即用
+        // 它，对齐上游 `baseUrl = res.url`（WebBook.kt:107））
+        if fetched.is_redirect || fetched.final_url != analyze_url.url() {
+            eprintln!(
+                "[search] WebView 重定向 url={} final_url={}",
+                analyze_url.url(),
+                fetched.final_url
+            );
+        }
+        (fetched.body, fetched.final_url, 200u16)
+    } else {
+        // 普通分支（含 data URI / `type` / 无选项）：批2C 经
+        // `send_http_raw_with_client` 消费 proxy（派生代理客户端）与 dnsIp
+        //（自定义解析；data URI 由其守卫短路回 send_raw 本地解码，保留
+        // hex/type 语义）。retry/followRedirects/$timeout 语义不变。
+        let raw = legado_fetcher::web_book::send_http_raw_with_client(
+            client,
+            &analyze_url,
+            headers_opt,
+            proxy.as_deref(),
+        )
+        .await?;
+        // [P2-19 尾项审查 P1-1] 3xx 留痕：改前 raw（显式 charset）分支条件为
+        // `!(200..300)`（3xx 亦留痕），文本分支 `!is_success()`（3xx 不留痕）；
+        // 两分支统一 send_raw 后恢复 raw 分支的 3xx 可见性。审查单条件
+        // `!(200..400)`（文案「非 2xx/3xx」）与其验收句「followRedirects=false 的
+        // 302 应能看到日志」互斥（302 ∈ 200..400 会被静默），故拆两条：4xx/5xx 按
+        // 建议口径留痕，未跟随/不可跟随的 3xx 单独留痕——合取等价于原 raw 分支
+        // `!(200..300)` 的完整语义，登记为行为变化。
+        if !(200..400).contains(&raw.status) {
+            eprintln!(
+                "[search] 非 2xx/3xx HTTP {} url={}",
+                raw.status,
+                analyze_url.url()
+            );
+        }
+        if (300..400).contains(&raw.status) {
+            eprintln!(
+                "[search] 未跟随 3xx HTTP {} url={}",
+                raw.status,
+                analyze_url.url()
+            );
+        }
+        let body = legado_fetcher::web_book::decode_web_response(
+            &raw.body,
+            &raw.headers,
+            analyze_url.charset(),
         );
-    }
-    if (300..400).contains(&raw.status) {
-        eprintln!(
-            "[search] 未跟随 3xx HTTP {} url={}",
-            raw.status,
-            analyze_url.url()
-        );
-    }
-    let body = legado_fetcher::web_book::decode_web_response(
-        &raw.body,
-        &raw.headers,
-        analyze_url.charset(),
-    );
-    let (final_url, resp_code) = (raw.url, raw.status);
+        // 批2C：bodyJs 仅在普通分支且未配置 `type` 时执行（响应解码后替换正文；
+        // webView 分支不执行、`type != null` 分支也不执行——对齐上游
+        // `AnalyzeUrl.kt:523-526`（type != null 提前返回）与契约 §2.3 bodyJs 条
+        // 「`type != null`（hex）分支不执行」；审查修正 2026-12-27。`type != null`
+        // 分支搜索侧网络路径沿用既有不做 hex 编码口径——登记偏差 R9-①，本批不改变）
+        let body = if analyze_url.response_type().is_none() {
+            legado_fetcher::web_book::apply_body_js_option(body, &analyze_url)?
+        } else {
+            body
+        };
+        (body, raw.url, raw.status)
+    };
     if phase_on {
         eprintln!(
             "[phase] http={}ms src={}",
@@ -2454,19 +2538,106 @@ mod tests {
         );
     }
 
-    /// 批2a code-review P1-1a 回归：搜索路径源 header 的 `proxy` 伪头不得出网。
-    ///
-    /// 源 header 的 `proxy` 键是代理配置而非 HTTP 头（上游 `AnalyzeUrl.kt:142-146`
-    /// 提取后即从 headerMap 删除）；改前 `search_single_source` 合并 header 后
-    /// 未剔除，伪头（含代理凭据）会作为普通 HTTP 头外发。修复：合并后、发送前
-    /// 调用 `legado_fetcher::web_book::strip_proxy_header`（大小写不敏感）。
+    /// 批2a code-review P1-1a 回归（批2C 语义演进）：搜索路径源 header 的
+    /// `proxy` 伪头不得作为 HTTP 头出网，且批2C 起被**消费为代理配置**——
+    /// 对齐上游 `AnalyzeUrl.kt:142-155`（headerMap 提取 `proxy` 后即删除并用作
+    /// 本次请求代理）：`take_proxy_option` 先消费 header 键（大小写不敏感，
+    /// URL 选项优先、header 键次之），`strip_proxy_header` 仍兜底剔除残留的
+    /// 大小写变体。回归点：① 伪头与代理凭据不出网；② header 键代理确实被
+    /// 消费（经 HTTP 代理时请求行为绝对 URL 形态）；③ 普通业务头照常透传。
     #[test]
     fn test_search_single_source_strips_proxy_pseudo_header() {
+        let (port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        source.search_url = Some(format!("http://127.0.0.1:{port}/s?q=searchKey"));
+        // proxy 伪头两个大小写变体（各带凭据字面量）都指向同一回环「代理」
+        // （探针服务器承接绝对 URL 请求）：无论 `take_proxy_option` 消费到
+        // 哪个键，请求都经代理成功；另一变体由 `strip_proxy_header` 兜底
+        // 剔除。凭据（secret/leak）绝不随 HTTP 头外发。
+        source.header = Some(format!(
+            r#"{{"proxy": "http://user:secret@127.0.0.1:{port}", "Proxy": "http://leak@127.0.0.1:{port}", "X-Custom": "keep-me"}}"#
+        ));
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("header 键代理被消费后搜索应成功（经回环代理）");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+
+        let head = seen
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            !head.lines().any(|line| line.starts_with("proxy:")),
+            "proxy 伪头不得作为 HTTP 头出网: {head}"
+        );
+        assert!(
+            !head.contains("secret") && !head.contains("leak"),
+            "代理凭据不得随伪头外泄: {head}"
+        );
+        assert!(
+            head.lines()
+                .next()
+                .is_some_and(|line| line.starts_with("get http://")),
+            "header 键代理应被消费（经 HTTP 代理请求行应为绝对 URL）: {head}"
+        );
+        assert!(
+            head.contains("x-custom: keep-me"),
+            "普通业务头必须照常透传: {head}"
+        );
+    }
+
+    // ─── 批2C：搜索路径 URL 高级请求设置（webView/webJs/webViewDelayTime/bodyJs/dnsIp/proxy）───
+
+    /// WebView 通道测试串行锁（全局单例通道；测试并行下隔离订阅者状态，
+    /// 与 web_book.rs 的 `WEBVIEW_TEST_LOCK` 同语义）
+    static SEARCH_WEBVIEW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 清理 WebView 通道订阅者（与 web_book.rs `drain_webview_subscribers`
+    /// 同语义：广播一次哑请求促使已断开 Sender 被剔除，再取消）
+    fn drain_search_webview_subscribers() {
+        let mgr = legado_core::webview_channel::webview_manager();
+        let handle = mgr.request(legado_core::webview_channel::WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://drain.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        });
+        let key = handle.key().to_string();
+        mgr.cancel(&key);
+    }
+
+    /// 批2C 回环探针服务器：记录每个请求头全文（含请求行；Content-Length
+    /// 请求体读尽后丢弃），回固定正文。返回（端口，记录的头）。
+    fn spawn_search_probe_server(body: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
-        use std::sync::Arc;
 
-        // 回环服务器：记录每个请求头全文，响应 200 + 可解析 HTML
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind 回环服务器");
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2485,10 +2656,25 @@ mod tests {
                         break;
                     }
                 }
-                if let Ok(mut guard) = seen_srv.lock() {
-                    guard.push(String::from_utf8_lossy(&head).to_string());
+                let head_str = String::from_utf8_lossy(&head).to_string();
+                let content_len = head_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = stream.read_exact(&mut body_buf);
                 }
-                let body = r#"<html><body><div class="book"><a class="name" href="/b/1">斗破苍穹</a><span class="author">天蚕土豆</span></div></body></html>"#;
+                if let Ok(mut guard) = seen_srv.lock() {
+                    guard.push(head_str);
+                }
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -2496,6 +2682,272 @@ mod tests {
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
             }
+        });
+        (port, seen)
+    }
+
+    /// 批2C 探针响应体：bookList 规则（.book/.name/.author/.name@href）可解析
+    const SEARCH_PROBE_HTML: &str = r#"<html><body><div class="book"><a class="name" href="/b/1">斗破苍穹</a><span class="author">天蚕土豆</span></div></body></html>"#;
+
+    /// bodyJs 用例响应体：书名位为替换前的 `old-name`（唯一消费者 T4 为
+    /// quickjs 档门控，常量须同门控，缺省档下免 dead_code）
+    #[cfg(feature = "quickjs")]
+    const SEARCH_BODYJS_HTML: &str = r#"<html><body><div class="book"><a class="name" href="/b/1">old-name</a><span class="author">天蚕土豆</span></div></body></html>"#;
+
+    /// 测试客户端：no_proxy 强制直连（屏蔽系统/环境代理，保证断言确定性；
+    /// `with_proxy` 派生客户端 config.proxy 优先于 no_proxy，代理用例仍生效）
+    fn search_test_client() -> LegadoClient {
+        LegadoClient::new(LegadoClientConfig {
+            no_proxy: true,
+            ..LegadoClientConfig::default()
+        })
+        .unwrap()
+    }
+
+    /// 批2C T1：搜索路径 proxy 消费（URL 选项）——请求经指定代理发出
+    /// （目标域名 `.invalid` 直连必失败，成功即证明走了代理）；请求行携带
+    /// 目标绝对 URL；`proxy` 伪头与源 header 代理凭据不出网；普通头透传
+    #[test]
+    fn test_search_single_source_consumes_proxy_url_option() {
+        let (proxy_port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{proxy_port}");
+        // 源 header 带低优先级的 `proxy` 键（应被 URL 选项覆盖）+ 普通业务头
+        source.header = Some(
+            r#"{"X-Custom": "keep-me", "proxy": "http://leak-secret@127.0.0.1:9"}"#.to_string(),
+        );
+        source.search_url = Some(format!(
+            r#"http://proxy-target.invalid/s?q=test,{{"proxy":"{proxy_url}"}}"#
+        ));
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("经代理请求应成功（目标域名不可解析由代理承接）");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        assert_eq!(results[0].book_name, "斗破苍穹");
+
+        let head = seen.lock().unwrap().first().cloned().unwrap_or_default();
+        assert!(
+            head.contains("proxy-target.invalid"),
+            "请求行应携带目标绝对 URL: {head}"
+        );
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("proxy:")),
+            "proxy 配置键不得作为 HTTP 头外发: {head}"
+        );
+        assert!(
+            !head.contains("leak-secret"),
+            "源 header 的代理凭据不得外泄: {head}"
+        );
+        assert!(
+            head.to_ascii_lowercase().contains("x-custom: keep-me"),
+            "普通业务头应照常透传: {head}"
+        );
+    }
+
+    /// 批2C T2：proxy 优先级——URL 选项 `proxy` 与书源头 `proxy` 键并存时，
+    /// 仅选项代理被命中（`take_proxy_option` 优先级语义：选项 > 源 header）
+    #[test]
+    fn test_search_single_source_proxy_url_option_wins_over_header_key() {
+        let (opt_port, opt_seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let (hdr_port, hdr_seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{opt_port}");
+        source.header = Some(format!(r#"{{"proxy": "http://127.0.0.1:{hdr_port}"}}"#));
+        source.search_url = Some(format!(
+            r#"http://prio-target.invalid/s?q=test,{{"proxy":"http://127.0.0.1:{opt_port}"}}"#
+        ));
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("搜索应成功");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+
+        let opt_seen = opt_seen.lock().unwrap();
+        let hdr_seen = hdr_seen.lock().unwrap();
+        assert!(
+            opt_seen.iter().any(|h| h.contains("prio-target.invalid")),
+            "URL 选项代理应被命中: {opt_seen:?}"
+        );
+        assert!(
+            hdr_seen.is_empty(),
+            "书源头 proxy 不得被命中（URL 选项优先）: {hdr_seen:?}"
+        );
+    }
+
+    /// 批2C T3：搜索路径 dnsIp 消费——不可解析主机名经自定义 DNS 直连指定
+    /// IP（成功即证明 resolver 生效）；Host 头保持原域名（虚拟主机语义不破坏）
+    #[test]
+    fn test_search_single_source_consumes_dns_ip_option() {
+        let (port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        source.search_url = Some(format!(
+            r#"http://dnsip-probe.invalid:{port}/s?q=test,{{"dnsIp":"127.0.0.1"}}"#
+        ));
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("dnsIp 自定义解析应直连 127.0.0.1");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+
+        let head = seen.lock().unwrap().first().cloned().unwrap_or_default();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("host: dnsip-probe.invalid:{port}")),
+            "Host 头应保持原域名: {head}"
+        );
+    }
+
+    /// 批2C T4：搜索路径 bodyJs 消费（quickjs 档）——响应解码后、规则解析前
+    /// 正文被 JS 替换（解析出的书名为替换后的值，即在解析前生效）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_search_single_source_consumes_body_js_option() {
+        let (port, _seen) = spawn_search_probe_server(SEARCH_BODYJS_HTML);
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        // URL 选项 JSON 用拼接（避免 format! 的 {{/}} 转义歧义）
+        source.search_url = Some(
+            format!("http://127.0.0.1:{port}/s?q=test,")
+                + r#"{"bodyJs":"result.replace('old-name','new-name')"}"#,
+        );
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("bodyJs 搜索应成功");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        assert_eq!(
+            results[0].book_name, "new-name",
+            "bodyJs 应在规则解析前替换响应正文"
+        );
+    }
+
+    /// 审查修正（2026-12-27）回归：`type`（返回类型，如 hex）与 `bodyJs` 同时
+    /// 配置时 bodyJs **不得执行**——上游 `AnalyzeUrl.kt:523-526` 的
+    /// `type != null` 分支提前返回、同样不执行 bodyJs（契约 §2.3 bodyJs 条
+    /// 明写「`type != null`（hex）分支不执行」）。搜索普通分支网络路径不做
+    /// hex 编码（R9-① 既有口径），正文保持原文：若 bodyJs 误执行，书名会被
+    /// 替换为 `new-name`。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_search_single_source_body_js_skipped_when_type_option_set() {
+        let (port, _seen) = spawn_search_probe_server(SEARCH_BODYJS_HTML);
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        // URL 选项 JSON 用拼接（避免 format! 的 {{/}} 转义歧义）
+        source.search_url = Some(
+            format!("http://127.0.0.1:{port}/s?q=test,")
+                + r#"{"type":"hex","bodyJs":"result.replace('old-name','new-name')"}"#,
+        );
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("type+bodyJs 搜索应成功（type 非空走普通分支，网络路径返回原文）");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        assert_eq!(
+            results[0].book_name, "old-name",
+            "指定 type 时 bodyJs 不得执行（对齐上游 type != null 提前返回，审查修正 2026-12-27）"
+        );
+    }
+
+    /// 批2C T5：搜索路径 webView GET 全链——① 回环服务器零请求（不静默回退）；
+    /// ② 通道事件字段正确（url/js=webJs/delay_time=webViewDelayTime/is_rule=false/
+    /// source_key 空/headers 含 X-Custom+UA、无 proxy、无 CookieJar 标记头）；
+    /// ③ bodyJs 不作用于 webView 分支；④ 相对 bookUrl 以回传 final_url 为基准
+    /// 绝对化（对齐上游 baseUrl=res.url）；⑤ resp_code=200 过 login check
+    #[test]
+    fn test_search_single_source_webview_get_full_chain() {
+        let _lock = SEARCH_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_search_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        // 回环服务器：GET 分支不得对其发起任何普通 HTTP 请求
+        let (port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 事件通道为全局共享广播：并行测试（webview_api 等，不受本锁约束）
+        // 发起请求时无关事件可能混入——按本测试目标 URL 过滤、丢弃其它事件
+        //（审查意见 3，2026-12-27）
+        let expected_url = format!("http://127.0.0.1:{port}/s?q=test");
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == expected_url {
+                    break e;
+                }
+            };
+            let headers = legado_core::webview_channel::webview_manager().request_headers(&evt.key);
+            // 回传：结果含 old-name（bodyJs 不应作用）+ 相对 bookUrl `b/2`
+            // + 重定向后的最终 URL（解析基准）
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                r#"<html><body><div class="book"><a class="name" href="b/2">old-name</a><span class="author">天蚕土豆</span></div></body></html>"#,
+                &format!("http://127.0.0.1:{port}/redirected/page"),
+                true,
+            );
+            (evt, headers, hit)
         });
 
         let mut source = make_source_with_rules(
@@ -2508,44 +2960,318 @@ mod tests {
             ".last",
         );
         source.book_source_url = format!("http://127.0.0.1:{port}");
-        source.search_url = Some(format!("http://127.0.0.1:{port}/s?q=searchKey"));
-        // proxy 伪头（含凭据）+ 大小写变体 + 普通业务头：伪头必须剔除，
-        // 普通头照常透传
-        source.header = Some(
-            r#"{"proxy": "http://user:secret@127.0.0.1:9", "Proxy": "socks5://leak@127.0.0.1:10", "X-Custom": "keep-me"}"#
-                .to_string(),
+        // enabledCookieJar=true → 写侧标记头补入合并头；不得进 WebView 事件头（R10）
+        source.enabled_cookie_jar = Some(true);
+        source.header =
+            Some(r#"{"X-Custom": "v1", "proxy": "http://u:p@127.0.0.1:1"}"#.to_string());
+        // URL 选项 JSON 用拼接（避免 format! 的 {{/}} 转义歧义）
+        source.search_url = Some(
+            format!("http://127.0.0.1:{port}/s?q=test,")
+                + r#"{"webView":true,"webJs":"document.title","webViewDelayTime":1500,"bodyJs":"result.replace('old-name','new-name')"}"#,
         );
 
-        let client = LegadoClient::new(LegadoClientConfig {
-            no_proxy: true,
-            ..LegadoClientConfig::default()
-        })
-        .unwrap();
+        let client = search_test_client();
         let results = crate::runtime::block_on(async {
             search_single_source(&client, &source, "斗破", 1, false).await
         })
-        .expect("剔除伪头后搜索应成功");
-        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        .expect("webView 通道搜索应成功");
 
-        let head = seen
+        // ① 零请求：不静默回退普通 HTTP（用户裁决 2026-12-26）
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "webView GET 分支不得发普通 HTTP 请求"
+        );
+        // ③ bodyJs 不作用于 webView 分支 + ④ 相对 bookUrl 以回传 final_url 为基准
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        assert_eq!(
+            results[0].book_name, "old-name",
+            "bodyJs 不得作用于 webView 分支（对齐上游 AnalyzeUrl.kt:523-526）"
+        );
+        assert_eq!(
+            results[0].book_url,
+            format!("http://127.0.0.1:{port}/redirected/b/2"),
+            "相对 bookUrl 应以 WebView 回传的 final_url 为基准绝对化"
+        );
+
+        // ② 事件字段
+        let (evt, headers_json, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(evt.action, "webView");
+        assert_eq!(evt.url, format!("http://127.0.0.1:{port}/s?q=test"));
+        assert_eq!(evt.html, "");
+        assert_eq!(evt.js, "document.title", "webJs 应进事件 js 字段");
+        assert_eq!(evt.delay_time, 1500, "webViewDelayTime 应进 delay_time");
+        assert!(!evt.is_rule, "URL 选项路径 is_rule 恒 false");
+        assert!(
+            evt.source_key.is_empty(),
+            "source_key 必须留空（防 Android 按非空规则额外注入 JS 接口）"
+        );
+        let headers: serde_json::Value =
+            serde_json::from_str(&headers_json).expect("headers 应为 JSON 对象串");
+        assert_eq!(headers["X-Custom"], "v1");
+        assert!(
+            headers["User-Agent"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "缺 UA 时补默认 UA: {headers}"
+        );
+        assert!(
+            headers.get("proxy").is_none(),
+            "proxy 伪头不得进 headers: {headers}"
+        );
+        assert!(
+            headers.get(legado_net::COOKIE_JAR_HEADER).is_none(),
+            "CookieJar 标记头不得进 headers（R10 修复）: {headers}"
+        );
+        assert!(
+            headers.get("Cookie").is_none(),
+            "属域 JS cookie 走 cookie 字段，不并入 headers"
+        );
+
+        drain_search_webview_subscribers();
+    }
+
+    /// 批2C T6：搜索路径 webView POST——先经 HTTP 汇聚点发 POST（响应体作
+    /// WebView `html`、预检最终 URL 作 `url`），再走 WebView 通道（与 fetch
+    /// 路径 `webview_fetch` 同一语义）
+    #[test]
+    fn test_search_single_source_webview_post_preflights_then_loads_html() {
+        let _lock = SEARCH_WEBVIEW_TEST_LOCK
             .lock()
-            .unwrap()
-            .first()
-            .cloned()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .unwrap_or_else(|e| e.into_inner());
+        drain_search_webview_subscribers();
+
+        let (port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 事件过滤：只认本测试的预检最终 URL，丢弃并行测试的无关事件（审查意见 3）
+        let expected_url = format!("http://127.0.0.1:{port}/post");
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == expected_url {
+                    break e;
+                }
+            };
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                r#"<html><body><div class="book"><a class="name" href="/b/9">POST书</a><span class="author">作者甲</span></div></body></html>"#,
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        source.search_url = Some(format!(
+            r#"http://127.0.0.1:{port}/post,{{"webView":true,"method":"POST","body":"a=1"}}"#
+        ));
+
+        let client = search_test_client();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("webView POST 搜索应成功");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+        assert_eq!(results[0].book_name, "POST书");
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(
+            evt.html, SEARCH_PROBE_HTML,
+            "POST 预检响应体（解码后）应作为 WebView html"
+        );
+        assert_eq!(evt.url, format!("http://127.0.0.1:{port}/post"));
+        let head = seen.lock().unwrap().first().cloned().unwrap_or_default();
         assert!(
-            !head.contains("proxy:"),
-            "proxy 伪头不得作为 HTTP 头出网: {head}"
+            head.lines().next().unwrap_or("").starts_with("POST "),
+            "预检应为 POST: {head}"
         );
         assert!(
-            !head.contains("secret") && !head.contains("leak"),
-            "代理凭据不得随伪头外泄: {head}"
+            head.to_ascii_lowercase().contains("content-length: 3"),
+            "POST body（a=1）应随预检发送: {head}"
+        );
+
+        drain_search_webview_subscribers();
+    }
+
+    /// 批2C T7：搜索路径 webView 无订阅者（桌面/服务端/无头环境）→ 返回明确
+    /// 错误（不静默回退普通 HTTP）；回环零请求；error_class 映射 `parser_error`
+    /// （Internal 兜底——八类冻结契约不新增类别，契约注记的回归锚点）
+    #[test]
+    fn test_search_single_source_webview_without_subscriber_errors() {
+        let _lock = SEARCH_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_search_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let (port, seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        source.search_url = Some(format!(
+            r#"http://127.0.0.1:{port}/s?q=test,{{"webView":true}}"#
+        ));
+
+        let client = search_test_client();
+        let outcome = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        });
+        let err = outcome.expect_err("无订阅者必须报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("webView=true") && msg.contains("无 WebView 通道订阅者"),
+            "错误文案应说明 webView 选项要求与失败原因: {msg}"
         );
         assert!(
-            head.contains("x-custom: keep-me"),
-            "普通业务头必须照常透传: {head}"
+            seen.lock().unwrap().is_empty(),
+            "不得静默回退普通 HTTP（回环服务器零请求）"
         );
+        assert_eq!(
+            classify_source_outcome(&Err::<Vec<SearchResult>, _>(err)),
+            "parser_error",
+            "Internal 错误应映射 parser_error（error_class 八类冻结契约）"
+        );
+
+        drain_search_webview_subscribers();
+    }
+
+    /// 批2C T8a：搜索 WebView 等待预算不得超单源预算（预算倒挂会使外层超时
+    /// 必先触发、取消语义退化）；钉死 25s 常量值
+    #[test]
+    fn test_search_webview_wait_timeout_within_source_budget() {
+        assert_eq!(SEARCH_WEBVIEW_WAIT_TIMEOUT, Duration::from_secs(25));
+        assert!(
+            SEARCH_WEBVIEW_WAIT_TIMEOUT <= SEARCH_SOURCE_TIMEOUT,
+            "WebView 等待预算 {}s 不得超单源预算 {}s",
+            SEARCH_WEBVIEW_WAIT_TIMEOUT.as_secs(),
+            SEARCH_SOURCE_TIMEOUT.as_secs()
+        );
+    }
+
+    /// 批2C T9：全模式共用一条路径（R8 回归锚点）——drive 层双源并发
+    ///（webView 源 + 普通源）：两批次均到达、error_class 各自正确、流不中断
+    ///（无需 DB：直调 `drive_source_batches`，不经 `run_multi_stream` 落库段）
+    #[test]
+    fn test_drive_source_batches_webview_and_plain_smoke() {
+        let _lock = SEARCH_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_search_webview_subscribers();
+
+        let (plain_port, _plain_seen) = spawn_search_probe_server(SEARCH_PROBE_HTML);
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 事件过滤：只认本测试 webView 源的目标 URL，丢弃并行测试的无关事件
+        //（审查意见 3）
+        let expected_url = "https://webview-source.example.com/s?q=test".to_string();
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == expected_url {
+                    break e;
+                }
+            };
+            legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                SEARCH_PROBE_HTML,
+                "",
+                false,
+            )
+        });
+
+        let mut webview_source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        webview_source.book_source_url = "https://webview-source.example.com".to_string();
+        webview_source.search_url =
+            Some("https://webview-source.example.com/s?q=test,{\"webView\":true}".to_string());
+        let mut plain_source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        plain_source.book_source_url = format!("http://127.0.0.1:{plain_port}");
+        plain_source.search_url = Some(format!("http://127.0.0.1:{plain_port}/s?q=test"));
+
+        let client = search_test_client();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let classes = Arc::new(std::sync::Mutex::new(Vec::<(&'static str, String)>::new()));
+        let classes_cb = Arc::clone(&classes);
+
+        crate::runtime::block_on(async {
+            drive_source_batches(
+                vec![webview_source, plain_source],
+                2,
+                SEARCH_SOURCE_TIMEOUT,
+                &cancel,
+                &paused,
+                {
+                    let client = client.clone();
+                    move |source: BookSource| {
+                        let client = client.clone();
+                        async move { search_single_source(&client, &source, "斗破", 1, false).await }
+                    }
+                },
+                move |outcome: SourceBatchOutcome<SearchResult>| {
+                    let class = classify_source_outcome(&outcome.result);
+                    classes_cb
+                        .lock()
+                        .unwrap()
+                        .push((class, outcome.source_url.clone()));
+                    Ok(())
+                },
+            )
+            .await;
+        });
+        assert!(receiver.join().unwrap(), "submit 应命中进行中请求");
+
+        let classes = classes.lock().unwrap();
+        assert_eq!(classes.len(), 2, "两源批次均到达（流不中断）: {classes:?}");
+        assert!(
+            classes
+                .iter()
+                .any(|(c, u)| *c == "ok" && u == "https://webview-source.example.com"),
+            "webView 源批次应 ok: {classes:?}"
+        );
+        assert!(
+            classes
+                .iter()
+                .any(|(c, u)| *c == "ok" && u == &format!("http://127.0.0.1:{plain_port}")),
+            "普通源批次应 ok: {classes:?}"
+        );
+
+        drain_search_webview_subscribers();
     }
 
     /// E2E 冒烟：ruleSearch 未配置 coverUrl（空规则）时，经 `search_single_source`

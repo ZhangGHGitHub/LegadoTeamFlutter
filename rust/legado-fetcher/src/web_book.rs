@@ -934,7 +934,10 @@ pub fn strip_proxy_header(headers: &mut HashMap<String, String>) {
 ///
 /// 返回值已 trim，空串视为未配置。调用方随后仍应调用 [`strip_proxy_header`]
 /// 兜底（防大小写变体/其它路径残留）。
-fn take_proxy_option(
+///
+/// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
+/// 复用本函数消费 `proxy` 选项，与 web_book 链路同一实现。
+pub fn take_proxy_option(
     analyze_url: &AnalyzeUrl,
     headers: &mut HashMap<String, String>,
 ) -> Option<String> {
@@ -964,17 +967,39 @@ fn take_proxy_option(
 ///   缺省注入 UA + `BackstageWebView` 以 `headerMap[UA]` 设 userAgentString）。
 fn serialize_webview_headers(headers: &HashMap<String, String>) -> String {
     let mut map = headers.clone();
+    // 批2C R10 修复：内部 `CookieJar` 标记头（写侧门控，`apply_cookie_jar_marker`
+    // 补入）不得经 WebView `loadUrl` 附加头外泄——HTTP 发送侧由 legado-net
+    // 剥离，但 WebView 通道无剔除逻辑；搜索路径（头快照在标记头补入之后）
+    // 同受本修复保护。
+    map.retain(|k, _| !k.eq_ignore_ascii_case(legado_net::COOKIE_JAR_HEADER));
     if !map.keys().any(|k| k.eq_ignore_ascii_case("user-agent")) {
         map.insert("User-Agent".to_string(), legado_net::default_user_agent());
     }
     serde_json::to_string(&map).unwrap_or_default()
 }
 
-/// URL 选项 `webView=true` 抓取结果（批2a）
-struct WebViewFetchResult {
-    body: String,
-    final_url: String,
-    is_redirect: bool,
+/// URL 选项 `webView=true` 抓取结果（批2a；`pub` 批2C：搜索路径复用）
+#[derive(Debug)]
+pub struct WebViewFetchResult {
+    pub body: String,
+    pub final_url: String,
+    pub is_redirect: bool,
+}
+
+/// 批2C：WebView 等待取消守卫——Drop 时取消通道内请求并唤醒阻塞等待线程
+///
+/// `wait_result` 是 Condvar 阻塞等待（经 `spawn_blocking` 承载，任务不可取消）：
+/// 调用方 future 被提前 drop（搜索取消 / 单源超时 abort）时，阻塞线程会占满
+/// 至等待超时、通道内请求条目（attempts + 旁路 headers）滞留。本守卫持有请求
+/// key 克隆，drop 即调 [`legado_core::webview_channel::cancel_webview_request`]
+/// （`finish` 移除表项 + 旁路 headers + `notify_all`）→ 阻塞线程立即唤醒返回。
+/// 正常完成 / 超时路径上 key 已出表，cancel 为 no-op（`finish` 返回 false）。
+struct WebViewCancelGuard(String);
+
+impl Drop for WebViewCancelGuard {
+    fn drop(&mut self) {
+        legado_core::webview_channel::cancel_webview_request(&self.0);
+    }
 }
 
 /// URL 选项 `webView=true` 的 WebView 回流通道请求（批2a，方案 B）
@@ -989,15 +1014,22 @@ struct WebViewFetchResult {
 /// - **降级策略（用户裁决 2026-12-26）**：无订阅者（headless/server/桌面）
 ///   或 WebView 回传 `[ERROR] ...` / 空结果 / 超时 → 返回明确错误，
 ///   **不静默回退普通 HTTP**；
-/// - 阻塞等待经 `spawn_blocking` 包裹（`request_and_wait_with_meta` 内部
-///   `Condvar` 阻塞）；结果已是解码后 Unicode 字符串，调用方不得再
+/// - 阻塞等待经 `spawn_blocking` 包裹（内部 `Condvar` 阻塞）；等待超时由
+///   `wait_timeout` 参数化（批2C：web_book 链路传 [`legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT`]
+///   60s 语义不变；搜索链路传更小的单源预算余量值）；future 被提前 drop 时
+///   经 [`WebViewCancelGuard`] 立即取消通道内请求并唤醒阻塞线程；
+/// - 结果已是解码后 Unicode 字符串，调用方不得再
 ///   `decode_web_response`（防二次解码乱码）。
-async fn webview_fetch(
+///
+/// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
+/// 复用本函数，与 web_book 链路同一实现。
+pub async fn webview_fetch(
     analyze_url: &AnalyzeUrl,
     webview_headers: &HashMap<String, String>,
     request_headers: Option<HashMap<String, String>>,
     base_client: &LegadoClient,
     proxy: Option<&str>,
+    wait_timeout: Duration,
 ) -> LegadoResult<WebViewFetchResult> {
     let url = analyze_url.url().to_string();
     if !legado_core::webview_channel::has_subscribers() {
@@ -1046,15 +1078,15 @@ async fn webview_fetch(
         cookie: legado_js::host_api::cookie_store::cookies_for_url(&webview_url),
         created_at_ms: 0,
     };
-    let waited = tokio::task::spawn_blocking(move || {
-        legado_core::webview_channel::request_and_wait_with_meta(
-            req,
-            headers_json,
-            legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
-        )
-    })
-    .await
-    .map_err(|e| LegadoError::Internal(format!("WebView 等待任务失败: {e}")))?;
+    // 批2C：发起与等待拆分（原 `request_and_wait_with_meta` 等价语义）——
+    // 先入表 + 广播取 handle，再阻塞等待；取消守卫在 future 被 drop 时
+    // （搜索取消 / 单源超时 abort）立即取消通道内请求并唤醒阻塞线程。
+    let handle =
+        legado_core::webview_channel::webview_manager().request_with_headers(req, headers_json);
+    let _cancel_guard = WebViewCancelGuard(handle.key().to_string());
+    let waited = tokio::task::spawn_blocking(move || handle.wait_result(wait_timeout))
+        .await
+        .map_err(|e| LegadoError::Internal(format!("WebView 等待任务失败: {e}")))?;
     let outcome = waited.map_err(|e| match e {
         LegadoError::Timeout(_) => {
             LegadoError::Timeout(format!("URL 选项 webView=true 等待 WebView 超时（{url}）"))
@@ -1091,12 +1123,22 @@ async fn webview_fetch(
 /// - `dnsIp` 非法/空 → 对齐上游 `inetAddress ?: Dns.SYSTEM` 回落系统 DNS；
 /// - 其余情况按 proxy 派生 `LegadoClient::with_proxy` 后走既有 `send_raw`
 ///   汇聚点（`retry`/`followRedirects`/`$timeout` 语义不变）。
-async fn send_http_raw_with_client(
+///
+/// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
+/// 复用本函数消费 `proxy` / `dnsIp`，与 web_book 链路同一实现。
+pub async fn send_http_raw_with_client(
     base_client: &LegadoClient,
     analyze_url: &AnalyzeUrl,
     headers: Option<HashMap<String, String>>,
     proxy: Option<&str>,
 ) -> LegadoResult<LegadoRawResponse> {
+    // 批2C data URI 守卫：`send_raw_with_dns_ip` 无 data: 短路（会把 `data:`
+    // 喂给 reqwest 得 builder error）；fetch 路径靠 `fetch_page` 先行 data URI
+    // 分支规避，本守卫为搜索等复用路径兜底——直接走 `send_raw`（内部
+    // data URI 本地解码短路，保留 hex/type 语义），绝不进网络栈。
+    if analyze_url.is_data_uri() {
+        return crate::analyze_request::send_raw(base_client, analyze_url, headers).await;
+    }
     if let Some(dns_ip) = analyze_url
         .dns_ip()
         .map(str::trim)
@@ -1124,7 +1166,10 @@ async fn send_http_raw_with_client(
 ///
 /// 对齐上游 `AnalyzeUrl.kt:523-526`（`webView=true` 时 bodyJs 不执行；`type != null`
 /// 分支提前返回同样不执行）。无 quickjs 档沿用规则 JS 降级口径保留原文。
-fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoResult<String> {
+///
+/// `pub`（批2C）：搜索路径（`legado_ffi::api::search::search_single_source`）
+/// 复用本函数，与 web_book 链路同一实现。
+pub fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoResult<String> {
     if analyze_url
         .body_js()
         .map(str::trim)
@@ -1450,6 +1495,7 @@ impl RealBookSourceFetcher {
                 headers_opt,
                 &self.deps.client,
                 proxy.as_deref(),
+                legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
             )
             .await?;
             // 对齐上游 checkRedirect 日志语义（is_redirect 来自 WebView 元信息）
@@ -1564,6 +1610,7 @@ impl RealBookSourceFetcher {
                 headers_opt,
                 &self.deps.client,
                 proxy.as_deref(),
+                legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
             )
             .await?
             .body
@@ -1648,6 +1695,7 @@ impl RealBookSourceFetcher {
                 headers_opt,
                 &self.deps.client,
                 proxy.as_deref(),
+                legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
             )
             .await?
             .body
@@ -3588,6 +3636,7 @@ impl RealBookSourceFetcher {
                                             req_headers,
                                             &client,
                                             proxy.as_deref(),
+                                            legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
                                         )
                                         .await?;
                                         cache_put_page_body(&page_url, &fetched.body);
@@ -11020,6 +11069,177 @@ mod tests {
             "错误应保留 webView 选项上下文与平台失败原因: {msg}"
         );
         assert!(receiver.join().unwrap());
+
+        drain_webview_subscribers();
+    }
+
+    /// 批2C R10 修复回归：内部 `CookieJar` 标记头不得经 WebView 事件头外泄
+    /// （fetch_page 路径；搜索路径同受 `serialize_webview_headers` 剔除保护）
+    #[test]
+    fn test_url_option_webview_headers_strip_cookie_jar_marker() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let (port, _seen) = spawn_loopback_server("unused-body");
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let headers = legado_core::webview_channel::webview_manager().request_headers(&evt.key);
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "<html>ok</html>",
+                "",
+                false,
+            );
+            (headers, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(r#"http://127.0.0.1:{port}/page,{{"webView":true}}"#),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        // 模拟 `apply_cookie_jar_marker`（enabledCookieJar=true）补入的写侧
+        // 标记头：HTTP 发送侧由 legado-net 剥离，WebView 通道侧必须同样剔除
+        let source_headers =
+            HashMap::from([(legado_net::COOKIE_JAR_HEADER.to_string(), "1".to_string())]);
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers)))
+            .expect("WebView 通道请求应成功");
+        assert_eq!(page.body, "<html>ok</html>");
+
+        let (headers_json, hit) = receiver.join().unwrap();
+        assert!(hit);
+        let headers: serde_json::Value =
+            serde_json::from_str(&headers_json).expect("headers 应为 JSON 对象串");
+        let obj = headers.as_object().expect("headers 应为 JSON 对象");
+        assert!(
+            !obj.keys()
+                .any(|k| k.eq_ignore_ascii_case(legado_net::COOKIE_JAR_HEADER)),
+            "CookieJar 标记头不得进 WebView 事件头: {headers_json}"
+        );
+
+        drain_webview_subscribers();
+    }
+
+    /// 批2C T8b：`webview_fetch` 等待超时参数化生效——订阅者不回传结果时，
+    /// 应在给定预算（~1s）内返回明确超时错误，而非旧硬编码 60s
+    #[test]
+    fn test_webview_fetch_wait_timeout_param_returns_timeout() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 接收线程：收到事件但不回传（持 rx 保持订阅存活）
+        let receiver = std::thread::spawn(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            "https://wait-budget.test/page,{\"webView\":true}",
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let client = test_deps().client;
+        let start = Instant::now();
+        let err = block_on(webview_fetch(
+            &analyze_url,
+            &HashMap::new(),
+            None,
+            &client,
+            None,
+            Duration::from_secs(1),
+        ))
+        .expect_err("订阅者不回传必须超时");
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(err, LegadoError::Timeout(_)),
+            "应为明确超时错误: {err:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "应等待至超时预算用尽: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "超时须随预算立即返回，而非旧 60s 硬编码: {elapsed:?}"
+        );
+        receiver.join().unwrap();
+
+        drain_webview_subscribers();
+    }
+
+    /// 批2C T8c：取消守卫——`webview_fetch` future 被 drop（搜索取消 / 单源
+    /// 超时 abort）后，通道内请求与阻塞等待线程应立即释放，而非滞留至等待
+    /// 超时（60s 预算下滞留不可接受；轮询窗口 2s 即可暴露守卫失效）
+    #[test]
+    fn test_webview_fetch_drop_guard_releases_channel_request() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        // rx 留在测试作用域保持订阅存活（事件无人读取，无碍）
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let analyze_url = AnalyzeUrl::parse(
+            "https://drop-guard.test/page,{\"webView\":true}",
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let client = test_deps().client;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async move {
+            let task = tokio::spawn(async move {
+                webview_fetch(
+                    &analyze_url,
+                    &HashMap::new(),
+                    None,
+                    &client,
+                    None,
+                    Duration::from_secs(60),
+                )
+                .await
+            });
+            let mut appeared = false;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if !legado_core::webview_channel::webview_manager()
+                    .pending()
+                    .is_empty()
+                {
+                    appeared = true;
+                    break;
+                }
+            }
+            assert!(appeared, "WebView 请求应进入通道");
+            // 模拟搜索取消：abort → future drop → 取消守卫应立即取消通道内请求
+            task.abort();
+            let _ = task.await;
+            let mut released = false;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if legado_core::webview_channel::webview_manager()
+                    .pending()
+                    .is_empty()
+                {
+                    released = true;
+                    break;
+                }
+            }
+            assert!(
+                released,
+                "future drop 后取消守卫应立即释放通道内请求（不得滞留至 60s 超时）"
+            );
+        });
+        drop(rx);
 
         drain_webview_subscribers();
     }
