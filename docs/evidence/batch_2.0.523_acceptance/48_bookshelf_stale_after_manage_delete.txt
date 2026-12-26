@@ -1,0 +1,60 @@
+# 附带观察（清理阶段发现）：书架管理删除书籍后，返回书架页仍显示已删除的「幽灵书籍」
+# 设备：MuMu Test测试（192.168.100.62:5555），应用 io.legado.flutter_legado 2.0.523 (524) debug
+# 复现步骤：
+#   1. 书架上有 3 本书（QA测试书一 / QA测试书二 / QA重试书二，本次验收期间加入）
+#   2. 书架 → 更多 → 书架管理 → 勾选 3 本 → 删除 → 确认「确定要删除选中的 3 本书吗？」→ 删除
+#      书架管理页显示「书架为空 / 请先在书架添加书籍」
+#   3. DB 只读核验：SELECT COUNT(*) FROM books; → 0（chapters 同为 0）
+#   4. 返回键回到书架页 → 仍显示 3 本已删除的书（下述 dump ①）
+#   5. 切到「发现」Tab 再切回「书架」Tab → 仍显示 3 本（dump ②，不自愈）
+#   6. 点击幽灵书籍 QA测试书二 → 详情页按旧数据完整渲染（见证据 49）
+#   7. force-stop → 重新启动 → 书架显示「(ಥ﹏ಥ) 书架还空着…」（见证据 50，确认仅内存态、删除已持久化）
+
+=== dump ①：书架管理删除后返回书架页（2026-12-27，设备本地时间约 02:45 后）===
+[900,168] click=False desc='搜索' text='' cls=View
+[900,168] click=True desc='' text='' cls=Button
+[1020,168] click=True desc='更多' text='' cls=Button
+[102,492] click=True desc='全部&#10;Tab 1 of 1' text='' cls=View
+[132,340] click=False desc='书架' text='' cls=View
+[188,817] click=True desc='' text='' cls=ImageView
+[188,1107] click=True desc='QA测试书二' text='' cls=View
+[540,817] click=True desc='1' text='' cls=ImageView
+[540,1107] click=True desc='QA测试书一' text='' cls=View
+[892,817] click=True desc='' text='' cls=ImageView
+[892,1107] click=True desc='QA重试书二' text='' cls=View
+[108,1800] click=True desc='首页&#10;Tab 1 of 5' text='' cls=Button
+[324,1800] click=True desc='书架&#10;Tab 2 of 5' text='' cls=Button
+[540,1800] click=True desc='发现&#10;Tab 3 of 5' text='' cls=Button
+[756,1800] click=True desc='订阅&#10;Tab 4 of 5' text='' cls=Button
+[972,1800] click=True desc='我的&#10;Tab 5 of 5' text='' cls=Button
+
+=== dump ②：切「发现」→ 切回「书架」后（逐行与 dump ① 一致，幽灵书籍仍在）===
+[900,168] click=False desc='搜索' text='' cls=View
+[900,168] click=True desc='' text='' cls=Button
+[1020,168] click=True desc='更多' text='' cls=Button
+[102,492] click=True desc='全部&#10;Tab 1 of 1' text='' cls=View
+[132,340] click=False desc='书架' text='' cls=View
+[188,817] click=True desc='' text='' cls=ImageView
+[188,1107] click=True desc='QA测试书二' text='' cls=View
+[540,817] click=True desc='1' text='' cls=ImageView
+[540,1107] click=True desc='QA测试书一' text='' cls=View
+[892,817] click=True desc='' text='' cls=ImageView
+[892,1107] click=True desc='QA重试书二' text='' cls=View
+[108,1800] click=True desc='首页&#10;Tab 1 of 5' text='' cls=Button
+[324,1800] click=True desc='书架&#10;Tab 2 of 5' text='' cls=Button
+[540,1800] click=True desc='发现&#10;Tab 3 of 5' text='' cls=Button
+[756,1800] click=True desc='订阅&#10;Tab 4 of 5' text='' cls=Button
+[972,1800] click=True desc='我的&#10;Tab 5 of 5' text='' cls=Button
+
+=== 代码口径（只读）===
+- 书架页数据源：BookshelfNotifier（providers/bookshelf/bookshelf_notifier.dart）；
+  bookshelf_screen.dart:55-56 注释「Notifier 在 build() 时自动加载数据，无需 initState」；
+  页面 ref.watch(bookshelfNotifierProvider)（:402/:442/:462）。
+- 书架管理页数据源：独立的 BookshelfManageNotifier（bookshelf_manage_screen.dart:14-15 import、
+  :74-75 _notifier）；批量删除走 _notifier.removeSelected()（:103），单本删除走
+  api.deleteBook(book.bookUrl) + _notifier.load()（:608-611）。
+- 两个 Notifier 之间无删除事件通知/联动：书架管理删除后 BookshelfNotifier 不重载；
+  返回书架页（路由 pop）与底部 Tab 切换均不触发其重新加载 → 显示删除前的内存旧列表。
+- 详情页对幽灵书的渲染来源见证据 49（book_info_screen_load.part.dart:107-114 回退路由参数旧对象）。
+- 与 2.0.522 报告「五、观察项 1」（分组 show 变化后书架 Tab 不即时重载、需重启应用）为同一类
+  「书架页数据不即时重载」问题；本次表现为更明显的「已删除书籍仍显示且可点开详情」。

@@ -1,0 +1,7 @@
+aapt badging:
+package: name='io.legado.flutter_legado' versionCode='524' versionName='2.0.523' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+
+构建日志创建(≈开始) 2026-12-27 01:54:11，APK mtime 2026-12-27 01:54:47（晚于开始）
+cargo/rustc 匹配 0 次（Rust 未重编）
+BUILD_EXIT=0（一次成功，无超时重跑）；Gradle assembleDebug 34.6s
+GradleDaemon 清理：构建后检出 1 个命令行含 GradleDaemon 的 java 进程（PID 99044），仅结束该进程，结束后 java.exe 计数 0

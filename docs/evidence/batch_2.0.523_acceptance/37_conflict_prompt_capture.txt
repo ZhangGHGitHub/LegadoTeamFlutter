@@ -1,0 +1,15 @@
+补验② 同名冲突提示捕获记录（2026-12-27，dnsIp 书一详情页）
+
+构造：书架经 QA网络-基本UTF8 添加 QA测试书一（QA作者甲，bookUrl=http://127.0.0.1:18931/book/1.html）；
+经 QA网络-dnsIp自定义解析 搜索到同名同作者书（bookUrl=http://qa-dns-target.invalid:18931/book/1.html，详情页按钮为「加书架」= 未被判为已在架）。
+
+操作与结果：
+1. 点「查看目录」→ 目录页未打开；瞬时 SnackBar「目录为空」（该书目录抓取因 .invalid DNS 失败为空，代码 _openTocScreen 对空目录短路提示 tocEmpty，未到达冲突分支）；无崩溃。
+2. 点「阅读」（内联章节区按钮）→ 阅读器未打开；SnackBar（无障碍树全文，两次捕获一致）：
+   「加入书架失败，本书未加入书架，已取消打开：书架上已存在同名同作者的书《QA测试书一》（作者：QA作者甲），本次添加未生效，原有书籍及其章节未受影响。」
+   截图 36（提示在屏时拍摄）；无崩溃。
+3. 点「加书架」→ DB 核验 books 表仍仅 2 行（基本UTF8 两本书），dnsIp 书未入库；无崩溃。
+
+代码口径（只读）：book_info_screen_builders.part.dart:2588-2609 阅读路径 getBook(bookUrl)==null → addBook 冲突 → _snack(addToShelfFailedOpenCancelledWith(errorMessage)) + return（不打开阅读器）；:2263-2286 目录路径同理（空目录先行短路）。
+
+观察项：首次点「查看目录」后详情页新增 换源/阅读记录/暂无章节/阅读 节点（详情数据加载完成后渲染），非异常。

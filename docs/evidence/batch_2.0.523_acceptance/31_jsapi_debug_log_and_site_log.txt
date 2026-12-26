@@ -1,0 +1,30 @@
+QA网络-脚本请求一致性 验证证据摘录（2026-12-27）
+
+[A] 书源调试日志（关键字 QA，02:17:44 运行；截图 30）——详情阶段书名/作者规则输出为空、无错误行：
+[00:00.000] 书源名称: QA网络-脚本请求一致性
+[00:00.000] ⇒开始搜索关键字:QA
+[00:00.008] └列表大小:2
+[00:00.008]   [0] QA测试书一 - QA作者甲
+[00:00.008]   [1] QA测试书二 - QA作者乙
+[00:00.008] ︾开始解析详情页
+[00:00.025] ︽详情页解析完成
+[00:00.025] ┌获取书名
+[00:00.025] └   ← 空（预期应为 JS编码检测[正确中文]）
+[00:00.025] ┌获取作者
+[00:00.025] └   ← 空（预期应为 JS重试检测[QA-FLAKY-OK-重试成功]）
+[00:00.025] ︾开始解析目录页
+（日志共 35 条，全量滚动核对，未见 ERROR/异常行；简介规则无对应日志行但站点日志证明其 JS 已执行）
+
+[B] 网站日志（应用两次触发详情：02:16:51 UI 打开书一详情、02:17:44 书源调试）：
+[02:16:51] GET /book/1.html 200 / GET /jsapi/echo 200 ×2 / GET /toc/1.html 200
+[02:17:44] GET /search/utf8?q=QA 200 / GET /book/1.html 200 / GET /jsapi/echo 200 ×2 / GET /toc/1.html 200 / GET /chapter/1.html 200
+两个时间窗内均无应用发出的 /jsapi/gbk-text 与 /jsapi/flaky-text 请求（02:16:13 的 gbk-text 为 QA 自查 curl，非应用）。
+
+[C] 导入内容核对：以 Host=127.0.0.1:18931 抓取 /sources.json，本源规则文本占位符已全部替换为 127.0.0.1:18931：
+  name:   <js>'JS编码检测[' + qaAjax('http://127.0.0.1:18931/jsapi/gbk-text') + ']</js>
+  author: <js>'JS重试检测[' + qaAjax('http://127.0.0.1:18931/jsapi/flaky-text,{"retry":1}') + ']</js>
+  intro:  <js>'JS请求头检测 X-QA-Js-Header=' + qaEchoHeader('X-QA-Js-Header') + ' / UA=' + qaEchoHeader('User-Agent')</js>
+
+[D] 详情页实际渲染（截图 29）：书名=QA测试书一、作者=QA作者甲（均为搜索携带的回退值）；简介=「JS请求头检测 X-QA-Js-Header=js-ok / UA=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36」——简介规则（qaEchoHeader→java.ajax(选项JSON)）完整生效，自定义头 X-QA-Js-Header=js-ok 确实发出并被服务器回显。
+
+[E] 只读代码口径：rust/legado-js/src/host_api/network.rs ajax()——非 { 开头输入走纯 URL 分支（HttpOptions{url}→ajax_request_body_eval→prepare_request→send_plan_blocking）；{ 开头走选项 JSON 分支。同一设备同一 jsLib 中 qaAjax 以选项 JSON 入参成功、以纯 URL/URL+选项入参未发出任何请求，差异收敛在 ajax 纯 URL 入参处理路径；具体错误信息未被捕获（调试日志无错误行、Rust eprintln 不进 logcat）。未尝试修复。

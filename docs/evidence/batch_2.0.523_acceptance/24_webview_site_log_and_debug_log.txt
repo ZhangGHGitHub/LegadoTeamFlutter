@@ -1,0 +1,17 @@
+QA网络-WebView脚本页 FAIL 证据：测试网站日志中所有 /webjs/search 与 favicon 相关行
+（三次请求：搜索UI第1次 02:10:05、搜索UI第2次 02:11:05、书源调试 02:13:05；favicon.ico 404 为 WebView/Chromium 加载页面的特征请求）
+[02:10:05] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[02:10:05] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[02:10:15] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[02:11:05] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[02:11:05] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[02:13:05] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[02:13:05] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+
+书源调试日志（QA网络-WebView脚本页，关键字 QA，2026-12-27 02:13 运行）：
+[00:00.000] 书源名称: QA网络-WebView脚本页
+[00:00.000] ⇒开始搜索关键字:QA
+[00:00.000] ︾开始解析搜索页
+（此后 35 秒以上无任何后续日志行——无「获取书籍列表」、无列表大小、无错误行；证据截图 23）
+
+对照：直接 HTTP 请求 /webjs/search?q=QA 返回原始页（书籍列表由页内脚本延时 400ms 写入 #qa-results，直接请求拿不到渲染后的 DOM；原始页中 class="book" 字符串仅出现在 <script> 源码文本内）。

@@ -1,0 +1,46 @@
+# 附带观察探针（承接证据 48）：点击书架上的「幽灵书籍」后的行为
+# 操作：在幽灵书籍仍显示的书架页，点击 QA测试书二 卡片（input tap 188 1107），等待 2s 后 dump。
+
+=== dump：点击幽灵书籍后打开的详情页 ===
+[84,156] click=True desc='Back' text='' cls=Button
+[900,156] click=True desc='分享' text='' cls=Button
+[1020,156] click=True desc='更多' text='' cls=Button
+[204,744] click=True desc='' text='' cls=ImageView
+[643,660] click=True desc='QA测试书二' text='' cls=View
+[555,767] click=True desc='QA作者乙' text='' cls=View
+[685,848] click=True desc='来源：QA网络-基本UTF8' text='' cls=View
+[935,848] click=True desc='换源' text='' cls=View
+[153,1135] click=True desc='加书架' text='' cls=View
+[411,1135] click=True desc='查看目录' text='' cls=View
+[669,1135] click=True desc='书源' text='' cls=View
+[927,1135] click=True desc='阅读记录' text='' cls=View
+[339,1293] click=False desc='在读 · 第1章 QA正文标记三' text='' cls=View
+[284,1375] click=False desc='最新 · 第1章 QA正文标记三' text='' cls=View
+[96,1467] click=False desc='共 1 章' text='' cls=View
+[182,1467] click=False desc='|' text='' cls=View
+[247,1467] click=False desc='未读' text='' cls=View
+[540,1620] click=False desc='第二本测试书，用于验证列表规则解析多条目。' text='' cls=View
+[887,1788] click=True desc='阅读' text='' cls=Button
+
+=== 崩溃面检查（探针后）===
+$ adb shell "run-as io.legado.flutter_legado ls -la app_flutter/crash_log.txt"
+ls: app_flutter/crash_log.txt: No such file or directory    → 无崩溃记录生成
+
+=== app_log.txt 全文（探针未产生新条目）===
+[2026-12-27 01:12:11] [布局告警] A RenderFlex overflowed by 27 pixels on the right.
+[2026-12-27 02:28:10] [布局告警] A RenderFlex overflowed by 27 pixels on the right.
+[2026-12-27 02:44:01] [布局告警] A RenderFlex overflowed by 27 pixels on the right.
+（注：01:12 条目产生于上一批次（2.0.522 复测）会话时段；02:28/02:44 两条在本会话时段内，
+ 日志未注明具体页面，无法归因到具体屏幕，如实登记。）
+
+=== 判定与代码口径 ===
+1. 点击幽灵书籍 → 详情页正常打开，书名/作者/来源/简介/章节数/阅读进度全部按**删除前的旧数据**渲染，
+   无崩溃、无「书籍不存在」提示。
+2. 详情页按钮为「**加书架**」（而非「已在书架」）——与代码口径一致：
+   book_info_screen_load.part.dart:107-114：api.getBook(url) 查 DB 返回 null（书已删）→
+   resolveInBookshelf(dbBook=null, widget.book) 判不在书架 → book = widget.book（路由参数传入的
+   旧 Book 对象，bookshelf_screen.dart:370 arguments: book）→ 用旧对象完整渲染。
+   即：DB 已无此书，但 UI 链路（书架旧列表 → 路由参数旧对象）让已删除书籍看起来完全可交互；
+   若点「加书架」预期会把已删除的书重新插回（未实测，避免在清理阶段重新造数）。
+3. 「阅读」/「查看目录」未探针：测试网站已关闭（18931 无监听），网络抓取必然失败，
+   无法区分「幽灵态自身行为」与「网站已关的必然失败」，故不作为结论依据，如实登记。

@@ -1,0 +1,15 @@
+失败重试源（QA网络-失败重试）验证日志摘录（site_523.log）：
+
+== 搜索级（/flaky/reset 复位后搜索 QA，关键词 QA）==
+[QA-SITE 02:06:49] FLAKY /flaky/search/2 第 1 次请求 -> 503
+[QA-SITE 02:06:49] FLAKY /flaky/search/2 第 2 次请求 -> 503
+[QA-SITE 02:06:49] FLAKY /flaky/search/2 请求 -> 200（失败次数已用尽）
+…第 3 次请求 200（失败次数用尽），搜索最终返回 2 本：QA重试书一/QA重试书二（证据 17）
+
+== 详情级（书二 href 内嵌 URL 选项，/flaky/book/2 计数自复位后未动）==
+[QA-SITE 02:07:08] FLAKY /flaky/book/2 第 2 次请求 -> 503
+[02:07:08] 127.0.0.1 "GET /flaky/book/2 HTTP/1.1" 503 -
+[QA-SITE 02:07:08] FLAKY /flaky/book/2 请求 -> 200（失败次数已用尽）
+[02:07:08] 127.0.0.1 "GET /flaky/book/2 HTTP/1.1" 200 -
+
+详情页正常打开：QA重试书二 / QA作者乙 / 共 1 章（证据 18）

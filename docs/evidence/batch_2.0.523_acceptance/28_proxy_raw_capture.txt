@@ -1,0 +1,18 @@
+QA网络-代理请求 PASS 证据：原始字节捕获（2026-12-27 02:15:55，诊断用 socket 记录器临时占用 127.0.0.1:18931，记录应用真实外发请求字节后回 404）
+
+捕获到的应用实际请求（代理源 searchUrl 触发，关键词 QA）：
+GET http://qa-proxy-target.invalid:18931/echo/headers?q=QA HTTP/1.1
+keep-alive: 300
+connection: Keep-Alive
+cache-control: no-cache
+user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36
+accept: */*
+accept-encoding: gzip,deflate,br
+host: qa-proxy-target.invalid:18931
+
+判定要点：
+1. 请求行为绝对形式 URI「GET http://qa-proxy-target.invalid:18931/echo/headers?q=QA HTTP/1.1」——应用以正向代理客户端方式发出请求，proxy 选项被消费（.invalid 域直连不可能成功；网站日志同刻有 PROXY-MODE 行：target=http://qa-proxy-target.invalid:18931/echo/headers?q=QA + loopback -> 本站）。
+2. 外发请求头共 7 条（keep-alive/connection/cache-control/user-agent/accept/accept-encoding/host），其中无任何 proxy 相关头——代理配置被提取为请求设置而非随请求外发。
+3. host 头为原始目标 qa-proxy-target.invalid:18931，符合代理语义。
+
+UI 展示限制（与 4.4 同因，如实登记）：/echo/headers 把每条头渲染为同 href（/book/1.html）的书籍，应用解析期按 bookUrl 去重仅留首条，故搜索结果 UI 只显示 1 条「keep-alive: 300」，X-QA-Via-Proxy: 1（服务器代理模式注入）无法在结果 UI 呈现；代理消费判定以上述请求行+网站日志 PROXY-MODE 行为准。结果中亦无 proxy 条目。

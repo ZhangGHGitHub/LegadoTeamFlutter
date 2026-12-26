@@ -1,0 +1,13 @@
+
+===== 2026-12-27T02:02:41.022118 from ('127.0.0.1', 1456) =====
+GET /echo/headers?q=QA HTTP/1.1
+keep-alive: 300
+connection: Keep-Alive
+cache-control: no-cache
+x-qa-custom: qa-header-ok
+user-agent: QA-Legado-Test/1.0
+accept: */*
+accept-encoding: gzip,deflate,br
+host: 127.0.0.1:18931
+
+

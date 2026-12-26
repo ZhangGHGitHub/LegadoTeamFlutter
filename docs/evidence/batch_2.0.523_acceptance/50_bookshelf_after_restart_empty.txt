@@ -1,0 +1,25 @@
+# 清理终验：force-stop → 重新启动后，书架为空（确认 DB 删除已持久化、幽灵态仅为内存旧状态、应用重启正常）
+# 操作：
+#   $ adb shell "am force-stop io.legado.flutter_legado"
+#   $ adb shell "monkey -p io.legado.flutter_legado -c android.intent.category.LAUNCHER 1"   → Events injected: 1
+#   等待 7s 后 dump（应用直接落在书架 Tab）
+
+=== dump：重启后书架页 ===
+[900,168] click=False desc='搜索' text='' cls=View
+[900,168] click=True desc='' text='' cls=Button
+[1020,168] click=True desc='更多' text='' cls=Button
+[102,492] click=True desc='全部&#10;Tab 1 of 1' text='' cls=View
+[132,340] click=False desc='书架' text='' cls=View
+[540,1050] click=True desc='(ಥ﹏ಥ)' text='' cls=View
+[540,1245] click=False desc='书架还空着，先去搜索书籍或从发现里添加吧！' text='' cls=View
+[108,1800] click=True desc='首页&#10;Tab 1 of 5' text='' cls=Button
+[324,1800] click=True desc='书架&#10;Tab 2 of 5' text='' cls=Button
+[540,1800] click=True desc='发现&#10;Tab 3 of 5' text='' cls=Button
+[756,1800] click=True desc='订阅&#10;Tab 4 of 5' text='' cls=Button
+[972,1800] click=True desc='我的&#10;Tab 5 of 5' text='' cls=Button
+
+=== 判定 ===
+- 重启后书架为空态「(ಥ﹏ಥ) 书架还空着，先去搜索书籍或从发现里添加吧！」，无幽灵书籍、无崩溃弹窗。
+- 结合证据 48/49：删除本身已持久化（DB books=0），幽灵显示只是 BookshelfNotifier 内存旧态；
+  重启（或任何触发 Notifier 重载的路径）后恢复正常。
+- 应用重启后运行正常，设备停留在书架空态（中性状态）。

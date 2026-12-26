@@ -1,0 +1,93 @@
+# 清理执行记录（2026-12-27）：各操作的核验输出汇总
+# 命令均可复现：adb -s 192.168.100.62:5555（MuMu Test测试，应用 io.legado.flutter_legado 2.0.523/524 debug）
+
+== 1. 删除测试书源（11 个 QA网络-*）==
+操作：书源管理 → 批量模式 → 全选（11/11）→ 删除 → 确认「确定要删除选中的 11 个书源吗？」→ 删除
+UI 核验（操作当时 dump）：书源管理列表「暂无书源」+ SnackBar「已删除所选书源」
+终复核（清理全部完成、应用重启后）：我的 → 书源管理 dump：
+  [540,1021] click=False desc='暂无书源' text='' cls=View
+  [540,1147] click=False desc='点击右上角菜单「新建书源」新建，或导入书源' text='' cls=View
+  [252,1795] click=True desc='全选（0/0）' text='' cls=View
+DB：SELECT COUNT(*) FROM book_sources → 0；book_groups → 0（QA网络测试 分组随书源消失）
+
+== 2. 删除书架书籍（3 本：QA测试书一 / QA测试书二 / QA重试书二）==
+操作：书架 → 更多 → 书架管理 → 勾选 3 本 → 删除 → 确认「确定要删除选中的 3 本书吗？」→ 删除
+UI 核验（操作当时）：书架管理页「书架为空 / 请先在书架添加书籍」
+终复核（应用重启后）：书架空态「(ಥ﹏ಥ) / 书架还空着，先去搜索书籍或从发现里添加吧！」（证据 50）
+我的页统计复核（dump）：「累计阅读 0 本」「阅读时长 0.0 小时」
+DB：books → 0；chapters → 0
+注：删除后立即返回书架页曾显示「幽灵书籍」（附带观察 O1，见证据 48/49；删除本身已持久化——
+    DB=0、重启后空态、我的页统计归零）。
+
+== 3. 残留表普查与精确删除（先只读普查，后逐表 DELETE）==
+初查（只读全表普查）发现的残留值 → 清理后复核值：
+  readRecord       4 行 → 0
+    （孤儿行明细：rar_normal[20261226 批次 RAR 导入测试书，该书已被该批次删除]、
+      qa_regression_book[20261226 批次测试书]、qa522_book[20261227 522 复测书]、
+      QA测试书二[本次回归阅读]；4 行对应书籍均已不存在，books=0）
+  readRecordDaily  2 行 → 0（2026-12-26:114 秒、2026-12-27:248 秒；两日阅读全部为验收批次测试书）
+  cached_chapters  1 行 → 0（http://127.0.0.1:18931/book/2.html 第1章「QA正文标记三」，本次回归产生）
+  search_keywords  2 行 → 0（QA / QAQA，本次逐源验证的搜索历史）
+  caches           3 行 → 1 行
+    删除：config:searchScope（值 "::http://127.0.0.1:18931/qa/basic-utf8"，本次单书源搜索范围
+          残留、指向已删测试源；search_notifier.dart:579 对含 "::" 的值本就忽略不恢复）、
+          config:searchGroup（空值伴生行）
+    保留：config:threadCount=16（应用启动 syncThreadCountOnStartup 以 SharedPreferences 默认值 16
+          自动同步写入，main.dart:122 注释「缺省 16」、:245 起实现；非测试数据，删除后下次启动仍会重建）
+删除方式：run-as sqlite3 精确 DELETE（沿用 2.0.522 报告清理先例「孤儿行按精确条件 DELETE」）；
+  应用全程未停止、未清数据；删除后 UI 与 DB 复核均正常（应用响应、无异常弹窗）。
+异常读数登记：初查全表普查时 highlightRules 读得 1 行；随后三次读数（SELECT *、COUNT(*)、
+  复扫）均为 0 行。本会话未对该表做任何写操作；应用代码中该表仅有 UI 主动删除路径
+  （highlight_rules_notifier.dart deleteRule/batchDelete），无自动清理逻辑。
+  判定：初查为异常读数，终态 0 行无歧义。sqlite_sequence 中 highlightRules=1、
+  highlight_tag_rules=2、tag_group_rules=1、cached_chapters=3 为历史自增序列号（内部计数器，
+  非数据行；highlightRules 的 seq=1 对应 522 批次 qa522rule 曾插入、当时已删）。
+
+== 4. 测试网站进程与端口 ==
+后台任务停止（TaskStop "Restart test website on port 18931" → status: killed）
+netstat -ano | findstr 18931 → 仅 1 条客户端 TIME_WAIT 套接字（127.0.0.1:12682 → 127.0.0.1:18931，
+  系统自动消散，非监听）
+netstat -ano | findstr LISTENING | findstr 18931 → 无匹配（findstr 退出码 1）→ **端口已释放**
+宿主机遗留 python.exe ×2（PID 77760 / 70924）经 CommandLine 核实为 Basalt serve.server
+  （本地模型服务，与本任务无关），未触碰。
+
+== 5. adb reverse 映射 ==
+adb -s 192.168.100.62:5555 reverse --remove tcp:18931 → 退出码 0
+adb reverse --list → 空（无残留映射）
+
+== 6. 遗留测试文件删除（任务授权清单内 2 个）==
+run-as io.legado.flutter_legado rm files/external_import/qa_dup_book_a.txt files/external_import/qa_regression_book.txt
+  → 退出码 0
+复核：ls -la files/external_import/ → 目录空（仅 . 与 ..）
+
+== 7. 误建文件删除（本会话产物）==
+应用 HOME 目录（/data/user/0/io.legado.flutter_legado/）下 0 字节 legado.db
+  （-rw------- 1 u0_a71 u0_a71 0 2026-12-27 02:23，本次验证中一条路径误写的 sqlite3 命令所创建；
+    真实数据库位于 app_flutter/legado.db）
+run-as io.legado.flutter_legado rm legado.db → 退出码 0
+复核：HOME 目录 ls 已无 legado.db；真实 DB app_flutter/legado.db 完好
+  （终验时 360,448 字节、-wal 0 字节已 checkpoint、查询正常返回）。
+
+== 8. 校准截图删除（本会话产物）==
+rm /sdcard/cal_0.png ... /sdcard/cal_9.png（亮度校准时推入的 10 张截图）→ 退出码 0
+复核：ls /sdcard/cal_*.png → "No such file or directory"
+
+== 9. DB 终态（应用重启后只读查询，2026-12-27）==
+books=0  chapters=0  book_sources=0  book_groups=0  bookmarks=0  highlights=0  highlightRules=0
+readRecord=0  readRecordDaily=0  cached_chapters=0  search_keywords=0  download_tasks=0
+rssSources=0  ruleSubs=0  caches=1（仅 config:threadCount，保留）
+其余全表普查为 0 的表：auto_task_rules、book_character_profiles、book_marks、book_memos、
+book_source_check_states、chapter_reviews、cookies、coverRules、dictRules、httpTTS、keyboardAssists、
+replace_rules、rssArticles、rssReadRecords、rssStars、searchBooks、servers、tag_group_rules、txtTocRules
+app_flutter/crash_log.txt 不存在（全程无崩溃记录生成）。
+
+== 10. 未触碰项（非本次授权清单，如实记录供后续处置）==
+- 应用数据未清除（未 pm clear）、应用未卸载、应用源码未修改。
+- /sdcard/Download/ 内大量更早批次既有文件（2026-09~11 日期：legado 各版本 APK、KernelSU apk、
+  batch28_*.zip、qb22_book_*.txt、tmp_qb1*.txt、manga_*、HighlightRules*.json、bookshelf_ref.json、
+  source_1270.json、video_sources_9.json、gbkbook.txt、batch7a/b_*.txt 及 legado/legado_b11/
+  legado_backup/legado_ro 目录）——未触碰。
+- app_flutter/backup/legado_backup_1798299231684.json（2026-12-26 23:33 生成的空备份，
+  全字段为空数组/空对象，上一批次会话产物）——未触碰。
+- /sdcard/ 根目录多个 2026-09 既有 XML/PNG（win*.xml、_tmp_*.png、.chk.xml 等）——未触碰。
+- files/bottomBarSkins、files/tts_cache、app_flutter/archive_import 均为空目录（无本次残留）。
