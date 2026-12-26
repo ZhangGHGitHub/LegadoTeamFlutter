@@ -4,8 +4,9 @@
 //! 对应 Kotlin 原版 `ArchiveUtils` + `LocalBook.importArchiveFile` 逻辑。
 //!
 //! 处理流程：
-//! 1. 打开压缩包（ZIP 使用 `zip` crate，RAR 使用 `unrar` crate，
-//!    7z 使用 `sevenz-rust2`；7z 打开前先做 32 字节签名头预检，见 §2.34 批24b）
+//! 1. 打开压缩包（ZIP 使用 `zip` crate；RAR 使用纯 Rust `rars` crate，全平台
+//!    统一支持 RAR 1.3–7/加密/固实，见批6a；7z 使用 `sevenz-rust2`；7z 打开前
+//!    先做 32 字节签名头预检，见 §2.34 批24b）
 //! 2. 遍历压缩包条目，筛选书籍文件（.txt/.epub/.mobi/.pdf/.umd/.azw3/.azw）
 //! 3. 提取书籍文件到指定输出目录。**同包同名 basename 口径按格式区分**
 //!    （§2.34 批32b 登记）：7z 按文件序去重命名（`novel.txt` / `novel_2.txt`，
@@ -382,8 +383,11 @@ fn import_zip_file_with_limits(
 /// [批32] 与 7z/zip 同口径限额（fail-closed）：输入 ≤512 MiB、条目数
 /// ≤10000、单条目 ≤256 MiB、解压总量 ≤512 MiB；声明大小与实际读取字节
 /// 双重计数；条目名路径安全整包校验；先写 `.part`，成功后才落位，
-/// 失败清理临时文件。Android/iOS 仍为「明确不支持」（见下方平台桩）。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// 失败清理临时文件。
+///
+/// [批6a | 2026-12-26] 全平台（含 Android/iOS）统一走纯 Rust `rars` 解压
+/// （RAR 1.3–7，支持固实与加密），解除原 `unrar` 平台条件桩；分卷 RAR 与
+/// RAR5 重定向条目（符号链接等）明确拒绝/跳过。
 pub fn import_rar_file(
     rar_path: &str,
     output_dir: &str,
@@ -392,191 +396,121 @@ pub fn import_rar_file(
     import_rar_file_with_limits(rar_path, output_dir, password, &ArchiveLimits::default())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn import_rar_file_with_limits(
     rar_path: &str,
     output_dir: &str,
     password: Option<&str>,
     limits: &ArchiveLimits,
 ) -> LegadoResult<Vec<String>> {
-    precheck_archive_input_size(rar_path, limits, "RAR")?;
+    let archive = open_rar_archive(rar_path, password, limits)?;
+    let planned = plan_rar_book_entries(&archive, limits)?;
 
     // 确保输出目录存在
     fs::create_dir_all(output_dir)?;
 
-    // 根据是否有密码选择不同的打开方式
-    let arc = match password {
-        Some(pw) => unrar::Archive::with_password(rar_path, pw),
-        None => unrar::Archive::new(rar_path),
-    };
-
-    let mut open_arc = arc
-        .open_for_processing()
-        .map_err(|e| LegadoError::BookParse(format!("无法打开RAR文件: {e}")))?;
-
     let mut pending: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut total_read: u64 = 0;
-    let mut total_declared: u64 = 0;
-    let mut entries_seen: usize = 0;
+    let mut chunk = [0u8; 64 * 1024];
 
-    // 逐条目处理 RAR 文件
-    loop {
-        let header_result = match open_arc.read_header() {
-            Ok(result) => result,
+    for (seq, entry) in planned.iter().enumerate() {
+        let out_path = match safe_output_path(output_dir, &entry.base_name) {
+            Ok(path) => path,
             Err(e) => {
                 remove_part_files(&pending);
-                return Err(LegadoError::BookParse(format!("读取RAR条目失败: {e}")));
+                return Err(e);
+            }
+        };
+        let temp_path =
+            out_path.with_file_name(format!(".legado_rar_{}.{}.part", seq + 1, entry.base_name));
+        let _ = fs::remove_file(&temp_path);
+        let mut out_file = match File::create(&temp_path) {
+            Ok(file) => file,
+            Err(e) => {
+                remove_part_files(&pending);
+                return Err(LegadoError::BookParse(format!(
+                    "创建RAR输出文件失败 [{}]: {e}",
+                    entry.base_name
+                )));
+            }
+        };
+        pending.push((temp_path, out_path));
+
+        // 流式解码到 `.part`：避免把 256 MiB 上限的单个条目整体读入内存
+        // （移动端 OOM 风险）；rars 在解码期按选项再拦截单条目/总量/字典。
+        let mut reader = match archive.open_member(entry.index, rar_read_options(password, limits))
+        {
+            Ok(reader) => reader,
+            Err(e) => {
+                remove_part_files(&pending);
+                return Err(LegadoError::BookParse(format!(
+                    "解压RAR文件失败 [{}]: {}",
+                    entry.base_name,
+                    format_rar_error(&e)
+                )));
             }
         };
 
-        match header_result {
-            Some(arc_with_file) => {
-                entries_seen += 1;
-                if entries_seen > limits.max_entries {
+        let mut entry_read: u64 = 0;
+        loop {
+            let n = match reader.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) => {
                     remove_part_files(&pending);
                     return Err(LegadoError::BookParse(format!(
-                        "RAR 条目数超限（超过 {}）",
-                        limits.max_entries
+                        "解压RAR文件失败 [{}]: {}",
+                        entry.base_name,
+                        format_rar_io_error(&e)
                     )));
                 }
-                let entry = arc_with_file.entry();
-
-                // 条目名路径安全（含目录条目）：任一不安全 → 整包拒绝
-                let name = entry.filename.to_string_lossy().to_string();
-                if let Err(e) = validate_archive_entry_name(&name, "RAR") {
-                    remove_part_files(&pending);
-                    return Err(e);
-                }
-
-                // 跳过目录
-                if entry.is_directory() {
-                    open_arc = match arc_with_file.skip() {
-                        Ok(next) => next,
-                        Err(e) => {
-                            remove_part_files(&pending);
-                            return Err(LegadoError::BookParse(format!("跳过RAR条目失败: {e}")));
-                        }
-                    };
-                    continue;
-                }
-
-                // 声明大小预检（实际读取另行计数）
-                let declared_size = entry.unpacked_size;
-                if declared_size > limits.max_entry_size {
-                    remove_part_files(&pending);
-                    return Err(LegadoError::BookParse(format!(
-                        "RAR 单条目过大 [{name}]（{declared_size} 字节，上限 {} 字节）",
-                        limits.max_entry_size
-                    )));
-                }
-                total_declared = total_declared.saturating_add(declared_size);
-                if total_declared > limits.max_total_size {
-                    remove_part_files(&pending);
-                    return Err(LegadoError::BookParse(format!(
-                        "RAR 解压总量超限（声明合计超过 {} 字节）",
-                        limits.max_total_size
-                    )));
-                }
-
-                let base_name = file_base_name(&name).to_string();
-
-                // 跳过隐藏文件和非书籍文件（仍需读尽条目以推进 unrar 状态机）
-                if base_name.starts_with('.') || !is_book_file(&base_name) {
-                    open_arc = match arc_with_file.skip() {
-                        Ok(next) => next,
-                        Err(e) => {
-                            remove_part_files(&pending);
-                            return Err(LegadoError::BookParse(format!("跳过RAR条目失败: {e}")));
-                        }
-                    };
-                    continue;
-                }
-
-                // 读取文件内容（unrar 必须整条读取后才能继续）
-                let (data, next_arc) = match arc_with_file.read() {
-                    Ok(result) => result,
-                    Err(e) => {
-                        remove_part_files(&pending);
-                        return Err(LegadoError::BookParse(format!(
-                            "解压RAR文件失败 [{base_name}]: {e}"
-                        )));
-                    }
-                };
-                let entry_read = data.len() as u64;
-                total_read = total_read.saturating_add(entry_read);
-                if entry_read > limits.max_entry_size {
-                    remove_part_files(&pending);
-                    return Err(LegadoError::BookParse(format!(
-                        "RAR 单条目超限 [{base_name}]（超过 {} 字节）",
-                        limits.max_entry_size
-                    )));
-                }
-                if total_read > limits.max_total_size {
-                    remove_part_files(&pending);
-                    return Err(LegadoError::BookParse(format!(
-                        "RAR 解压总量超限（超过 {} 字节）",
-                        limits.max_total_size
-                    )));
-                }
-                if entry_read != declared_size {
-                    remove_part_files(&pending);
-                    return Err(LegadoError::BookParse(format!(
-                        "RAR 条目读取不完整 [{base_name}]（声明 {} 字节，实际读取 {entry_read} 字节）",
-                        declared_size
-                    )));
-                }
-
-                // 构造安全的输出路径并写入临时文件
-                let out_path = match safe_output_path(output_dir, &base_name) {
-                    Ok(path) => path,
-                    Err(e) => {
-                        remove_part_files(&pending);
-                        return Err(e);
-                    }
-                };
-                let temp_path =
-                    out_path.with_file_name(format!(".legado_rar_{entries_seen}.{base_name}.part"));
-                let _ = fs::remove_file(&temp_path);
-                let write_result = (|| -> LegadoResult<()> {
-                    let mut out_file = File::create(&temp_path).map_err(|e| {
-                        LegadoError::BookParse(format!("创建RAR输出文件失败 [{base_name}]: {e}"))
-                    })?;
-                    out_file.write_all(&data).map_err(|e| {
-                        LegadoError::BookParse(format!("写入RAR输出文件失败 [{base_name}]: {e}"))
-                    })?;
-                    out_file.flush().map_err(|e| {
-                        LegadoError::BookParse(format!("写入RAR输出文件失败 [{base_name}]: {e}"))
-                    })?;
-                    Ok(())
-                })();
-                if let Err(err) = write_result {
-                    let _ = fs::remove_file(&temp_path);
-                    remove_part_files(&pending);
-                    return Err(err);
-                }
-                pending.push((temp_path, out_path));
-
-                open_arc = next_arc;
+            };
+            if n == 0 {
+                break;
             }
-            None => break, // 所有条目处理完毕
+            entry_read = entry_read.saturating_add(n as u64);
+            total_read = total_read.saturating_add(n as u64);
+            if entry_read > limits.max_entry_size {
+                remove_part_files(&pending);
+                return Err(LegadoError::BookParse(format!(
+                    "RAR 单条目超限 [{}]（超过 {} 字节）",
+                    entry.base_name, limits.max_entry_size
+                )));
+            }
+            if total_read > limits.max_total_size {
+                remove_part_files(&pending);
+                return Err(LegadoError::BookParse(format!(
+                    "RAR 解压总量超限（超过 {} 字节）",
+                    limits.max_total_size
+                )));
+            }
+            if let Err(e) = out_file.write_all(&chunk[..n]) {
+                remove_part_files(&pending);
+                return Err(LegadoError::BookParse(format!(
+                    "写入RAR输出文件失败 [{}]: {e}",
+                    entry.base_name
+                )));
+            }
+        }
+        // 结束流读取器（后台解码线程随之收尾），再刷盘与复核声明大小
+        drop(reader);
+        if let Err(e) = out_file.flush() {
+            remove_part_files(&pending);
+            return Err(LegadoError::BookParse(format!(
+                "写入RAR输出文件失败 [{}]: {e}",
+                entry.base_name
+            )));
+        }
+        if entry_read != entry.declared_size {
+            remove_part_files(&pending);
+            return Err(LegadoError::BookParse(format!(
+                "RAR 条目读取不完整 [{}]（声明 {} 字节，实际读取 {entry_read} 字节）",
+                entry.base_name, entry.declared_size
+            )));
         }
     }
 
     // 整包读取成功后再落位（失败清理全部 `.part` 并回滚，既有输出不被丢弃；
     // 批32b P2-1 起由 `land_pending_files` 统一处理）
     land_pending_files(pending, "RAR")
-}
-
-/// 当前平台不支持 RAR（unrar_sys 无法交叉编译）
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn import_rar_file(
-    _rar_path: &str,
-    _output_dir: &str,
-    _password: Option<&str>,
-) -> LegadoResult<Vec<String>> {
-    Err(LegadoError::BookParse(
-        "当前平台暂不支持 RAR 解压".to_string(),
-    ))
 }
 
 /// 列出 ZIP 压缩包中的书籍文件名（不解压）
@@ -643,33 +577,135 @@ fn list_zip_book_files_with_limits(
 ///
 /// # 返回
 /// 书籍文件名列表
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn list_rar_book_files(rar_path: &str, password: Option<&str>) -> LegadoResult<Vec<String>> {
     list_rar_book_files_with_limits(rar_path, password, &ArchiveLimits::default())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn list_rar_book_files_with_limits(
     rar_path: &str,
     password: Option<&str>,
     limits: &ArchiveLimits,
 ) -> LegadoResult<Vec<String>> {
+    let archive = open_rar_archive(rar_path, password, limits)?;
+    let planned = plan_rar_book_entries(&archive, limits)?;
+    Ok(planned.into_iter().map(|entry| entry.base_name).collect())
+}
+
+// ============================================================
+// RAR 公共实现（批6a：纯 Rust `rars`，全平台统一）
+// ============================================================
+
+/// RAR 头部明文累计上限（64 MiB，纵深防御；对齐 7z 头部上限口径）
+const RAR_MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 构造 RAR 读取选项（与 zip/7z 同口径限额 + 可选密码）
+///
+/// - `max_header_count` 给解析期设上限（条目数上限的 2 倍 + 16，覆盖主头/
+///   结束头/服务头），解析完成后再按 `ArchiveLimits::max_entries` 精确校验成员数；
+/// - `max_member_output_bytes` / `max_total_output_bytes` 交给 rars 在解码期
+///   逐条目/累计拦截（声明值 + 实际输出双重约束）；
+/// - `max_rar50_dictionary_bytes` 对齐 7z 字典上限（默认 128 MiB），防止
+///   RAR5/7 声明超大字典触发移动端 OOM；
+/// - `max_reader_workspace_bytes` 以总量上限封顶解码工作区。
+fn rar_read_options<'a>(
+    password: Option<&'a str>,
+    limits: &ArchiveLimits,
+) -> rars::ArchiveReadOptions<'a> {
+    rars::ArchiveReadOptions::with_optional_password(password.map(str::as_bytes))
+        .with_max_header_count(
+            (limits.max_entries as u64)
+                .saturating_mul(2)
+                .saturating_add(16),
+        )
+        .with_max_header_bytes(RAR_MAX_HEADER_BYTES)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(limits.max_total_size)
+        .with_max_rar50_dictionary_bytes(limits.max_dict_size)
+        .with_max_reader_workspace_bytes(limits.max_total_size)
+}
+
+/// `rars` 错误 → 中文说明（保留底层上下文）
+fn format_rar_error(err: &rars::Error) -> String {
+    use rars::ErrorKind;
+    match err.kind() {
+        ErrorKind::PasswordRequired => "RAR 文件已加密（需要密码）".to_string(),
+        ErrorKind::BadPassword => "RAR 密码错误或加密数据损坏".to_string(),
+        ErrorKind::UnsupportedFormat => format!("不是有效的 RAR 文件（{err}）"),
+        ErrorKind::UnsupportedFeature => format!("不支持的 RAR 特性（{err}）"),
+        ErrorKind::ResourceLimit => format!("RAR 解压资源超限（{err}）"),
+        ErrorKind::ChecksumMismatch => {
+            format!("RAR 文件校验失败（CRC 错误，文件可能损坏）: {err}")
+        }
+        _ => err.to_string(),
+    }
+}
+
+/// `MemberReader` 的 `io::Error` 可能包裹 `rars::Error`（CRC/密码/限额），
+/// 优先还原中文说明
+fn format_rar_io_error(err: &std::io::Error) -> String {
+    if let Some(inner) = err.get_ref() {
+        if let Some(rar_err) = inner.downcast_ref::<rars::Error>() {
+            return format_rar_error(rar_err);
+        }
+    }
+    err.to_string()
+}
+
+/// 打开 RAR 并做跨条目公共预检（输入大小 + 非分卷）
+fn open_rar_archive(
+    rar_path: &str,
+    password: Option<&str>,
+    limits: &ArchiveLimits,
+) -> LegadoResult<rars::Archive> {
     precheck_archive_input_size(rar_path, limits, "RAR")?;
-    let arc = match password {
-        Some(pw) => unrar::Archive::with_password(rar_path, pw),
-        None => unrar::Archive::new(rar_path),
-    };
+    let archive = rars::ArchiveReader::read_path_with_options(
+        Path::new(rar_path),
+        rar_read_options(password, limits),
+    )
+    .map_err(|e| LegadoError::BookParse(format!("无法打开RAR文件: {}", format_rar_error(&e))))?;
+    if archive.is_volume() {
+        return Err(LegadoError::BookParse(
+            "不支持分卷 RAR（请使用单文件 RAR 后重试）".to_string(),
+        ));
+    }
+    Ok(archive)
+}
 
-    let open_arc = arc
-        .open_for_listing()
-        .map_err(|e| LegadoError::BookParse(format!("无法打开RAR文件: {e}")))?;
+/// 取成员显示名（RAR4 传统文件名按检测到的编码解码，失败回退有损 UTF-8）
+fn rar_member_name(
+    member: &rars::ArchiveMember,
+    encoding: Option<rars::filename::LegacyNameEncoding>,
+) -> String {
+    match member.decoded_name(encoding) {
+        Ok(name) => String::from_utf8_lossy(&name).into_owned(),
+        Err(_) => member.meta.name_lossy(),
+    }
+}
 
-    let mut book_files = Vec::new();
+/// 单个待提取 RAR 书籍条目
+struct RarBookEntry {
+    /// 归档顺序下标（`Archive::open_member` 同口径）
+    index: usize,
+    /// 输出 basename（去目录前缀）
+    base_name: String,
+    /// 头部声明解压大小（读取后复核）
+    declared_size: u64,
+}
+
+/// RAR 全包预检与书籍条目规划（列表/导入共用）
+///
+/// 与 zip/7z 同口径：条目数上限、条目名路径安全整包校验（含目录/非书籍条目）、
+/// 声明单条目与总量上限；分卷 RAR 明确拒绝；RAR5 重定向（符号链接/硬链接等）
+/// 不落盘、不导出。
+fn plan_rar_book_entries(
+    archive: &rars::Archive,
+    limits: &ArchiveLimits,
+) -> LegadoResult<Vec<RarBookEntry>> {
+    let encoding = archive.detect_legacy_name_encoding();
     let mut entries_seen: usize = 0;
     let mut total_declared: u64 = 0;
-    for entry_result in open_arc {
-        let entry =
-            entry_result.map_err(|e| LegadoError::BookParse(format!("读取RAR目录失败: {e}")))?;
+    let mut entries = Vec::new();
+    for (index, member) in archive.members().enumerate() {
         entries_seen += 1;
         if entries_seen > limits.max_entries {
             return Err(LegadoError::BookParse(format!(
@@ -678,19 +714,31 @@ fn list_rar_book_files_with_limits(
             )));
         }
 
-        let name = entry.filename.to_string_lossy().to_string();
+        // 条目名路径安全（含目录条目）：任一不安全 → 整包拒绝
+        let name = rar_member_name(&member, encoding);
         validate_archive_entry_name(&name, "RAR")?;
 
-        if entry.is_directory() {
+        // 分卷成员需要跨卷读取，单文件导入不支持
+        if member.meta.is_split_before || member.meta.is_split_after {
+            return Err(LegadoError::BookParse(
+                "不支持分卷 RAR（请使用单文件 RAR 后重试）".to_string(),
+            ));
+        }
+
+        // 跳过目录
+        if member.meta.is_directory {
             continue;
         }
-        if entry.unpacked_size > limits.max_entry_size {
+
+        // 声明大小预检（实际读取另行计数；非书籍条目也计入总量）
+        let declared_size = member.meta.unpacked_size;
+        if declared_size > limits.max_entry_size {
             return Err(LegadoError::BookParse(format!(
-                "RAR 单条目过大 [{name}]（{} 字节，上限 {} 字节）",
-                entry.unpacked_size, limits.max_entry_size
+                "RAR 单条目过大 [{name}]（{declared_size} 字节，上限 {} 字节）",
+                limits.max_entry_size
             )));
         }
-        total_declared = total_declared.saturating_add(entry.unpacked_size);
+        total_declared = total_declared.saturating_add(declared_size);
         if total_declared > limits.max_total_size {
             return Err(LegadoError::BookParse(format!(
                 "RAR 解压总量超限（声明合计超过 {} 字节）",
@@ -698,21 +746,22 @@ fn list_rar_book_files_with_limits(
             )));
         }
 
-        let base = file_base_name(&name).to_string();
-        if !base.starts_with('.') && is_book_file(&base) {
-            book_files.push(base);
+        // RAR5 重定向（符号链接/硬链接/目录联接等）不落盘、不导出
+        if member.meta.is_redirection {
+            continue;
         }
+
+        let base_name = file_base_name(&name).to_string();
+        if base_name.starts_with('.') || !is_book_file(&base_name) {
+            continue;
+        }
+        entries.push(RarBookEntry {
+            index,
+            base_name,
+            declared_size,
+        });
     }
-
-    Ok(book_files)
-}
-
-/// 当前平台不支持 RAR 列表
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn list_rar_book_files(_rar_path: &str, _password: Option<&str>) -> LegadoResult<Vec<String>> {
-    Err(LegadoError::BookParse(
-        "当前平台暂不支持 RAR 解压".to_string(),
-    ))
+    Ok(entries)
 }
 
 // ============================================================
@@ -2359,8 +2408,7 @@ mod tests {
         }
     }
 
-    /// RAR 输入限额在解析前生效（可解析平台；Android/iOS 保持明确不支持桩）
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// RAR 输入限额在解析前生效（批6a 起全平台统一实现，不再有平台桩）
     #[test]
     fn test_rar_input_size_limit_precheck() {
         let dir = unique_7z_dir("rar_inputsize");
@@ -2381,6 +2429,382 @@ mod tests {
         let err =
             list_rar_book_files_with_limits(path.to_str().unwrap(), None, &limits).unwrap_err();
         assert!(err.to_string().contains("RAR 文件过大"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ============================================================
+    // RAR 导入/列表测试（批6a：纯 Rust `rars`，夹具见 tests/fixtures/）
+    // ============================================================
+
+    /// 把 `tests/fixtures/` 下的 RAR 夹具复制到测试临时目录
+    fn copy_rar_fixture(dir: &Path, name: &str) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name);
+        let dst = dir.join(name);
+        fs::copy(&src, &dst).unwrap_or_else(|e| panic!("复制夹具失败 [{}]: {e}", src.display()));
+        dst
+    }
+
+    #[test]
+    fn test_rar5_store_list_and_import() {
+        let dir = unique_7z_dir("rar5_store");
+        let archive = copy_rar_fixture(&dir, "rar5_store.rar");
+        let archive_str = archive.to_str().unwrap();
+
+        let files = list_rar_book_files(archive_str, None).unwrap();
+        assert_eq!(files, vec!["novel.txt", "book.epub"]);
+
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(
+            fs::read_to_string(output.join("novel.txt")).unwrap(),
+            "RAR5 store 测试内容\n"
+        );
+        assert_eq!(
+            fs::read(output.join("book.epub")).unwrap(),
+            b"EPUB-RAR5-DATA"
+        );
+        assert!(!output.join("readme.md").exists());
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar5_compressed_and_solid_import() {
+        let dir = unique_7z_dir("rar5_compressed");
+        let archive = copy_rar_fixture(&dir, "rar5_compressed.rar");
+        let archive_str = archive.to_str().unwrap();
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["第一章.txt", "第二部.epub"]
+        );
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(
+            fs::read_to_string(output.join("第一章.txt")).unwrap(),
+            "第一章 开始\n".repeat(120)
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("第二部.epub")).unwrap(),
+            "compressed epub payload ".repeat(30)
+        );
+        assert!(!output.join("notes.md").exists());
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+
+        // 固实 RAR5：非书籍条目（notes.md/cover.png）夹在书籍条目之间，
+        // 逐条流式读取必须正确解码固实历史并只落盘书籍文件
+        let dir = unique_7z_dir("rar5_solid");
+        let archive = copy_rar_fixture(&dir, "rar5_solid.rar");
+        let archive_str = archive.to_str().unwrap();
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["solid_novel.txt", "solid_epub.epub"]
+        );
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 2);
+        let shared = "solid common prefix 固实压缩共享历史 ".repeat(40);
+        assert_eq!(
+            fs::read_to_string(output.join("solid_novel.txt")).unwrap(),
+            format!("{shared} novel body")
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("solid_epub.epub")).unwrap(),
+            format!("{shared} epub body")
+        );
+        assert!(!output.join("notes.md").exists());
+        assert!(!output.join("cover.png").exists());
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar4_store_and_compressed_import() {
+        let dir = unique_7z_dir("rar4_store");
+        let archive = copy_rar_fixture(&dir, "rar4_store.rar");
+        let archive_str = archive.to_str().unwrap();
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["rar_normal.txt"]
+        );
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(
+            fs::read_to_string(output.join("rar_normal.txt")).unwrap(),
+            "RAR 回归中文正文 rar regression\n"
+        );
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR4 压缩（V29 LZSS/PPMd）+ 传统 Unicode 中文文件名
+        let dir = unique_7z_dir("rar4_compressed");
+        let archive = copy_rar_fixture(&dir, "rar4_compressed.rar");
+        let archive_str = archive.to_str().unwrap();
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["rar4_novel.txt", "中文书名.txt"]
+        );
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 2);
+        let expected = "RAR4 压缩正文内容\n".repeat(80);
+        assert_eq!(
+            fs::read_to_string(output.join("rar4_novel.txt")).unwrap(),
+            expected
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("中文书名.txt")).unwrap(),
+            expected
+        );
+        assert!(!output.join("readme.md").exists());
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+
+        // RAR4 固实
+        let dir = unique_7z_dir("rar4_solid");
+        let archive = copy_rar_fixture(&dir, "rar4_solid.rar");
+        let archive_str = archive.to_str().unwrap();
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["rar4_solid_novel.txt"]
+        );
+        let output = dir.join("out");
+        let extracted = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap();
+        assert_eq!(extracted.len(), 1);
+        let shared = "RAR4 solid shared history 固实 ".repeat(40);
+        assert_eq!(
+            fs::read_to_string(output.join("rar4_solid_novel.txt")).unwrap(),
+            format!("{shared} novel")
+        );
+        assert!(!output.join("preface.md").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar_encrypted_requires_correct_password() {
+        let dir = unique_7z_dir("rar_encrypted");
+        let archive = copy_rar_fixture(&dir, "rar5_encrypted.rar");
+        let archive_str = archive.to_str().unwrap();
+
+        // 明文头：无密码仍可列出条目名，但解压必须失败且清理 `.part`
+        assert_eq!(
+            list_rar_book_files(archive_str, None).unwrap(),
+            vec!["secret.txt", "secret2.epub"]
+        );
+        let output = dir.join("out_nopw");
+        let err = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("密码") || msg.contains("加密"),
+            "无密码解压加密 RAR 应报密码错误: {err}"
+        );
+        assert_no_part_files(&output);
+
+        let output = dir.join("out_badpw");
+        let err =
+            import_rar_file(archive_str, output.to_str().unwrap(), Some("wrong")).unwrap_err();
+        assert!(
+            err.to_string().contains("密码") || err.to_string().contains("加密"),
+            "错误密码应报密码错误: {err}"
+        );
+        assert_no_part_files(&output);
+
+        let output = dir.join("out_ok");
+        let extracted =
+            import_rar_file(archive_str, output.to_str().unwrap(), Some("legado-pass")).unwrap();
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(
+            fs::read_to_string(output.join("secret.txt")).unwrap(),
+            "加密 RAR5 内容\n"
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("secret2.epub")).unwrap(),
+            "secret epub payload"
+        );
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+
+        // 头部加密：无密码无法列出条目，有密码可正常列出/解压
+        let dir = unique_7z_dir("rar_header_encrypted");
+        let archive = copy_rar_fixture(&dir, "rar5_header_encrypted.rar");
+        let archive_str = archive.to_str().unwrap();
+        let err = list_rar_book_files(archive_str, None).unwrap_err();
+        assert!(
+            err.to_string().contains("密码") || err.to_string().contains("加密"),
+            "加密头无密码应失败: {err}"
+        );
+        assert_eq!(
+            list_rar_book_files(archive_str, Some("legado-pass")).unwrap(),
+            vec!["hidden.txt"]
+        );
+        let output = dir.join("out");
+        let extracted =
+            import_rar_file(archive_str, output.to_str().unwrap(), Some("legado-pass")).unwrap();
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(
+            fs::read_to_string(output.join("hidden.txt")).unwrap(),
+            "隐藏文件名内容\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar_rejects_traversal_and_absolute_names() {
+        let dir = unique_7z_dir("rar_traversal");
+        let archive = copy_rar_fixture(&dir, "rar5_traversal.rar");
+        let archive_str = archive.to_str().unwrap();
+        let err = list_rar_book_files(archive_str, None).unwrap_err();
+        assert!(
+            err.to_string().contains("路径穿越"),
+            "列表应拒绝路径穿越条目: {err}"
+        );
+        let output = dir.join("out");
+        let err = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap_err();
+        assert!(
+            err.to_string().contains("路径穿越"),
+            "导入应整包拒绝路径穿越条目: {err}"
+        );
+        assert!(!output.join("good.txt").exists());
+        assert!(!dir.join("evil.txt").exists());
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = unique_7z_dir("rar_absolute");
+        let archive = copy_rar_fixture(&dir, "rar5_absolute.rar");
+        let archive_str = archive.to_str().unwrap();
+        let err = list_rar_book_files(archive_str, None).unwrap_err();
+        assert!(
+            err.to_string().contains("绝对路径"),
+            "列表应拒绝绝对路径条目: {err}"
+        );
+        let output = dir.join("out");
+        let err = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap_err();
+        assert!(err.to_string().contains("绝对路径"), "{err}");
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar_multi_volume_rejected() {
+        let dir = unique_7z_dir("rar_volume");
+        let archive = copy_rar_fixture(&dir, "rar5_volume_part1.rar");
+        let archive_str = archive.to_str().unwrap();
+        let err = list_rar_book_files(archive_str, None).unwrap_err();
+        assert!(
+            err.to_string().contains("不支持分卷 RAR"),
+            "分卷 RAR 应明确拒绝: {err}"
+        );
+        let output = dir.join("out");
+        let err = import_rar_file(archive_str, output.to_str().unwrap(), None).unwrap_err();
+        assert!(err.to_string().contains("不支持分卷 RAR"), "{err}");
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar_corrupt_and_invalid_input() {
+        let dir = unique_7z_dir("rar_corrupt");
+        // 截断归档：打开期失败
+        let full = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("rar5_store.rar"),
+        )
+        .unwrap();
+        let truncated = dir.join("truncated.rar");
+        fs::write(&truncated, &full[..full.len() / 2]).unwrap();
+        let err = list_rar_book_files(truncated.to_str().unwrap(), None).unwrap_err();
+        assert!(
+            err.to_string().contains("无法打开RAR文件"),
+            "截断 RAR 应打开失败: {err}"
+        );
+        let output = dir.join("out_truncated");
+        let err = import_rar_file(truncated.to_str().unwrap(), output.to_str().unwrap(), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("无法打开RAR文件"), "{err}");
+        assert_no_part_files(&output);
+
+        // 非 RAR 内容：签名错误
+        let not_rar = dir.join("not.rar");
+        fs::write(&not_rar, b"definitely not a rar archive").unwrap();
+        let err = list_rar_book_files(not_rar.to_str().unwrap(), None).unwrap_err();
+        assert!(err.to_string().contains("无法打开RAR文件"), "{err}");
+
+        // 数据区 CRC 损坏：读取期失败并清理 `.part`（仅当夹具含 stored 条目）
+        let mut corrupted = full.clone();
+        let payload_pos = corrupted
+            .windows(b"RAR5 store".len())
+            .position(|w| w == b"RAR5 store")
+            .expect("定位夹具 payload");
+        corrupted[payload_pos] ^= 0xFF;
+        let corrupt_path = dir.join("corrupt.rar");
+        fs::write(&corrupt_path, &corrupted).unwrap();
+        let output = dir.join("out_corrupt");
+        let err = import_rar_file(
+            corrupt_path.to_str().unwrap(),
+            output.to_str().unwrap(),
+            None,
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("校验失败") || msg.contains("CRC"),
+            "损坏 RAR 应报校验失败: {err}"
+        );
+        assert_no_part_files(&output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rar_limits_entry_total_and_count() {
+        let dir = unique_7z_dir("rar_limits");
+        let archive = copy_rar_fixture(&dir, "rar5_store.rar");
+        let archive_str = archive.to_str().unwrap();
+
+        // 单条目上限（声明值预检）
+        let limits = ArchiveLimits {
+            max_entry_size: 8,
+            ..ArchiveLimits::default()
+        };
+        let output = dir.join("out_entry");
+        let err = import_rar_file_with_limits(archive_str, output.to_str().unwrap(), None, &limits)
+            .unwrap_err();
+        assert!(err.to_string().contains("RAR 单条目过大"), "{err}");
+        let err = list_rar_book_files_with_limits(archive_str, None, &limits).unwrap_err();
+        assert!(err.to_string().contains("RAR 单条目过大"), "{err}");
+        assert_no_part_files(&output);
+
+        // 声明总量上限（3 个条目合计）
+        let limits = ArchiveLimits {
+            max_total_size: 16,
+            ..ArchiveLimits::default()
+        };
+        let err = import_rar_file_with_limits(archive_str, output.to_str().unwrap(), None, &limits)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("RAR 解压总量超限"),
+            "总量超限应拒绝: {err}"
+        );
+        let err = list_rar_book_files_with_limits(archive_str, None, &limits).unwrap_err();
+        assert!(err.to_string().contains("RAR 解压总量超限"), "{err}");
+
+        // 条目数上限
+        let limits = ArchiveLimits {
+            max_entries: 1,
+            ..ArchiveLimits::default()
+        };
+        let err = import_rar_file_with_limits(archive_str, output.to_str().unwrap(), None, &limits)
+            .unwrap_err();
+        assert!(err.to_string().contains("RAR 条目数超限"), "{err}");
+        let err = list_rar_book_files_with_limits(archive_str, None, &limits).unwrap_err();
+        assert!(err.to_string().contains("RAR 条目数超限"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
