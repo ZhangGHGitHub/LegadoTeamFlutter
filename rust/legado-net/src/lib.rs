@@ -50,7 +50,8 @@ mod socks5_e2e;
 
 // 常用类型重导出
 pub use client::{
-    cookie_jar_marker_present, LegadoClient, LegadoClientConfig, MultipartPart, COOKIE_JAR_HEADER,
+    cookie_jar_marker_present, LegadoClient, LegadoClientConfig, MultipartPart, ResponseDecoder,
+    COOKIE_JAR_HEADER,
 };
 pub use cookie_jar::{
     set_cookie_write_observer, with_cookie_context, AppCookieJar, CookieRequestContext,

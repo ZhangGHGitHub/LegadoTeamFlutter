@@ -1196,15 +1196,17 @@ pub const RESPONSE_BRIDGE_JS: &str = r#"
     };
   }
   java.connect = function (url, arg2, arg3, arg4, arg5) {
-    // rquickjs Opt<T> 不能接收显式 undefined；必须按实参数量调用原生函数。
+    // 原生 connect 的可空参数用 RhinoOptStr（undefined/null → 缺省）；
+    // 非 method 形态传 undefined，保留 URL `,{json}` 选项里的 method
+    //（对齐上游 connect(urlStr, header, callTimeout) → AnalyzeUrl 语义）。
     if (arguments.length <= 1) return __strResponse(__nativeConnectFull(String(url)));
     var isMethod = typeof arg2 === 'string' && /^(GET|POST|HEAD|PUT|DELETE)$/i.test(arg2);
     if (!isMethod) {
       var headerOnly = typeof arg2 === 'string' ? arg2 : JSON.stringify(arg2 || {});
       var timeoutOnly = arg3 == null ? undefined : arg3;
       return timeoutOnly === undefined
-        ? __strResponse(__nativeConnectFull(String(url), 'GET', headerOnly))
-        : __strResponse(__nativeConnectFull(String(url), 'GET', headerOnly, undefined, timeoutOnly));
+        ? __strResponse(__nativeConnectFull(String(url), undefined, headerOnly))
+        : __strResponse(__nativeConnectFull(String(url), undefined, headerOnly, undefined, timeoutOnly));
     }
     var hs = arg3 == null ? undefined : (typeof arg3 === 'string' ? arg3 : JSON.stringify(arg3));
     if (arguments.length === 2) return __strResponse(__nativeConnectFull(String(url), arg2));
@@ -2743,9 +2745,29 @@ fn json_string_to_object<'js>(
     parse.call((json,))
 }
 
+/// 在当前 QuickJS 上下文中求值 JS（URL 模板 / `bodyJs` / URL 选项 `js`）
+///
+/// 对齐上游 `AnalyzeUrl.evalJS`：`java.ajax`/`connect` 族内部需要求值
+/// `@js:`/`<js>`/`{{}}` 模板或 `bodyJs` 时，在当前书源执行上下文内求值
+/// （可访问 jsLib/setup 注入的全局与 `java` 桥），而不是新建独立引擎。
+/// `result_json` 非空时预置 `globalThis.result`（上游 `bindings["result"]`）。
+fn eval_js_in_current_ctx<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    code: &str,
+    result_json: Option<&str>,
+) -> Result<String, String> {
+    let code = match result_json {
+        Some(r) => format!("globalThis.result = {r};\n{code}"),
+        None => code.to_string(),
+    };
+    crate::engine::eval_code_in_ctx(ctx, &code)
+}
+
 /// 注册网络类 API
 ///
 /// 对应 Kotlin 端 `JsExtensions` 中的 ajax/ajaxAll/connect/get/post/head 等方法。
+/// 各入口把当前 QuickJS 上下文的求值回调传给 `network::*_eval`，使 URL 模板
+/// 与 `bodyJs` 在当前书源上下文内求值（对齐上游 AnalyzeUrl.evalJS）。
 fn register_network_apis<'js>(
     ctx: &rquickjs::Ctx<'js>,
     java: &rquickjs::Object<'js>,
@@ -2758,8 +2780,10 @@ fn register_network_apis<'js>(
         "httpGet",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr, headers: RhinoOptStr| -> String {
-                network::http_get(&url, headers.0.as_deref())
+            |ctx: rquickjs::Ctx<'js>, url: RhinoStr, headers: RhinoOptStr| -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::http_get_eval(&url, headers.0.as_deref(), Some(&eval))
                     .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
         )
@@ -2773,8 +2797,14 @@ fn register_network_apis<'js>(
         "httpPost",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr, body: RhinoStr, headers: RhinoOptStr| -> String {
-                network::http_post(&url, &body, headers.0.as_deref())
+            |ctx: rquickjs::Ctx<'js>,
+             url: RhinoStr,
+             body: RhinoStr,
+             headers: RhinoOptStr|
+             -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::http_post_eval(&url, &body, headers.0.as_deref(), Some(&eval))
                     .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
         )
@@ -2786,9 +2816,15 @@ fn register_network_apis<'js>(
         java,
         globals,
         "httpHead",
-        rquickjs::Function::new(ctx.clone(), |url: RhinoStr| -> String {
-            network::http_head(&url).unwrap_or_else(|e| format!("[ERROR] {}", e))
-        })
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>, url: RhinoStr| -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::http_head_eval(&url, Some(&eval))
+                    .unwrap_or_else(|e| format!("[ERROR] {}", e))
+            },
+        )
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
@@ -2808,10 +2844,14 @@ fn register_network_apis<'js>(
         "ajax",
         rquickjs::Function::new(
             ctx.clone(),
-            |options: AjaxUrlStr, call_timeout: RhinoOptLong| -> String {
+            |ctx: rquickjs::Ctx<'js>, options: AjaxUrlStr, call_timeout: RhinoOptLong| -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
                 match network::call_timeout_to_request_timeout(call_timeout.0) {
-                    Ok(timeout_ms) => network::ajax_with_timeout(&options.0, timeout_ms)
-                        .unwrap_or_else(|e| format!("[ERROR] {}", e)),
+                    Ok(timeout_ms) => {
+                        network::ajax_with_timeout_eval(&options.0, timeout_ms, Some(&eval))
+                            .unwrap_or_else(|e| format!("[ERROR] {}", e))
+                    }
                     Err(e) => format!("[ERROR] {}", e),
                 }
             },
@@ -2899,9 +2939,15 @@ fn register_network_apis<'js>(
         java,
         globals,
         "ajaxAll",
-        rquickjs::Function::new(ctx.clone(), |urls: LooseStrList| -> String {
-            network::ajax_all(&urls.0).unwrap_or_else(|e| format!("[ERROR] {}", e))
-        })
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>, urls: LooseStrList| -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::ajax_all_eval(&urls.0, Some(&eval))
+                    .unwrap_or_else(|e| format!("[ERROR] {}", e))
+            },
+        )
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
@@ -2917,18 +2963,22 @@ fn register_network_apis<'js>(
         "connect",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr,
+            |ctx: rquickjs::Ctx<'js>,
+             url: RhinoStr,
              method: RhinoOptStr,
              headers: RhinoOptStr,
              body: RhinoOptStr,
              timeout_ms: Opt<i64>|
              -> String {
-                network::connect_full(
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::connect_full_eval(
                     &url,
                     method.0.as_deref(),
                     headers.0.as_deref(),
                     body.0.as_deref(),
                     timeout_ms.0.map(|t| t as u64),
+                    Some(&eval),
                 )
                 .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
@@ -2946,18 +2996,22 @@ fn register_network_apis<'js>(
         "connectNR",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr,
+            |ctx: rquickjs::Ctx<'js>,
+             url: RhinoStr,
              method: RhinoOptStr,
              headers: RhinoOptStr,
              body: RhinoOptStr,
              timeout_ms: Opt<i64>|
              -> String {
-                network::connect_no_redirect(
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::connect_no_redirect_eval(
                     &url,
                     method.0.as_deref(),
                     headers.0.as_deref(),
                     body.0.as_deref(),
                     timeout_ms.0.map(|t| t as u64),
+                    Some(&eval),
                 )
                 .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
@@ -2973,8 +3027,10 @@ fn register_network_apis<'js>(
         "head",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr, headers: RhinoOptStr| -> String {
-                network::head_full(&url, headers.0.as_deref())
+            |ctx: rquickjs::Ctx<'js>, url: RhinoStr, headers: RhinoOptStr| -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::head_full_eval(&url, headers.0.as_deref(), Some(&eval))
                     .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
         )
@@ -2989,8 +3045,14 @@ fn register_network_apis<'js>(
         "post",
         rquickjs::Function::new(
             ctx.clone(),
-            |url: RhinoStr, body: RhinoStr, headers: RhinoOptStr| -> String {
-                network::post_full(&url, &body, headers.0.as_deref())
+            |ctx: rquickjs::Ctx<'js>,
+             url: RhinoStr,
+             body: RhinoStr,
+             headers: RhinoOptStr|
+             -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                network::post_full_eval(&url, &body, headers.0.as_deref(), Some(&eval))
                     .unwrap_or_else(|e| format!("[ERROR] {}", e))
             },
         )

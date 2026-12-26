@@ -82,6 +82,41 @@ pub fn cookie_jar_marker_present(headers: Option<&HashMap<String, String>>) -> b
         .unwrap_or(false)
 }
 
+/// 响应解码闭包类型别名（降低字段类型复杂度）
+type ResponseDecoderFn = dyn Fn(&[u8], &HashMap<String, String>) -> String + Send + Sync;
+
+/// 响应体文本解码器（`(原始字节, 响应头) -> 解码文本`）
+///
+/// 缺省（`None`）时 [`LegadoClient::collect_response`] 沿用 reqwest
+/// `Response::text()` 语义（按 `Content-Type` 的 charset 解码、缺省 UTF-8）。
+/// 注册后（如 `legado-js` quickjs 档安装四级解码）改为先读取无损字节再交由
+/// 解码器，从而补齐 HTML `<meta charset>` 探测与统计/启发式回退；显式
+/// `charset`（`UrlOption.charset`）等调用方自身解码路径走 raw 接口，不受
+/// 本配置影响。
+#[derive(Clone)]
+pub struct ResponseDecoder(Arc<ResponseDecoderFn>);
+
+impl ResponseDecoder {
+    /// 以闭包构造解码器
+    pub fn new<F>(f: F) -> Self
+    where
+        F: Fn(&[u8], &HashMap<String, String>) -> String + Send + Sync + 'static,
+    {
+        Self(Arc::new(f))
+    }
+
+    /// 解码响应体原始字节
+    pub fn decode(&self, bytes: &[u8], headers: &HashMap<String, String>) -> String {
+        (self.0)(bytes, headers)
+    }
+}
+
+impl std::fmt::Debug for ResponseDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResponseDecoder(..)")
+    }
+}
+
 /// HTTP 客户端配置
 ///
 /// 默认值参考 `HttpHelper.kt` 中 `okHttpClient` 的构建参数。
@@ -124,6 +159,12 @@ pub struct LegadoClientConfig {
     /// 自定义 hosts 覆盖语义（§2.20.3）要求命中域名直连目标 IP，使用方
     /// （如 hosts e2e 测试）应置 true 防止系统代理架空 hosts 解析。
     pub no_proxy: bool,
+    /// 响应体文本解码器（None 沿用 reqwest `Response::text()` 语义）
+    ///
+    /// 仅影响文本收集路径 [`LegadoClient::collect_response`]；raw / 流式
+    /// 接口始终返回无损字节。`with_proxy` / `no_redirect_variant` 派生的
+    /// 客户端沿用本配置。
+    pub response_decoder: Option<ResponseDecoder>,
 }
 
 impl Default for LegadoClientConfig {
@@ -147,6 +188,7 @@ impl Default for LegadoClientConfig {
             proxies: None,
             ssl: None,
             no_proxy: false,
+            response_decoder: None,
         }
     }
 }
@@ -1301,15 +1343,32 @@ impl LegadoClient {
             self.save_cookies_from_response(original_url, &final_url, &set_cookie_values);
         }
 
-        // 读取响应体
-        let body = match response.text().await {
-            Ok(body) => body,
-            Err(e) => {
-                let msg = format!("Failed to read response body: {}", e);
-                if let Some(capture) = log {
-                    capture.finish_failure(msg.clone());
+        // 读取响应体：
+        // - 注册了 [`ResponseDecoder`]（legado-js quickjs 档安装四级解码）→
+        //   读取无损字节后交解码器，补 HTML meta / 探测回退；
+        // - 未注册 → 保持 reqwest `Response::text()` 既有正确路径（Content-Type
+        //   charset / UTF-8）不变。
+        let body = if let Some(decoder) = self.config.response_decoder.as_ref() {
+            match response.bytes().await {
+                Ok(bytes) => decoder.decode(&bytes, &headers),
+                Err(e) => {
+                    let msg = format!("Failed to read response body: {}", e);
+                    if let Some(capture) = log {
+                        capture.finish_failure(msg.clone());
+                    }
+                    return Err(LegadoError::Network(msg));
                 }
-                return Err(LegadoError::Network(msg));
+            }
+        } else {
+            match response.text().await {
+                Ok(body) => body,
+                Err(e) => {
+                    let msg = format!("Failed to read response body: {}", e);
+                    if let Some(capture) = log {
+                        capture.finish_failure(msg.clone());
+                    }
+                    return Err(LegadoError::Network(msg));
+                }
             }
         };
 
@@ -3496,5 +3555,62 @@ mod tests {
             .expect_err("404 应报错而不是返回错误页");
 
         assert!(err.to_string().contains("HTTP 404"), "err = {err}");
+    }
+
+    /// `ResponseDecoder` 配置：注册后 `collect_response` 读取原始字节交
+    /// 解码器（补 meta/探测回退的接入点）；未注册时保持既有
+    /// `response.text()` 路径（Content-Type charset / UTF-8）不变。
+    #[tokio::test]
+    async fn test_response_decoder_hook_used_for_text_response() {
+        let payload = vec![0xD6u8, 0xD0, 0xCE, 0xC4]; // GBK "中文"
+        let addr =
+            spawn_capped_test_server(200, payload.clone(), Some(payload.len()), Duration::ZERO)
+                .await;
+        let decoder = ResponseDecoder::new(|bytes, headers| {
+            let ct = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            format!("{}|{}|{}", bytes.len(), ct, String::from_utf8_lossy(bytes))
+        });
+        let client = LegadoClient::new(LegadoClientConfig {
+            no_proxy: true,
+            response_decoder: Some(decoder),
+            ..LegadoClientConfig::default()
+        })
+        .unwrap();
+
+        let resp = client
+            .get(&format!("http://{addr}/gbk"), None)
+            .await
+            .expect("带解码器的 GET 应成功");
+        assert_eq!(
+            resp.body,
+            format!(
+                "4|application/octet-stream|{}",
+                String::from_utf8_lossy(&payload)
+            ),
+            "注册解码器后应把无损字节与响应头交给解码器"
+        );
+
+        // 未注册解码器：既有 reqwest text() 路径逐字不变（ASCII 回归）
+        let plain = LegadoClient::new(LegadoClientConfig {
+            no_proxy: true,
+            ..LegadoClientConfig::default()
+        })
+        .unwrap();
+        let addr2 = spawn_capped_test_server(
+            200,
+            b"plain-ok".to_vec(),
+            Some(b"plain-ok".len()),
+            Duration::ZERO,
+        )
+        .await;
+        let resp2 = plain
+            .get(&format!("http://{addr2}/plain"), None)
+            .await
+            .expect("默认路径 GET 应成功");
+        assert_eq!(resp2.body, "plain-ok");
     }
 }

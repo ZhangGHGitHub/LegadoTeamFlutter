@@ -699,10 +699,39 @@ mod quickjs_engine {
             })
         }
     }
+
+    /// 在**当前已打开的 QuickJS 上下文**内嵌套求值一段 JS 代码
+    ///
+    /// 供宿主网络 API 在 `java.ajax`/`connect` 调用点对 URL 模板
+    /// （`@js:`/`<js>`/`{{}}`、URL 选项 `js`）与 `bodyJs` 做同上下文求值：
+    /// 与上游 `AnalyzeUrl.evalJS` 一致，可访问当前书源 jsLib/setup 注入的
+    /// 全局（`source`/`cookie`/`java` 等），且不新建独立引擎。
+    ///
+    /// 语义与 [`QuickJsEngine::eval`] 一致（非严格模式 + 结果字符串化 +
+    /// `take_exception_message` 异常文案），但**不重置**超时 deadline——嵌套
+    /// 求值沿用外层 eval 的剩余预算（防止模板脚本借嵌套逃逸超时约束）。
+    pub(crate) fn eval_code_in_ctx<'js>(
+        ctx: &rquickjs::Ctx<'js>,
+        code: &str,
+    ) -> Result<String, String> {
+        // non-exhaustive struct：Default 后逐字段修改（rquickjs 限制）
+        let mut options = rquickjs::context::EvalOptions::default();
+        options.strict = false;
+        options.global = true;
+        match ctx.eval_with_options::<rquickjs::Value, _>(code, options) {
+            Ok(result) => Ok(QuickJsEngine::result_to_string(ctx, &result)),
+            Err(_) => Err(QuickJsEngine::take_exception_message(ctx)),
+        }
+    }
 }
 
 #[cfg(feature = "quickjs")]
 pub use quickjs_engine::QuickJsEngine;
+
+/// 当前上下文嵌套求值（宿主网络 API 模板/bodyJs 求值用，见
+/// [`quickjs_engine::eval_code_in_ctx`]）
+#[cfg(feature = "quickjs")]
+pub(crate) use quickjs_engine::eval_code_in_ctx;
 
 // ============================================================
 // QuickJS 引擎测试

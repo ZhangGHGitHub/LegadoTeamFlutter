@@ -8,12 +8,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
 use crate::host_api::runtime_bridge::block_on;
 use legado_net::{
     CookiePersistence, CookieStore, LegadoClient, LegadoClientConfig, LegadoRequest, Method,
-    COOKIE_JAR_HEADER,
+    ResponseDecoder, COOKIE_JAR_HEADER,
 };
+use legado_parser::{AnalyzeUrl, RequestMethod};
 
 /// 默认请求超时（毫秒），与 Kotlin 端一致
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -73,17 +75,6 @@ fn parse_headers(headers_json: Option<&str>) -> Option<HashMap<String, String>> 
     headers_json.and_then(|s| serde_json::from_str::<HashMap<String, String>>(s).ok())
 }
 
-/// 请求前规范化 URL：去掉/纠正书源 `#tag` 后缀（对齐 Jsoup 忽略 fragment，
-/// 并修复 `getKey()+path` 把 path/query 拼进 fragment 的假 URL）
-fn sanitize_request_url(url: &str) -> String {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    // 复用 AnalyzeUrl 同一套规范化，避免 ajax/connectNR 与搜索主链路行为分叉
-    legado_parser::AnalyzeUrl::normalize_book_source_tag_url(trimmed)
-}
-
 /// 判断 URL 是否指向本地回环地址（127.0.0.1 / ::1 / localhost，http/https）
 ///
 /// 供 `connect_no_redirect` 决定 `no_proxy`：reqwest 默认客户端在
@@ -107,22 +98,6 @@ fn is_loopback_url(url: &str) -> bool {
         }
     }
     false
-}
-
-/// POST 有 body 时若缺 Content-Type，补 form-urlencoded（对齐 Jsoup.requestBody）
-fn ensure_form_content_type(headers: &mut HashMap<String, String>, has_body: bool) {
-    if !has_body {
-        return;
-    }
-    let has_ct = headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("content-type"));
-    if !has_ct {
-        headers.insert(
-            "Content-Type".to_string(),
-            "application/x-www-form-urlencoded".to_string(),
-        );
-    }
 }
 
 /// 进程级共享客户端池（性能专项 2026-09-24）
@@ -400,7 +375,15 @@ fn build_pool_client_with(
     persistence: Option<Arc<dyn CookiePersistence>>,
     store: Option<Arc<RwLock<CookieStore>>>,
 ) -> Result<LegadoClient, String> {
-    let config = kind.config();
+    let mut config = kind.config();
+    // 文本收集路径（client.get/post/head/send）安装四级解码（显式 charset →
+    // Content-Type → HTML meta → 启发式探测回退），补齐 JS 宿主响应解码；
+    // raw 路径仍由调用方显式解码（见 `decode_web_response`）。
+    if config.response_decoder.is_none() {
+        config.response_decoder = Some(ResponseDecoder::new(|bytes, headers| {
+            decode_web_response(bytes, headers, None)
+        }));
+    }
     match (store, persistence) {
         // 共享 store 已注册（脑裂修复）：复用同一实例；携带持久化后端
         // 时合并预载（内存值同名冲突时胜出，重建不丢内容；DB I/O 在
@@ -466,76 +449,597 @@ fn shared_client_no_redirect(url: &str) -> Result<LegadoClient, String> {
     shared_client(is_loopback_url(url), true)
 }
 
+/// JS 求值回调：`(code, result_json) -> 求值结果文本`
+///
+/// `result_json` 非空时对应上游 `AnalyzeUrl.evalJS(js, result)` 的
+/// `bindings["result"]` 绑定（URL 选项 `js` / `bodyJs`）。
+type JsEvalCallback<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<String, String>;
+
+/// 模板/bodyJs 求值上下文
+///
+/// - 由 JS 宿主注册闭包传入当前 QuickJS 上下文的嵌套求值（见
+///   `quickjs_impl::eval_js_in_current_ctx`），可访问书源 jsLib/setup 全局；
+/// - 无回调（直接 Rust 调用/单测）时退回独立 `QuickJsExecutor`，保证模板
+///   自足表达式与生产语义一致。
+#[derive(Clone, Copy)]
+struct JsEval<'a> {
+    callback: Option<JsEvalCallback<'a>>,
+}
+
+impl<'a> JsEval<'a> {
+    fn from_option(callback: Option<JsEvalCallback<'a>>) -> Self {
+        Self { callback }
+    }
+
+    fn eval(&self, code: &str, result_json: Option<&str>) -> Result<String, String> {
+        match self.callback {
+            Some(cb) => cb(code, result_json),
+            None => {
+                use legado_parser::JsExecutor;
+                let tag = crate::host_api::current_source::current_source_tag()
+                    .unwrap_or_else(|| "js-ajax-template".to_string());
+                let executor = crate::executor::QuickJsExecutor::new(&tag);
+                match result_json {
+                    Some(r) => executor.execute_js_with_result(code, r),
+                    None => executor.execute_js(code),
+                }
+            }
+        }
+    }
+}
+
+/// 将 [`JsEval`] 适配为 `legado_parser::JsExecutor`（供
+/// `AnalyzeUrl::parse_with_js` 复用模板/选项 JS 语义）
+struct CallbackExecutor<'a> {
+    eval: JsEval<'a>,
+}
+
+// SAFETY: CallbackExecutor 仅在 parse_analyze_url 的同步调用栈内使用，
+// 不跨线程传递、不存储；Send/Sync 仅为满足 JsExecutor trait 约束
+// （parse_with_js 同步调用 execute_js）。
+unsafe impl Send for CallbackExecutor<'_> {}
+unsafe impl Sync for CallbackExecutor<'_> {}
+
+impl legado_parser::JsExecutor for CallbackExecutor<'_> {
+    fn execute_js(&self, js_code: &str) -> Result<String, String> {
+        self.eval.eval(js_code, None)
+    }
+
+    fn execute_js_with_result(&self, js_code: &str, result_json: &str) -> Result<String, String> {
+        self.eval.eval(js_code, Some(result_json))
+    }
+}
+
+/// 解析 URL 模板与 `,{json}` 选项（统一经 `legado_parser::AnalyzeUrl`）
+///
+/// 对齐上游 `JsExtensions.ajax/connect` 构造 `AnalyzeUrl`：模板
+/// `@js:`/`<js>`/`{{}}`、分页/变量替换、`charset`/`type`/`retry`/`proxy`/
+/// `followRedirects`/`timeout`/`bodyJs`/`js` 等选项解析与 `data:` URI 判定
+/// 全部复用单一实现，避免 JS 宿主与书源主链路语义漂移。
+fn parse_analyze_url(template: &str, eval: JsEval<'_>) -> Result<AnalyzeUrl, String> {
+    let variables: HashMap<String, String> = HashMap::new();
+    let executor = CallbackExecutor { eval };
+    AnalyzeUrl::parse_with_js(template, &variables, 0, &executor)
+        .map_err(|e| format!("AnalyzeUrl 解析失败: {e}"))
+}
+
+/// 调用方对 `AnalyzeUrl` 解析结果的显式覆盖（各 JS 入口参数）
+#[derive(Default)]
+struct RequestOptions {
+    /// 显式 HTTP 方法（覆盖 URL 选项 method）
+    method: Option<Method>,
+    /// 显式请求头参数
+    headers: HashMap<String, String>,
+    /// true：显式 headers 覆盖 URL 选项 headers；false：URL 选项覆盖显式参数
+    headers_win: bool,
+    /// 显式请求体参数
+    body: Option<String>,
+    /// true：显式 body 覆盖 URL 选项 body；false：URL 选项 body 存在时优先
+    body_win: bool,
+    /// 显式 callTimeout / 逐请求超时（毫秒）
+    call_timeout_ms: Option<u64>,
+    /// 强制不跟随重定向（connectNR / Jsoup get/post/head 语义）
+    force_no_redirect: bool,
+    /// 是否合并全局书源请求头与会话 Cookie（`AnalyzeUrl` source header 语义）
+    include_global_headers: bool,
+}
+
+/// 已解析、可直接发送的请求计划（所有字段自持，可跨 async 并发）
+#[derive(Clone)]
+struct PreparedRequest {
+    url: String,
+    method: Method,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+    timeout: Option<Duration>,
+    proxy: Option<String>,
+    retry: u32,
+    follow_redirects: bool,
+    charset: Option<String>,
+    response_type: Option<String>,
+    body_js: Option<String>,
+    data_uri_bytes: Option<Vec<u8>>,
+}
+
+/// 一次响应（统一 raw / text 路径）
+#[derive(Clone)]
+struct RawResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+    url: String,
+}
+
+/// 校验并解析 JS 宿主入口的 HTTP 方法（对齐既有入口允许集）
+fn parse_method_strict(name: &str, entry: &str) -> Result<Method, String> {
+    match name.to_uppercase().as_str() {
+        "GET" => Ok(Method::Get),
+        "POST" => Ok(Method::Post),
+        "HEAD" => Ok(Method::Head),
+        "PUT" => Ok(Method::Put),
+        "DELETE" => Ok(Method::Delete),
+        other => Err(format!("{entry}: unsupported method '{}'", other)),
+    }
+}
+
+/// POST body 无显式 Content-Type 时按形态兜底（对齐上游 `postJson` /
+/// `postForm`：JSON 形态 → application/json；表单形态 → form-urlencoded）
+fn ensure_post_content_type(headers: &mut HashMap<String, String>, body: &str) {
+    if body.is_empty()
+        || headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-type"))
+    {
+        return;
+    }
+    let trimmed = body.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        headers.insert(
+            "Content-Type".to_string(),
+            "application/json; charset=UTF-8".to_string(),
+        );
+    } else if trimmed.contains('=') && !trimmed.contains(' ') {
+        headers.insert(
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        );
+    }
+}
+
+/// 由 URL 模板 + 覆盖项构建请求计划（`AnalyzeUrl` 语义单一来源）
+fn prepare_request(
+    template: &str,
+    eval: JsEval<'_>,
+    options: RequestOptions,
+) -> Result<PreparedRequest, String> {
+    let analyze = parse_analyze_url(template, eval)?;
+    let url = analyze.url().to_string();
+    if url.trim().is_empty() {
+        return Err("url is required".to_string());
+    }
+    let method = options.method.unwrap_or_else(|| match analyze.method() {
+        RequestMethod::Get => Method::Get,
+        RequestMethod::Post => Method::Post,
+        RequestMethod::Head => Method::Head,
+    });
+    // 请求头合并：全局书源头（putGlobalHeaders + 会话 Cookie）→ 显式参数 /
+    // URL 选项 headers（按各入口优先级）
+    let mut headers = if options.include_global_headers {
+        merge_global_cookie(HashMap::new(), &url)
+    } else {
+        HashMap::new()
+    };
+    if options.headers_win {
+        headers.extend(analyze.headers().clone());
+        headers.extend(options.headers.clone());
+    } else {
+        headers.extend(options.headers.clone());
+        headers.extend(analyze.headers().clone());
+    }
+    // proxy：URL 选项 `proxy` 或 headers 内的 `proxy` 键（上游 AnalyzeUrl
+    // 构造期提取并从 headerMap 删除；绝不作为普通 HTTP 头出网）
+    let mut proxy = analyze
+        .proxy()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(key) = headers
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("proxy"))
+        .cloned()
+    {
+        if let Some(value) = headers.remove(&key) {
+            if proxy.is_none() && !value.trim().is_empty() {
+                proxy = Some(value.trim().to_string());
+            }
+        }
+    }
+    // body：仅 POST 发送（对齐 AnalyzeUrl executeStrRequest 的 when(method)）
+    let body = if method == Method::Post {
+        let from_url = analyze.body().map(|_| analyze.request_body().to_string());
+        if options.body_win {
+            options.body.clone().or(from_url)
+        } else {
+            from_url.or_else(|| options.body.clone())
+        }
+    } else {
+        None
+    };
+    if method == Method::Post {
+        if let Some(b) = body.as_deref() {
+            ensure_post_content_type(&mut headers, b);
+        }
+    }
+    // 写侧门控（批 2）：按当前书源开关补 CookieJar 标记（读侧不受影响）
+    apply_source_cookie_jar_gate(&mut headers);
+    let timeout = if let Some(ms) = options.call_timeout_ms {
+        Some(Duration::from_millis(ms))
+    } else if let Some(ms) = analyze.timeout() {
+        // 上游 `$timeout`（readTimeout）派生 callTimeout = max(60s, 2×timeout)
+        Some(Duration::from_millis(ms.saturating_mul(2)).max(Duration::from_secs(60)))
+    } else {
+        Some(Duration::from_millis(DEFAULT_TIMEOUT_MS))
+    };
+    let follow_redirects = !options.force_no_redirect && analyze.follow_redirects() != Some(false);
+    let data_uri_bytes = if analyze.is_data_uri() {
+        Some(
+            analyze
+                .get_byte_array_if_data_uri()
+                .ok_or_else(|| "data: URI 内容解码失败".to_string())?,
+        )
+    } else {
+        None
+    };
+    Ok(PreparedRequest {
+        url,
+        method,
+        headers,
+        body,
+        timeout,
+        proxy,
+        retry: analyze.retry(),
+        follow_redirects,
+        charset: analyze.charset().map(str::to_string),
+        response_type: analyze.response_type().map(str::to_string),
+        body_js: analyze.body_js().map(str::to_string),
+        data_uri_bytes,
+    })
+}
+
+/// 为请求计划选择客户端（回环免代理 / 不跟随重定向 / per-request proxy）
+fn client_for_plan(plan: &PreparedRequest) -> Result<LegadoClient, String> {
+    let base = match plan.proxy.as_deref() {
+        Some(_) => shared_client_for_url(&plan.url)?,
+        None if !plan.follow_redirects => shared_client_no_redirect(&plan.url)?,
+        None => shared_client_for_url(&plan.url)?,
+    };
+    match plan.proxy.as_deref() {
+        Some(proxy) => {
+            let proxied = base
+                .with_proxy(proxy)
+                .map_err(|e| format!("build proxy client error: {e}"))?;
+            if plan.follow_redirects {
+                Ok(proxied)
+            } else {
+                proxied
+                    .no_redirect_variant()
+                    .map_err(|e| format!("build no-redirect client error: {e}"))
+            }
+        }
+        None => Ok(base),
+    }
+}
+
+/// 发送一次请求（不含重试）
+async fn send_request_once(
+    client: &LegadoClient,
+    plan: &PreparedRequest,
+) -> Result<RawResponse, String> {
+    let headers = if plan.headers.is_empty() {
+        None
+    } else {
+        Some(plan.headers.clone())
+    };
+    match &plan.method {
+        Method::Get => {
+            let resp = client
+                .get_raw_with_timeout(&plan.url, headers, plan.timeout)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(RawResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body,
+                url: resp.url,
+            })
+        }
+        Method::Post => {
+            let body = plan.body.as_deref().unwrap_or("");
+            let resp = client
+                .post_raw_with_timeout(&plan.url, body, headers, plan.timeout)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(RawResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body,
+                url: resp.url,
+            })
+        }
+        other => {
+            let request = LegadoRequest {
+                url: plan.url.clone(),
+                method: other.clone(),
+                headers: plan.headers.clone(),
+                body: plan.body.clone(),
+                timeout: plan.timeout,
+            };
+            let resp = client.send(&request).await.map_err(|e| e.to_string())?;
+            Ok(RawResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body.into_bytes(),
+                url: resp.url,
+            })
+        }
+    }
+}
+
+/// 发送请求（`data:` URI 本地短路 + retry 语义 + 跟随/不跟随重定向）
+async fn send_plan_async(plan: &PreparedRequest) -> Result<RawResponse, String> {
+    if let Some(bytes) = &plan.data_uri_bytes {
+        return Ok(RawResponse {
+            status: 200,
+            headers: HashMap::new(),
+            body: bytes.clone(),
+            url: plan.url.clone(),
+        });
+    }
+    let client = client_for_plan(plan)?;
+    // retry：响应非 2xx/3xx 时立即重发，至多 retry 次（总尝试 = retry + 1），
+    // 对齐上游 OkHttpUtils.newCallResponse（2xx/3xx 与传输错误不重试）
+    let mut retries_remaining = plan.retry;
+    loop {
+        let response = send_request_once(&client, plan).await?;
+        if (200..400).contains(&response.status) || retries_remaining == 0 {
+            return Ok(response);
+        }
+        retries_remaining -= 1;
+    }
+}
+
+fn send_plan_blocking(plan: &PreparedRequest) -> Result<RawResponse, String> {
+    block_on(send_plan_async(plan))
+}
+
+/// 最终响应体处理：`type` 非空 → 原始字节 hex（上游 `HexUtil.encodeHexStr`）；
+/// 否则四级解码 + XML 前缀补齐 + `bodyJs` 二次处理
+fn finalize_response(
+    plan: &PreparedRequest,
+    raw: RawResponse,
+    eval: JsEval<'_>,
+) -> Result<String, String> {
+    if plan.response_type.is_some() {
+        return Ok(crate::host_api::encoding::hex_encode_bytes(&raw.body));
+    }
+    let mut body = decode_web_response(&raw.body, &raw.headers, plan.charset.as_deref());
+    if is_xml_content_type(&raw.headers)
+        && !body.trim_start().to_ascii_lowercase().starts_with("<?xml")
+    {
+        body = format!("<?xml version=\"1.0\"?>{body}");
+    }
+    if let Some(body_js) = plan.body_js.as_deref() {
+        let result_json = serde_json::to_string(&body).unwrap_or_else(|_| "\"\"".to_string());
+        body = eval.eval(body_js, Some(&result_json))?;
+    }
+    Ok(body)
+}
+
+/// Content-Type 是否 XML（对齐上游 `xmlContentTypeRegex`）
+fn is_xml_content_type(headers: &HashMap<String, String>) -> bool {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| {
+            let lower = v.to_ascii_lowercase();
+            let mime = lower.split(';').next().unwrap_or("").trim();
+            (mime.starts_with("application/") || mime.starts_with("text/")) && mime.contains("xml")
+        })
+        .unwrap_or(false)
+}
+
+// ============================================================
+// 响应解码（对齐上游 OkHttpUtils.ResponseBody.text + EncodingDetect）
+// ============================================================
+
+/// 四级响应解码：显式 charset → Content-Type 头 → HTML meta → 探测回退
+///
+/// 前三级对齐原版 `ResponseBody.text()`（`explicit` = UrlOption.charset 最高
+/// 优先，随后 `contentType()?.charset()`，再 `EncodingDetect.getHtmlEncode`
+/// 的 meta 扫描）；第四级对齐其 meta 无果后的 ICU4J `CharsetDetector`
+/// 统计探测，缺省 UTF-8。
+///
+/// 实现说明：`legado-js` 无 `chardetng` 直接依赖（不新增 Cargo.toml 依赖），
+/// 第四级采用 `encoding_rs` 的 BOM → 严格 UTF-8 → GB18030 无损试解码近似
+/// 统计探测（中文书源常见 GBK/GB18030 无声明页可正确还原；未声明 Big5 等
+/// 其它 legacy 编码仍回 lossy UTF-8，登记为已知边界）。
+fn decode_web_response(
+    bytes: &[u8],
+    headers: &HashMap<String, String>,
+    explicit: Option<&str>,
+) -> String {
+    let candidates = [
+        explicit
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string),
+        charset_from_content_type(headers),
+        charset_from_html_meta(bytes),
+    ];
+    for label in candidates.into_iter().flatten() {
+        if let Some(decoded) = decode_with_label(bytes, &label) {
+            return decoded;
+        }
+    }
+    decode_detected_or_lossy(bytes)
+}
+
+fn decode_with_label(bytes: &[u8], label: &str) -> Option<String> {
+    let encoding = encoding_rs::Encoding::for_label(label.trim().as_bytes())?;
+    let (decoded, _, _) = encoding.decode(bytes);
+    Some(decoded.into_owned())
+}
+
+/// 第四级回退：BOM 权威 → 合法 UTF-8 → GB18030 无损 → lossy UTF-8
+fn decode_detected_or_lossy(bytes: &[u8]) -> String {
+    if let Some((encoding, _bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        let (decoded, _, _) = encoding.decode(bytes);
+        return decoded.into_owned();
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    if let Some(decoded) =
+        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes)
+    {
+        return decoded.into_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn charset_from_content_type(headers: &HashMap<String, String>) -> Option<String> {
+    let value = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())?;
+    extract_charset_assignment(value)
+}
+
+fn extract_charset_assignment(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let start = lower.find("charset")? + "charset".len();
+    let tail = &value[start..];
+    let equal = tail.find('=')?;
+    let value = tail[equal + 1..].trim();
+    let value = value.trim_start_matches(['"', '\'']);
+    let charset = value.split([';', ' ', '"', '\'']).next().unwrap_or("");
+    (!charset.is_empty()).then(|| charset.to_string())
+}
+
+fn charset_from_html_meta(bytes: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(16 * 1024)]);
+    let meta_re = regex::Regex::new(r##"(?is)<meta\b[^>]*>"##).ok()?;
+    let attr_re = regex::Regex::new(
+        r##"(?is)([a-z_:][a-z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))"##,
+    )
+    .ok()?;
+    for tag in meta_re.find_iter(&head).map(|m| m.as_str()) {
+        let mut attrs: HashMap<String, String> = HashMap::new();
+        for caps in attr_re.captures_iter(tag) {
+            let name = caps
+                .get(1)
+                .map(|m| m.as_str().to_ascii_lowercase())
+                .unwrap_or_default();
+            let value = caps
+                .get(2)
+                .or_else(|| caps.get(3))
+                .or_else(|| caps.get(4))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            attrs.insert(name, value);
+        }
+        if let Some(charset) = attrs.get("charset").filter(|v| !v.trim().is_empty()) {
+            return Some(charset.trim().to_string());
+        }
+        let is_content_type = attrs
+            .get("http-equiv")
+            .is_some_and(|v| v.eq_ignore_ascii_case("content-type"));
+        if is_content_type {
+            if let Some(cs) = attrs
+                .get("content")
+                .and_then(|v| extract_charset_assignment(v))
+            {
+                return Some(cs);
+            }
+        }
+    }
+    None
+}
+
+// ============================================================
+// JS 宿主网络入口（统一 AnalyzeUrl 语义）
+// ============================================================
+
 /// httpGet(url, headers?) → 同步 HTTP GET，返回响应体文本
 ///
-/// 对应 Kotlin 端 `ajax(url)` / `get(url, headers)` 的简化版本。
+/// 对齐 AnalyzeUrl 语义：URL 模板/`,{json}` 选项（charset/type/retry/proxy/
+/// followRedirects 等）经 `prepare_request` 生效；响应体按四级解码。
 pub fn http_get(url: &str, headers: Option<&str>) -> Result<String, String> {
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 进程级共享池（2026-09-24 性能专项：不再每调用新建连接池）
-        let client = shared_client_for_url(url)?;
-        // 写侧门控（批 2）：按当前书源开关补标记（读侧不受影响）
-        let mut header_map = parse_headers(headers).unwrap_or_default();
-        apply_source_cookie_jar_gate(&mut header_map);
-        let header_map = if header_map.is_empty() {
-            None
-        } else {
-            Some(header_map)
-        };
-        let resp = client
-            .get(url, header_map)
-            .await
-            .map_err(|e| format!("httpGet error: {}", e))?;
-        Ok(resp.body)
-    })
+    http_get_eval(url, headers, None)
+}
+
+/// [`http_get`] 的当前上下文 JS 求值版本（模板 `{{}}`/`@js:` 求值用）
+pub fn http_get_eval(
+    url: &str,
+    headers: Option<&str>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let options = RequestOptions {
+        method: Some(Method::Get),
+        headers: parse_headers(headers).unwrap_or_default(),
+        headers_win: true,
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("httpGet error: {}", e))?;
+    finalize_response(&plan, raw, eval)
 }
 
 /// httpPost(url, body, headers?) → 同步 HTTP POST，返回响应体文本
 ///
-/// 对应 Kotlin 端 `post(url, body, headers)` 的简化版本。
+/// 对齐 AnalyzeUrl 语义（method 强制 POST；URL 选项/charset/retry/proxy 生效）
 pub fn http_post(url: &str, body: &str, headers: Option<&str>) -> Result<String, String> {
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 进程级共享池（2026-09-24 性能专项：不再每调用新建连接池）
-        let client = shared_client_for_url(url)?;
-        // 写侧门控（批 2）：按当前书源开关补标记
-        let mut header_map = parse_headers(headers).unwrap_or_default();
-        apply_source_cookie_jar_gate(&mut header_map);
-        let header_map = if header_map.is_empty() {
-            None
-        } else {
-            Some(header_map)
-        };
-        let resp = client
-            .post(url, body, header_map)
-            .await
-            .map_err(|e| format!("httpPost error: {}", e))?;
-        Ok(resp.body)
-    })
+    http_post_eval(url, body, headers, None)
+}
+
+/// [`http_post`] 的当前上下文 JS 求值版本
+pub fn http_post_eval(
+    url: &str,
+    body: &str,
+    headers: Option<&str>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let options = RequestOptions {
+        method: Some(Method::Post),
+        headers: parse_headers(headers).unwrap_or_default(),
+        headers_win: true,
+        body: Some(body.to_string()),
+        body_win: true,
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("httpPost error: {}", e))?;
+    finalize_response(&plan, raw, eval)
 }
 
 /// httpHead(url) → HEAD 请求，返回响应头 JSON 字符串
-///
-/// 对应 Kotlin 端 `head(urlStr, headers)` 的简化版本。
 pub fn http_head(url: &str) -> Result<String, String> {
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 进程级共享池（2026-09-24 性能专项：不再每调用新建连接池）
-        let client = shared_client_for_url(url)?;
-        // 写侧门控（批 2）：按当前书源开关补标记（上游 head 同门控）
-        let mut header_map = HashMap::new();
-        apply_source_cookie_jar_gate(&mut header_map);
-        let header_map = if header_map.is_empty() {
-            None
-        } else {
-            Some(header_map)
-        };
-        let resp = client
-            .head(url, header_map)
-            .await
-            .map_err(|e| format!("httpHead error: {}", e))?;
-        serde_json::to_string(&resp.headers).map_err(|e| format!("httpHead serialize error: {}", e))
-    })
+    http_head_eval(url, None)
+}
+
+/// [`http_head`] 的当前上下文 JS 求值版本
+pub fn http_head_eval(url: &str, eval_cb: Option<JsEvalCallback<'_>>) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let options = RequestOptions {
+        method: Some(Method::Head),
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("httpHead error: {}", e))?;
+    serde_json::to_string(&raw.headers).map_err(|e| format!("httpHead serialize error: {}", e))
 }
 
 /// `java.ajax(url, callTimeout)` 第二参 → 逐请求超时（毫秒）
@@ -568,162 +1072,68 @@ pub fn call_timeout_to_request_timeout(
     }
 }
 
-/// 显式第二参覆盖 options 内 timeout_ms（`url,{json}` 里的 timeout_ms 让位；
-/// 显式调用参数优先）；`None` 不覆盖。
-fn apply_call_timeout(opts: &mut HttpOptions, call_timeout_ms: Option<u64>) {
-    if let Some(t) = call_timeout_ms {
-        opts.timeout_ms = Some(t);
-    }
-}
-
 /// ajax(options) → 通用 AJAX 请求（无显式 callTimeout，保持既有行为）
 ///
-/// 支持两种输入（对齐原版 JsExtensions.ajax）：
-/// 1. 标准 JSON：`{"url":..., "method":..., "headers":..., "body":...}` → 返回 HttpResponse JSON
-/// 2. 原版「url,{json}」格式（七猫四合一等书源）：
-///    `https://api?... ,{"method":"GET","headers":{...}}` → 返回**纯响应体文本**
-///    （原版 ajax 返回 StrResponse.body；七猫 qmParse 直接 JSON.parse 响应体）
+/// 支持两种输入（对齐原版 JsExtensions.ajax + 既有 options JSON 兼容）：
+/// 1. URL 字符串（可含 `,{json}` 选项 / 模板 `{{}}`/`@js:`/`<js>`）→ 返回
+///    **纯响应体文本**（原版 ajax 返回 StrResponse.body）；
+/// 2. 标准 JSON `{"url":..., "method":..., "headers":..., "body":...}` →
+///    返回 HttpResponse JSON（我方既有扩展形态，测试/内部调用兼容）。
 pub fn ajax(input: &str) -> Result<String, String> {
     ajax_with_timeout(input, None)
 }
 
-/// 带调用方显式超时的 ajax 入口（`java.ajax` 第二参透传路径）。
-///
-/// 逐请求超时语义与边界见 [`call_timeout_to_request_timeout`]；
-/// `call_timeout_ms = None` 时与 [`ajax`] 完全等价。
+/// 带调用方显式超时的 ajax 入口（`java.ajax` 第二参透传路径）
 pub fn ajax_with_timeout(input: &str, call_timeout_ms: Option<u64>) -> Result<String, String> {
-    let input = input.trim();
-    // 原版「url,{json}」格式：不以 `{` 开头且含 `,{`，逗号前为 URL、逗号后为 option JSON
-    if !input.starts_with('{') {
-        if let Some(comma) = input.find(",{") {
-            let url_part = input[..comma].trim();
-            let option_part = &input[comma + 1..];
-            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(option_part) {
-                if let Some(obj) = v.as_object_mut() {
-                    obj.insert(
-                        "url".to_string(),
-                        serde_json::Value::String(url_part.to_string()),
-                    );
-                    if let Ok(mut opts) = serde_json::from_value::<HttpOptions>(v) {
-                        apply_call_timeout(&mut opts, call_timeout_ms);
-                        return ajax_request_body(&opts);
-                    }
-                }
-            }
-        }
-    }
-    // 普通 URL 输入（对齐原版 ajax(url) 语义）：不含 ",{" 的裸 URL
-    // 直接 GET 并返回纯响应体文本（新落秋/笔趣阁zdzn 等源 @js: 块
-    // java.ajax(source.key+"/user/search.html?q="+key) 依赖）
-    // — 2026-08-17
-    if !input.starts_with('{') {
-        let mut opts = HttpOptions {
-            url: input.to_string(),
-            ..Default::default()
-        };
-        apply_call_timeout(&mut opts, call_timeout_ms);
-        return ajax_request_body(&opts);
-    }
-    // 标准 JSON 输入
-    let mut opts: HttpOptions =
-        serde_json::from_str(input).map_err(|e| format!("ajax parse options error: {}", e))?;
-
-    if opts.url.is_empty() {
-        return Err("ajax: url is required".to_string());
-    }
-    // 显式第二参优先于 options JSON 内 timeout_ms
-    apply_call_timeout(&mut opts, call_timeout_ms);
-    let url = sanitize_request_url(&opts.url);
-    if url.is_empty() {
-        return Err("ajax: url is required".to_string());
-    }
-
-    let timeout = opts.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    let method_str = opts.method.as_deref().unwrap_or("GET").to_uppercase();
-
-    // 验证方法是否受支持
-    let method = match method_str.as_str() {
-        "GET" | "POST" | "HEAD" | "PUT" | "DELETE" => Method::from_str_loose(&method_str),
-        other => return Err(format!("ajax: unsupported method '{}'", other)),
-    };
-
-    block_on(async {
-        // 共享池（有效超时由逐请求 timeout 决定，与修复前一致）
-        let client = shared_client_for_url(&url)?;
-
-        // Cookie 合并须在 url move 进 LegadoRequest 前完成（新签名按请求 URL 取 cookie）
-        let mut headers = ensure_json_content_type(
-            merge_global_cookie(opts.headers.clone().unwrap_or_default(), &url),
-            &opts.body,
-        );
-        // 写侧门控（批 2）：按当前书源开关补标记（读侧不受影响）
-        apply_source_cookie_jar_gate(&mut headers);
-        let request = LegadoRequest {
-            url,
-            method,
-            headers,
-            body: opts.body.clone(),
-            timeout: Some(std::time::Duration::from_millis(timeout)),
-        };
-
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("ajax request error: {}", e))?;
-
-        let result = HttpResponse {
-            status_code: resp.status,
-            body: resp.body,
-            headers: resp.headers,
-            url: resp.url,
-        };
-
-        serde_json::to_string(&result).map_err(|e| format!("ajax serialize error: {}", e))
-    })
+    ajax_with_timeout_eval(input, call_timeout_ms, None)
 }
 
-#[cfg(test)]
-mod http_options_tests {
-    use super::*;
-
-    #[test]
-    fn test_body_accepts_object() {
-        // 书山目录：url,{"method":"POST","body":{...对象...}}
-        let opts: HttpOptions = serde_json::from_str(
-            r#"{"method":"POST","url":"https://v1.vossc.com/catalog","body":{"source":"书山","url":"x","name":"n","tab":"novel"}}"#,
-        )
-        .unwrap();
-        assert!(opts.body.as_deref().unwrap().contains("source"));
-        assert!(opts.body.as_deref().unwrap().contains("书山"));
+/// [`ajax_with_timeout`] 的当前上下文 JS 求值版本
+pub fn ajax_with_timeout_eval(
+    input: &str,
+    call_timeout_ms: Option<u64>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("ajax: url is required".to_string());
     }
-
-    #[test]
-    fn test_body_accepts_string() {
+    if input.starts_with('{') {
         let opts: HttpOptions =
-            serde_json::from_str(r#"{"method":"POST","body":"key=val"}"#).unwrap();
-        assert_eq!(opts.body.as_deref(), Some("key=val"));
+            serde_json::from_str(input).map_err(|e| format!("ajax parse options error: {}", e))?;
+        if opts.url.is_empty() {
+            return Err("ajax: url is required".to_string());
+        }
+        let method = parse_method_strict(opts.method.as_deref().unwrap_or("GET"), "ajax")?;
+        let options = RequestOptions {
+            method: Some(method),
+            headers: opts.headers.clone().unwrap_or_default(),
+            headers_win: true,
+            body: opts.body.clone(),
+            body_win: true,
+            call_timeout_ms: call_timeout_ms.or(opts.timeout_ms),
+            include_global_headers: true,
+            ..Default::default()
+        };
+        let plan = prepare_request(&opts.url, eval, options)?;
+        let raw = send_plan_blocking(&plan).map_err(|e| format!("ajax request error: {}", e))?;
+        let body = finalize_response(&plan, raw.clone(), eval)?;
+        let result = HttpResponse {
+            status_code: raw.status,
+            body,
+            headers: raw.headers,
+            url: raw.url,
+        };
+        return serde_json::to_string(&result).map_err(|e| format!("ajax serialize error: {}", e));
     }
-
-    /// `java.ajax(url, callTimeout)` 边界映射（原版 OkHttp checkDuration 语义）
-    #[test]
-    fn test_call_timeout_to_request_timeout_boundaries() {
-        // null/缺省 与 0 均不覆盖默认
-        assert_eq!(call_timeout_to_request_timeout(None).unwrap(), None);
-        assert_eq!(call_timeout_to_request_timeout(Some(0)).unwrap(), None);
-        // 正超时原样透传（毫秒）
-        assert_eq!(
-            call_timeout_to_request_timeout(Some(300)).unwrap(),
-            Some(300)
-        );
-        // 原版 OkHttp 上限 Integer.MAX_VALUE 毫秒（含）
-        assert_eq!(
-            call_timeout_to_request_timeout(Some(i64::from(i32::MAX))).unwrap(),
-            Some(i32::MAX as u64)
-        );
-        // < 0 / > Integer.MAX_VALUE：原版抛 IllegalArgumentException（错误文本）
-        assert!(call_timeout_to_request_timeout(Some(-1)).is_err());
-        assert!(call_timeout_to_request_timeout(Some(i64::from(i32::MAX) + 1)).is_err());
-    }
+    // URL 字符串（可含 `,{json}` 选项 / 模板）：返回纯响应体文本
+    let opts = HttpOptions {
+        url: input.to_string(),
+        timeout_ms: call_timeout_ms,
+        ..Default::default()
+    };
+    ajax_request_body_eval(&opts, eval)
 }
 
 /// 合并书源请求头与会话 Cookie（对齐 Android AnalyzeUrl(source).getHeaderMap）
@@ -789,112 +1199,102 @@ fn ensure_json_content_type(
     headers
 }
 
-/// 「url,{json}」格式请求，返回**纯响应体文本**（对齐原版 JsExtensions.ajax 返回
-/// StrResponse.body；七猫 qmParse 等直接 JSON.parse 响应体）
+/// 「url,{json}」/裸 URL 请求，返回**纯响应体文本**（对齐原版 JsExtensions.ajax
+/// 返回 StrResponse.body；七猫 qmParse 等直接 JSON.parse 响应体）
+///
+/// 单测入口（`ajax` URL 字符串路径经 [`ajax_request_body_eval`] 承载）
+#[cfg(test)]
 fn ajax_request_body(opts: &HttpOptions) -> Result<String, String> {
+    ajax_request_body_eval(opts, JsEval { callback: None })
+}
+
+fn ajax_request_body_eval(opts: &HttpOptions, eval: JsEval<'_>) -> Result<String, String> {
     if opts.url.is_empty() {
         return Err("ajax: url is required".to_string());
     }
-    let url = sanitize_request_url(&opts.url);
-    if url.is_empty() {
-        return Err("ajax: url is required".to_string());
-    }
-    let timeout = opts.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    let method_str = opts.method.as_deref().unwrap_or("GET").to_uppercase();
-    let method = match method_str.as_str() {
-        "GET" | "POST" | "HEAD" | "PUT" | "DELETE" => Method::from_str_loose(&method_str),
-        other => return Err(format!("ajax: unsupported method '{}'", other)),
+    let method = parse_method_strict(opts.method.as_deref().unwrap_or("GET"), "ajax")?;
+    let options = RequestOptions {
+        method: Some(method),
+        headers: opts.headers.clone().unwrap_or_default(),
+        headers_win: true,
+        body: opts.body.clone(),
+        body_win: true,
+        call_timeout_ms: opts.timeout_ms,
+        include_global_headers: true,
+        ..Default::default()
     };
-    block_on(async {
-        // 共享池（有效超时由逐请求 timeout 决定，与修复前一致）
-        let client = shared_client_for_url(&url)?;
-        // Cookie 合并须在 url move 进 LegadoRequest 前完成（新签名按请求 URL 取 cookie）
-        let mut headers = ensure_json_content_type(
-            merge_global_cookie(opts.headers.clone().unwrap_or_default(), &url),
-            &opts.body,
-        );
-        // 写侧门控（批 2）：按当前书源开关补标记
-        apply_source_cookie_jar_gate(&mut headers);
-        let request = LegadoRequest {
-            url,
-            method,
-            headers,
-            body: opts.body.clone(),
-            timeout: Some(std::time::Duration::from_millis(timeout)),
-        };
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("ajax request error: {}", e))?;
-        Ok(resp.body)
-    })
+    let plan = prepare_request(&opts.url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("ajax request error: {}", e))?;
+    finalize_response(&plan, raw, eval)
 }
 
 /// ajaxAll(urls_json) → 批量并发请求（有界并发）
 ///
-/// 输入为 JSON 数组（URL 列表），返回 JSON 数组（每个 URL 的响应体，失败为空字符串）。
-/// 使用 `futures::stream::buffer_unordered` 实现有界并发（默认 4）。
+/// 每个 URL 均经 `AnalyzeUrl` 解析（模板/charset/type/retry/proxy/data: URI），
+/// 返回 JSON 数组（每个 URL 的响应体，失败为空字符串）；顺序与输入一致。
 pub fn ajax_all(urls_json: &str) -> Result<String, String> {
+    ajax_all_eval(urls_json, None)
+}
+
+/// [`ajax_all`] 的当前上下文 JS 求值版本
+pub fn ajax_all_eval(
+    urls_json: &str,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
     // 空输入 = 空列表（宿主入参宽松收敛：JS null/undefined → 空串，见
     // quickjs_impl::LooseStrList；空数组 `[]` 同样命中），不视为 parse 错误
     if urls_json.trim().is_empty() {
         return Ok("[]".to_string());
     }
-    block_on(async {
-        let urls: Vec<String> =
-            serde_json::from_str(urls_json).map_err(|e| format!("ajaxAll parse error: {}", e))?;
-
-        let client = shared_client(false, false)?;
-        // 回环 URL（本地书源/本地测试服务）须 no_proxy 直连（P2-17 约定
-        // cda70a0c54：HTTP_PROXY 存在时 reqwest 连 127.0.0.1 也走代理）；
-        // 真实主机 URL 沿用默认池（代理配置不变）
-        let loopback_client = urls
-            .iter()
-            .any(|url| is_loopback_url(url))
-            .then(|| shared_client(true, false))
-            .transpose()?;
-
+    let eval = JsEval::from_option(eval_cb);
+    let urls: Vec<String> =
+        serde_json::from_str(urls_json).map_err(|e| format!("ajaxAll parse error: {}", e))?;
+    let plans: Vec<Option<PreparedRequest>> = urls
+        .iter()
+        .map(|url| {
+            prepare_request(
+                url,
+                eval,
+                RequestOptions {
+                    include_global_headers: true,
+                    ..Default::default()
+                },
+            )
+            .ok()
+        })
+        .collect();
+    let raws: Vec<Result<RawResponse, String>> = block_on(async {
         use futures::stream::{self, StreamExt};
-
-        let results: Vec<String> = stream::iter(urls)
-            .map(|url| {
-                let c = if is_loopback_url(&url) {
-                    loopback_client
-                        .as_ref()
-                        .expect("loopback client built above")
-                        .clone()
-                } else {
-                    client.clone()
-                };
-                async move {
-                    // 写侧门控（批 2）：每个 URL 按当前书源开关补标记
-                    let mut headers = HashMap::new();
-                    apply_source_cookie_jar_gate(&mut headers);
-                    let headers = if headers.is_empty() {
-                        None
-                    } else {
-                        Some(headers)
-                    };
-                    c.get(&url, headers)
-                        .await
-                        .map(|resp| resp.body)
-                        .unwrap_or_default()
-                }
-            })
-            .buffer_unordered(AJAX_ALL_CONCURRENCY)
-            .collect()
-            .await;
-
-        serde_json::to_string(&results).map_err(|e| format!("ajaxAll serialize error: {}", e))
-    })
+        stream::iter(plans.iter().cloned().map(|plan| async move {
+            match plan {
+                Some(plan) => send_plan_async(&plan).await,
+                None => Err("ajaxAll: invalid url".to_string()),
+            }
+        }))
+        // buffered：保持输入顺序（上游 mapAsync 语义；旧 buffer_unordered 会乱序）
+        .buffered(AJAX_ALL_CONCURRENCY)
+        .collect()
+        .await
+    });
+    let mut bodies = Vec::with_capacity(urls.len());
+    for (plan, raw) in plans.into_iter().zip(raws) {
+        let body = match (plan, raw) {
+            (Some(plan), Ok(raw)) => finalize_response(&plan, raw, eval).unwrap_or_default(),
+            _ => String::new(),
+        };
+        bodies.push(body);
+    }
+    serde_json::to_string(&bodies).map_err(|e| format!("ajaxAll serialize error: {}", e))
 }
 
 /// connectFull(url, method?, headers?, body?, timeoutMs?) → 完整 HTTP 响应 JSON
 ///
 /// 对应 Kotlin: `connect(urlStr, header, callTimeout): StrResponse`
 /// 增强版：支持指定 HTTP 方法（GET/POST/HEAD/PUT/DELETE），返回完整响应。
+/// URL 模板与 `,{json}` 选项（charset/type/retry/proxy/followRedirects 等）
+/// 经 `AnalyzeUrl` 生效。
 ///
-/// 返回 JSON：`{"statusCode":200,"body":"...","headers":{...}}`
+/// 返回 JSON：`{"status_code":200,"body":"...","headers":{...},"url":"..."}`
 pub fn connect_full(
     url: &str,
     method: Option<&str>,
@@ -902,42 +1302,46 @@ pub fn connect_full(
     body: Option<&str>,
     timeout_ms: Option<u64>,
 ) -> Result<String, String> {
-    let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    let method_str = method.unwrap_or("GET").to_uppercase();
-    let method = match method_str.as_str() {
-        "GET" | "POST" | "HEAD" | "PUT" | "DELETE" => Method::from_str_loose(&method_str),
-        other => return Err(format!("connect: unsupported method '{}'", other)),
+    connect_full_eval(url, method, headers_json, body, timeout_ms, None)
+}
+
+/// [`connect_full`] 的当前上下文 JS 求值版本
+pub fn connect_full_eval(
+    url: &str,
+    method: Option<&str>,
+    headers_json: Option<&str>,
+    body: Option<&str>,
+    timeout_ms: Option<u64>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let method = match method {
+        Some(m) => Some(parse_method_strict(m, "connect")?),
+        None => None,
     };
     let headers: HashMap<String, String> = headers_json
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
-    // 写侧门控（批 2，UrlOption 前置）：按当前书源开关补标记
-    let mut headers = headers;
-    apply_source_cookie_jar_gate(&mut headers);
-
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 共享池（有效超时由逐请求 timeout 决定，与修复前一致）
-        let client = shared_client_for_url(url)?;
-        let request = LegadoRequest {
-            url: url.to_string(),
-            method,
-            headers,
-            body: body.map(|s| s.to_string()),
-            timeout: Some(std::time::Duration::from_millis(timeout)),
-        };
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("connect request error: {}", e))?;
-        let result = HttpResponse {
-            status_code: resp.status,
-            body: resp.body,
-            headers: resp.headers,
-            url: resp.url,
-        };
-        serde_json::to_string(&result).map_err(|e| format!("connect serialize error: {}", e))
-    })
+    let options = RequestOptions {
+        method,
+        headers,
+        headers_win: false,
+        body: body.map(|s| s.to_string()),
+        body_win: true,
+        call_timeout_ms: timeout_ms,
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("connect request error: {}", e))?;
+    let body = finalize_response(&plan, raw.clone(), eval)?;
+    let result = HttpResponse {
+        status_code: raw.status,
+        body,
+        headers: raw.headers,
+        url: raw.url,
+    };
+    serde_json::to_string(&result).map_err(|e| format!("connect serialize error: {}", e))
 }
 
 /// connectNR(url, method?, headers?, body?, timeoutMs?) → 完整响应 JSON（不跟随重定向）
@@ -945,9 +1349,7 @@ pub fn connect_full(
 /// 对齐原版 JsExtensions.get/post/head 的 jsoup 语义（.followRedirects(false)）：
 /// 拦截重定向场景（天悦小说 java.post(...).header("Location")）必须拿到
 /// 302 响应的 Location 头；跟随重定向后头信息丢失 → header 返回 null。
-/// 批21c：`timeout_ms` 透传逐请求超时（WebView 宿主桥 `getAwait`/`postAwait`/
-/// `headAwait` 的 `callTimeout` 对齐原版）。
-/// — 2026-08-17
+/// URL 模板与 `,{json}` 选项经 `AnalyzeUrl` 生效（强制不跟随重定向）。
 pub fn connect_no_redirect(
     url: &str,
     method: Option<&str>,
@@ -955,124 +1357,121 @@ pub fn connect_no_redirect(
     body: Option<&str>,
     timeout_ms: Option<u64>,
 ) -> Result<String, String> {
-    let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
-    let method_str = method.unwrap_or("GET").to_uppercase();
-    let method = match method_str.as_str() {
-        "GET" | "POST" | "HEAD" | "PUT" | "DELETE" => Method::from_str_loose(&method_str),
-        other => return Err(format!("connectNR: unsupported method '{}'", other)),
+    connect_no_redirect_eval(url, method, headers_json, body, timeout_ms, None)
+}
+
+/// [`connect_no_redirect`] 的当前上下文 JS 求值版本
+pub fn connect_no_redirect_eval(
+    url: &str,
+    method: Option<&str>,
+    headers_json: Option<&str>,
+    body: Option<&str>,
+    timeout_ms: Option<u64>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let method = match method {
+        Some(m) => Some(parse_method_strict(m, "connectNR")?),
+        None => None,
     };
-    let url = sanitize_request_url(url);
-    let mut headers: HashMap<String, String> = headers_json
+    let headers: HashMap<String, String> = headers_json
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
-    let body_owned = body.map(|s| s.to_string());
-    ensure_form_content_type(
-        &mut headers,
-        body_owned.as_ref().is_some_and(|b| !b.is_empty()),
-    );
-    // 写侧门控（批 2）：java.get/post/head 走 connectNR；按当前书源开关补标记
-    //（对齐上游 JsExtensions.kt:532-534/559-561/586-588 的 getSource 门控）
-    apply_source_cookie_jar_gate(&mut headers);
-    block_on(async {
-        // 不跟随重定向共享池（回环/非回环分池）：
-        // - `follow_redirects=false`：拦截 302 取 Location 头（jsoup 语义）
-        // - 回环流量（本地测试服务/本地源）不得经系统/环境变量代理路由：
-        //   reqwest 默认客户端在 HTTP_PROXY 存在时连 127.0.0.1 也走代理，
-        //   死代理环境下回环用例会被劫持（cda70a0c54 约定）。仅回环 URL
-        //   豁免代理；真实主机仍走用户代理配置，不改变生产行为。
-        let client = shared_client_no_redirect(&url)
-            .map_err(|e| format!("connectNR client error: {}", e))?;
-        let request = LegadoRequest {
-            url,
-            method,
-            headers,
-            body: body_owned,
-            timeout: Some(std::time::Duration::from_millis(timeout)),
-        };
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("connectNR request error: {}", e))?;
-        let result = HttpResponse {
-            status_code: resp.status,
-            body: resp.body,
-            headers: resp.headers,
-            url: resp.url,
-        };
-        serde_json::to_string(&result).map_err(|e| format!("connectNR serialize error: {}", e))
-    })
+    let options = RequestOptions {
+        method,
+        headers,
+        headers_win: false,
+        body: body.map(|s| s.to_string()),
+        body_win: true,
+        call_timeout_ms: timeout_ms,
+        force_no_redirect: true,
+        include_global_headers: true,
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("connectNR request error: {}", e))?;
+    let body = finalize_response(&plan, raw.clone(), eval)?;
+    let result = HttpResponse {
+        status_code: raw.status,
+        body,
+        headers: raw.headers,
+        url: raw.url,
+    };
+    serde_json::to_string(&result).map_err(|e| format!("connectNR serialize error: {}", e))
 }
 
 /// headFull(url, headers?) → HEAD 请求完整响应 JSON
 ///
 /// 对应 Kotlin: `head(urlStr, headers): Connection.Response`
-/// 返回包含 statusCode / body / headers 的完整响应 JSON。
 pub fn head_full(url: &str, headers_json: Option<&str>) -> Result<String, String> {
-    let mut headers: HashMap<String, String> = headers_json
+    head_full_eval(url, headers_json, None)
+}
+
+/// [`head_full`] 的当前上下文 JS 求值版本
+pub fn head_full_eval(
+    url: &str,
+    headers_json: Option<&str>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let headers: HashMap<String, String> = headers_json
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
-    // 写侧门控（批 2）：按当前书源开关补标记（上游 head 同门控）
-    apply_source_cookie_jar_gate(&mut headers);
-
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 进程级共享池（2026-09-24 性能专项：不再每调用新建连接池）
-        let client = shared_client_for_url(url)?;
-        let request = LegadoRequest {
-            url: url.to_string(),
-            method: Method::Head,
-            headers,
-            body: None,
-            timeout: Some(std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS)),
-        };
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("head request error: {}", e))?;
-        let result = HttpResponse {
-            status_code: resp.status,
-            body: resp.body,
-            headers: resp.headers,
-            url: resp.url,
-        };
-        serde_json::to_string(&result).map_err(|e| format!("head serialize error: {}", e))
-    })
+    let options = RequestOptions {
+        method: Some(Method::Head),
+        headers,
+        headers_win: false,
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("head request error: {}", e))?;
+    let body = finalize_response(&plan, raw.clone(), eval)?;
+    let result = HttpResponse {
+        status_code: raw.status,
+        body,
+        headers: raw.headers,
+        url: raw.url,
+    };
+    serde_json::to_string(&result).map_err(|e| format!("head serialize error: {}", e))
 }
 
 /// postFull(url, body, headers?) → POST 请求完整响应 JSON
 ///
 /// 对应 Kotlin: `post(urlStr, body, headers): Connection.Response`
-/// 返回包含 statusCode / body / headers 的完整响应 JSON。
 pub fn post_full(url: &str, body: &str, headers_json: Option<&str>) -> Result<String, String> {
-    let mut headers: HashMap<String, String> = headers_json
+    post_full_eval(url, body, headers_json, None)
+}
+
+/// [`post_full`] 的当前上下文 JS 求值版本
+pub fn post_full_eval(
+    url: &str,
+    body: &str,
+    headers_json: Option<&str>,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    let eval = JsEval::from_option(eval_cb);
+    let headers: HashMap<String, String> = headers_json
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
-    // 写侧门控（批 2）：按当前书源开关补标记（上游 post 同门控）
-    apply_source_cookie_jar_gate(&mut headers);
-
-    block_on(async {
-        // 回环 URL 直连豁免代理（P2-17 约定），真实主机行为不变；
-        // 进程级共享池（2026-09-24 性能专项：不再每调用新建连接池）
-        let client = shared_client_for_url(url)?;
-        let request = LegadoRequest {
-            url: url.to_string(),
-            method: Method::Post,
-            headers,
-            body: Some(body.to_string()),
-            timeout: Some(std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS)),
-        };
-        let resp = client
-            .send(&request)
-            .await
-            .map_err(|e| format!("post request error: {}", e))?;
-        let result = HttpResponse {
-            status_code: resp.status,
-            body: resp.body,
-            headers: resp.headers,
-            url: resp.url,
-        };
-        serde_json::to_string(&result).map_err(|e| format!("post serialize error: {}", e))
-    })
+    let options = RequestOptions {
+        method: Some(Method::Post),
+        headers,
+        headers_win: false,
+        body: Some(body.to_string()),
+        body_win: true,
+        include_global_headers: true,
+        ..Default::default()
+    };
+    let plan = prepare_request(url, eval, options)?;
+    let raw = send_plan_blocking(&plan).map_err(|e| format!("post request error: {}", e))?;
+    let body = finalize_response(&plan, raw.clone(), eval)?;
+    let result = HttpResponse {
+        status_code: raw.status,
+        body,
+        headers: raw.headers,
+        url: raw.url,
+    };
+    serde_json::to_string(&result).map_err(|e| format!("post serialize error: {}", e))
 }
 
 #[cfg(test)]
@@ -2782,6 +3181,287 @@ mod tests {
             !headers.contains_key("Cookie"),
             "请求 URL 属域未写过 cookie 时不得注入 Cookie 头（异域 cookie 绝不注入）: {:?}",
             headers.get("Cookie")
+        );
+    }
+
+    // ─── JS 宿主 HTTP 对齐 AnalyzeUrl 语义回归（批2b） ───
+
+    /// 原始字节 HTTP 响应夹具
+    struct RawHttpReply {
+        status_line: &'static str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    /// 通用回环原始 HTTP 服务：`handler(请求, 连接序号) -> 原始响应`
+    fn spawn_raw_http_server<F>(max_conns: usize, handler: F) -> std::net::SocketAddr
+    where
+        F: Fn(&MockRequest, usize) -> RawHttpReply + Send + Sync + 'static,
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local_addr");
+        let handler = Arc::new(handler);
+        std::thread::spawn(move || {
+            for (idx, stream) in listener.incoming().take(max_conns).enumerate() {
+                let Ok(mut sock) = stream else { continue };
+                let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let Some(req) = read_mock_http_request(&mut sock) else {
+                    continue;
+                };
+                let reply = handler(&req, idx);
+                let mut resp = format!("HTTP/1.1 {}\r\n", reply.status_line);
+                for (k, v) in &reply.headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.body.len()
+                ));
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.write_all(&reply.body);
+                let _ = sock.flush();
+            }
+        });
+        addr
+    }
+
+    /// 四级解码：显式 charset → Content-Type → HTML meta（含 http-equiv）→
+    /// 探测回退（BOM/UTF-8/GB18030）；显式最高优先不被头/meta 覆盖。
+    #[test]
+    fn test_decode_web_response_four_levels() {
+        // 第三级：HTML meta charset（无 header charset）
+        let html = "<html><head><meta charset=\"gbk\"></head><body>中文测试</body></html>";
+        let (gbk_meta, _, _) = encoding_rs::GBK.encode(html);
+        assert_eq!(
+            decode_web_response(&gbk_meta, &HashMap::new(), None),
+            html,
+            "meta charset=gbk 页面应正确解码"
+        );
+
+        // http-equiv 形态
+        let html_equiv = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=gbk\"></head><body>兼容声明</body></html>";
+        let (gbk_equiv, _, _) = encoding_rs::GBK.encode(html_equiv);
+        assert_eq!(
+            decode_web_response(&gbk_equiv, &HashMap::new(), None),
+            html_equiv,
+            "http-equiv content-type charset 应正确解码"
+        );
+
+        // 第二级：Content-Type charset
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Content-Type".to_string(),
+            "text/html; charset=gbk".to_string(),
+        );
+        let (gbk_plain, _, _) = encoding_rs::GBK.encode("中文测试");
+        assert_eq!(
+            decode_web_response(&gbk_plain, &headers, None),
+            "中文测试",
+            "Content-Type charset=gbk 应正确解码"
+        );
+
+        // 第一级：显式 charset 最高优先（覆盖 header/meta）
+        let utf8_decoded = encoding_rs::UTF_8.decode(&gbk_plain).0.into_owned();
+        assert_eq!(
+            decode_web_response(&gbk_plain, &headers, Some("utf-8")),
+            utf8_decoded,
+            "显式 charset 必须最高优先（不得被 header/meta 覆盖）"
+        );
+
+        // 第四级：无任何声明时回退（GBK 字节经 GB18030 无损还原）
+        assert_eq!(
+            decode_web_response(&gbk_plain, &HashMap::new(), None),
+            "中文测试",
+            "无声明 GBK 页应由回退解码还原"
+        );
+
+        // BOM 去 BOM
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice("带BOM".as_bytes());
+        assert_eq!(
+            decode_web_response(&bom, &HashMap::new(), None),
+            "带BOM",
+            "UTF-8 BOM 应去除后解码"
+        );
+    }
+
+    /// charset 语义：`url,{"charset":"gbk"}` 对无 header charset 的 GBK 页
+    /// 正确解码（改前忽略选项 → 乱码）
+    #[test]
+    fn test_ajax_url_option_charset_gbk_without_header_charset() {
+        let text = "中文测试-显式charset";
+        let (bytes, _, _) = encoding_rs::GBK.encode(text);
+        let body = bytes.into_owned();
+        let addr = spawn_raw_http_server(4, move |_req, _idx| RawHttpReply {
+            status_line: "200 OK",
+            headers: vec![("Content-Type".to_string(), "text/html".to_string())],
+            body: body.clone(),
+        });
+        let out = ajax(&format!("http://{addr}/gbk,{{\"charset\":\"gbk\"}}"))
+            .expect("ajax charset 选项请求应成功");
+        assert_eq!(out, text, "显式 charset=gbk 应正确还原中文");
+    }
+
+    /// meta 探测语义：无 header charset、仅 `<meta charset="gbk">` 的页面经
+    /// `java.ajax` 正确解码（对齐原版 `ResponseBody.text` → `EncodingDetect`）
+    #[test]
+    fn test_ajax_gbk_meta_charset_detected_without_header_charset() {
+        let html =
+            "<html><head><meta charset=\"gbk\"></head><body>目录章节：中文测试</body></html>";
+        let (bytes, _, _) = encoding_rs::GBK.encode(html);
+        let body = bytes.into_owned();
+        let addr = spawn_raw_http_server(2, move |_req, _idx| RawHttpReply {
+            status_line: "200 OK",
+            headers: vec![("Content-Type".to_string(), "text/html".to_string())],
+            body: body.clone(),
+        });
+        let out = ajax(&format!("http://{addr}/meta")).expect("meta 探测请求应成功");
+        assert_eq!(out, html, "meta charset=gbk 页面应正确解码");
+    }
+
+    /// `type:"hex"` 语义：响应体为原始字节的 hex 编码（不做文本解码）
+    #[test]
+    fn test_ajax_url_option_type_hex_returns_raw_bytes_hex() {
+        let payload = vec![0x00u8, 0x01, 0xfe, 0xff];
+        let addr = spawn_raw_http_server(2, move |_req, _idx| RawHttpReply {
+            status_line: "200 OK",
+            headers: vec![(
+                "Content-Type".to_string(),
+                "application/octet-stream".to_string(),
+            )],
+            body: payload.clone(),
+        });
+        let out =
+            ajax(&format!("http://{addr}/bin,{{\"type\":\"hex\"}}")).expect("type=hex 请求应成功");
+        assert_eq!(out, "0001feff", "type=hex 应返回原始字节的小写 hex");
+    }
+
+    /// retry 语义：响应非 2xx/3xx 时按 `retry` 重发（总尝试 = retry + 1）
+    #[test]
+    fn test_ajax_url_option_retry_counts_attempts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let addr = spawn_raw_http_server(4, move |_req, idx| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            if idx < 2 {
+                RawHttpReply {
+                    status_line: "500 Internal Server Error",
+                    headers: vec![],
+                    body: b"err".to_vec(),
+                }
+            } else {
+                RawHttpReply {
+                    status_line: "200 OK",
+                    headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                    body: b"RETRY-OK".to_vec(),
+                }
+            }
+        });
+        let out = ajax(&format!("http://{addr}/retry,{{\"retry\":2}}")).expect("retry 请求应成功");
+        assert_eq!(out, "RETRY-OK", "retry=2 应拿到第 3 次成功响应");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            3,
+            "retry=2 应总尝试 3 次（1 次首发 + 2 次重发）"
+        );
+    }
+
+    /// proxy 语义：`url,{"proxy":"http://..."}` 经指定代理发出（目标域名
+    /// 不可解析也能通过代理拿到响应，证明代理配置生效且不直连目标）
+    #[test]
+    fn test_ajax_url_option_proxy_routes_through_proxy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let proxy_addr = spawn_raw_http_server(2, move |_req, _idx| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            RawHttpReply {
+                status_line: "200 OK",
+                headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                body: b"PROXY-OK".to_vec(),
+            }
+        });
+        let target = "http://legado-proxy-target.invalid/proxied";
+        let out = ajax(&format!("{target},{{\"proxy\":\"http://{proxy_addr}\"}}"))
+            .expect("proxy 选项应经代理返回响应");
+        assert_eq!(out, "PROXY-OK", "应返回代理响应体");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "应恰好经代理请求一次");
+    }
+
+    /// data: URI 语义：本地解码不发网络请求；`type:hex` 返回解码字节 hex
+    #[test]
+    fn test_ajax_data_uri_local_decode_and_hex() {
+        let plain = ajax("data:text/plain;base64,aGVsbG8=").expect("data URI 应本地解码");
+        assert_eq!(plain, "hello", "data: URI base64 应解码为 hello");
+        let hex_out = ajax("data:text/plain;base64,aGVsbG8=,{\"type\":\"hex\"}")
+            .expect("data URI + type=hex 应成功");
+        assert_eq!(
+            hex_out, "68656c6c6f",
+            "data: URI + type=hex 应返回解码字节 hex"
+        );
+    }
+
+    /// 模板求值语义：`{{}}`、`@js:` 整段 URL 与 URL 选项 `bodyJs` 均经
+    /// AnalyzeUrl/JS 求值生效
+    #[test]
+    fn test_ajax_url_template_js_and_body_js_evaluated() {
+        let addr = spawn_raw_http_server(4, |req, _idx| {
+            let body = if req.query.is_empty() {
+                req.path.clone()
+            } else {
+                format!("{}?{}", req.path, req.query)
+            };
+            RawHttpReply {
+                status_line: "200 OK",
+                headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                body: body.into_bytes(),
+            }
+        });
+        let out = ajax(&format!("http://{addr}/t?x={{{{1+2}}}}")).expect("{{}} 模板请求应成功");
+        assert_eq!(out, "/t?x=3", "{{1+2}} 应求值为 3");
+
+        let out = ajax(&format!("@js:'http://{addr}/from-js'")).expect("@js: 整段 URL 求值应成功");
+        assert_eq!(out, "/from-js", "@js: 应求值出完整 URL");
+
+        let out = ajax(&format!(
+            "http://{addr}/body,{{\"bodyJs\":\"result.toUpperCase()\"}}"
+        ))
+        .expect("bodyJs 请求应成功");
+        assert_eq!(out, "/BODY", "bodyJs 应拿到 result 绑定并改写响应体");
+    }
+
+    /// followRedirects 语义：`followRedirects:false` 时不跟随 302
+    #[test]
+    fn test_ajax_url_option_follow_redirects_false() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let final_hits = Arc::new(AtomicUsize::new(0));
+        let final_srv = Arc::clone(&final_hits);
+        let addr = spawn_raw_http_server(4, move |req, _idx| {
+            if req.path == "/final" {
+                final_srv.fetch_add(1, Ordering::SeqCst);
+                RawHttpReply {
+                    status_line: "200 OK",
+                    headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                    body: b"final-body".to_vec(),
+                }
+            } else {
+                RawHttpReply {
+                    status_line: "302 Found",
+                    headers: vec![("Location".to_string(), "/final".to_string())],
+                    body: b"redirect-body".to_vec(),
+                }
+            }
+        });
+        let out = ajax(&format!(
+            "http://{addr}/start,{{\"followRedirects\":false}}"
+        ))
+        .expect("followRedirects=false 请求应成功");
+        assert_eq!(out, "redirect-body", "不跟随重定向应返回 302 原响应体");
+        assert_eq!(
+            final_hits.load(Ordering::SeqCst),
+            0,
+            "followRedirects=false 不得请求重定向目标 /final"
         );
     }
 }
