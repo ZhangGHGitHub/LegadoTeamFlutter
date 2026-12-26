@@ -33,7 +33,7 @@ import '../utils/book_progress_utils.dart';
 import '../utils/book_source_match.dart';
 import '../utils/bookshelf_sort.dart';
 import '../widgets/app_scaffold.dart';
-import '../widgets/app_progress_indicator.dart';
+import '../widgets/batch_progress_dialog.dart';
 import '../widgets/book_display_tags_row.dart';
 import '../widgets/book_grid_item.dart';
 import '../widgets/book_list_item.dart';
@@ -3093,27 +3093,15 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     }
     final progress = ValueNotifier<String>(AppStrings.preparing);
     if (mounted) _waitUpCount.value = targets.length;
+    // [2.0.521 实机验收附带修复 | 全库扫描补充] 提取为自持释放时机的
+    // [BatchProgressDialog]：notifier 仍由本方法创建（首笔进度写入早于对话
+    // 框首帧构建），释放改由对话框 State 随子树卸载统一执行——旧写法在 pop
+    // 后立即 dispose，退场动画期间 ValueListenableBuilder 仍挂载，窗口内
+    // 重建即访问已释放 notifier（框架断言）。UI 逐字一致。
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => ValueListenableBuilder<String>(
-        valueListenable: progress,
-        builder: (context, text, _) => AlertDialog(
-          content: Row(
-            children: [
-              // [STAGE-UI-P43UNIFY2 B3] 裸环换接统一封装（线宽口径：保留
-              // 2dp 实参；参考版主流默认 4dp 由封装默认承载）
-              const SizedBox(
-                width: 24,
-                height: 24,
-                child: AppCircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(width: 16),
-              Expanded(child: Text(text)),
-            ],
-          ),
-        ),
-      ),
+      builder: (_) => BatchProgressDialog(progress: progress),
     );
     var ok = 0;
     for (var i = 0; i < targets.length; i++) {
@@ -3135,11 +3123,11 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     }
     if (mounted) _waitUpCount.value = 0;
     if (!mounted) {
-      progress.dispose();
+      // 进度 notifier 由对话框 State 随子树卸载释放（页面退出路由被移除时
+      // 同样随对话框卸载），调用方不得再 dispose（避免二次释放）
       return;
     }
-    Navigator.pop(context); // 关闭进度对话框
-    progress.dispose();
+    Navigator.pop(context); // 关闭进度对话框（notifier 随对话框退场后释放）
     ref.read(bookshelfNotifierProvider.notifier).refresh();
     final skipped = totalTargets - targets.length;
     final limitNote = truncated
@@ -3155,54 +3143,22 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
   }
 
   /// 添加网址对话框（对标 Kotlin showAddBookByUrlAlert，扩展书名字段作裸书兑底）
+  ///
+  /// [2.0.521 实机验收 3.7 附带修复] 对话框提取为自持 StatefulWidget
+  /// （[_AddByUrlDialog]，照 auto_task_screen `_BookUpdateTaskDialog` /
+  /// source_screen `_TextPromptDialog` 模式）：controller 在 State 内创建、
+  /// dispose 中随子树卸载统一释放，确认回传值而非 controller。旧写法在
+  /// Navigator.pop 后立即 dispose，退场动画期间 TextField 仍挂载，子树
+  /// 重建触发「TextEditingController was used after being disposed」断言并
+  /// 引发元素树异常（实机 debug 构建 '_dependents.isEmpty' 崩溃，验收报告
+  /// 3.7 附带发现；同款崩溃 Task #54 已在 auto_task_screen 按此模式修复）。
   Future<void> _showAddByUrlDialog() async {
-    final urlCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showDialog<_AddByUrlDialogResult>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AppStrings.addUrlTitle),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: urlCtrl,
-                maxLines: 3,
-                decoration: InputDecoration(
-                  hintText: AppStrings.addUrlHint,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: nameCtrl,
-                decoration: InputDecoration(hintText: AppStrings.addUrlNameHint),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(AppStrings.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AppStrings.confirm),
-          ),
-        ],
-      ),
+      builder: (_) => const _AddByUrlDialog(),
     );
-    final urls = urlCtrl.text
-        .split(RegExp(r'[\n,;]'))
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
-    final fallbackName = nameCtrl.text.trim();
-    urlCtrl.dispose();
-    nameCtrl.dispose();
-    if (confirmed != true || urls.isEmpty || !mounted) return;
-    await _addBooksByUrl(urls, fallbackName);
+    if (confirmed == null || confirmed.urls.isEmpty || !mounted) return;
+    await _addBooksByUrl(confirmed.urls, confirmed.fallbackName);
   }
 
   /// 按 URL 逐本添加（对标 Kotlin BookshelfViewModel.addBookByUrl：
@@ -3224,6 +3180,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     var ok = 0;
     var skip = 0;
     var fail = 0;
+    // [2.0.521 实机验收 3.7 修复] 失败原因显式化：同名同作者冲突等场景
+    // Rust 侧返回明确文案，必须透传给用户，不得只报失败数静默吞掉；
+    // 详情最多展示 3 条，避免 SnackBar 溢出（与本地导入同模式）
+    final failureDetails = <String>[];
     for (final url in urls) {
       if (existingUrls.contains(url)) {
         skip++;
@@ -3249,12 +3209,24 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       } catch (e) {
         fail++;
         debugPrint('添加网址失败 $url: $e');
+        if (failureDetails.length < 3) {
+          failureDetails.add('$url：${errorMessage(e)}');
+        }
       }
     }
     if (!mounted) return;
     ref.read(bookshelfNotifierProvider.notifier).refresh();
+    final summary = AppStrings.addUrlDone(ok, skip, fail);
+    // [独立审查意见 3] 失败超过明细上限时补「等 N 本」说明（与同文件本地
+    // 导入同做法）：用户须知道仍有未展示的失败，不能只看到前 3 条
+    final more = fail > failureDetails.length
+        ? AppStrings.failureCountSuffix(fail)
+        : '';
+    final reasonLine = failureDetails.isEmpty
+        ? ''
+        : '\n${AppStrings.addUrlFailReasons('${failureDetails.join('；')}$more')}';
     messenger.showSnackBar(
-      SnackBar(content: Text(AppStrings.addUrlDone(ok, skip, fail))),
+      SnackBar(content: Text('$summary$reasonLine')),
     );
   }
 
@@ -3278,61 +3250,18 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
 
   /// 导入书单对话框（对标 Kotlin importBookshelfAlert：
   /// url/json 输入框 + 选择 txt/json 文件）
+  ///
+  /// [2.0.521 实机验收附带修复] 对话框提取为自持 StatefulWidget
+  /// （[_ImportBookshelfDialog]，照 [_AddByUrlDialog] 模式）：controller 在
+  /// State 内创建、dispose 中随子树卸载统一释放，避免 pop 后立即 dispose 在
+  /// 退场动画期间被重建的输入框访问已释放控制器（框架断言红屏）。
+  /// 外观、提示文字与返回值语义不变（确认回传 trim 后输入，取消回传 null）。
   Future<void> _showImportBookshelfDialog() async {
-    final ctrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final input = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AppStrings.importBookList),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: ctrl,
-              maxLines: 4,
-              decoration: InputDecoration(
-                hintText: AppStrings.importBookListHint,
-              ),
-            ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: () async {
-                  final picked = await FilePicker.platform.pickFiles(
-                    type: FileType.custom,
-                    allowedExtensions: const ['txt', 'json'],
-                  );
-                  final path = picked == null || picked.files.isEmpty
-                      ? null
-                      : picked.files.first.path;
-                  if (path != null) {
-                    try {
-                      ctrl.text = await File(path).readAsString();
-                    } catch (e) {
-                      debugPrint('读取书单文件失败: $e');
-                    }
-                  }
-                },
-                child: Text(AppStrings.selectFile),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(AppStrings.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(AppStrings.importLabel),
-          ),
-        ],
-      ),
+      builder: (_) => const _ImportBookshelfDialog(),
     );
-    final input = ctrl.text.trim();
-    ctrl.dispose();
-    if (confirmed != true || input.isEmpty || !mounted) return;
+    if (input == null || input.isEmpty || !mounted) return;
     await _importBookshelf(input);
   }
 
@@ -3383,6 +3312,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     var ok = 0;
     var skip = 0;
     var fail = 0;
+    // [独立审查意见 5] 失败原因显式化：与「添加网址」同做法（明细最多 3 条
+    // +「等 N 本」后缀），Rust 侧同名同作者冲突等明确文案必须透传给用户，
+    // 不得只报失败数静默吞掉
+    final failureDetails = <String>[];
     for (final item in decoded) {
       if (item is! Map) continue;
       final name = (item['name'] ?? '').toString().trim();
@@ -3406,14 +3339,23 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       } catch (e) {
         fail++;
         debugPrint('导入书单条目失败《$name》: $e');
+        if (failureDetails.length < 3) {
+          failureDetails.add('《$name》：${errorMessage(e)}');
+        }
       }
     }
     if (!mounted) return;
     ref.read(bookshelfNotifierProvider.notifier).refresh();
+    final summary = AppStrings.importBookListDone(ok, skip, fail);
+    // [独立审查意见 5] 与「添加网址」同口径：失败超过明细上限补「等 N 本」
+    final more = fail > failureDetails.length
+        ? AppStrings.failureCountSuffix(fail)
+        : '';
+    final reasonLine = failureDetails.isEmpty
+        ? ''
+        : '\n${AppStrings.addUrlFailReasons('${failureDetails.join('；')}$more')}';
     messenger.showSnackBar(
-      SnackBar(
-        content: Text(AppStrings.importBookListDone(ok, skip, fail)),
-      ),
+      SnackBar(content: Text('$summary$reasonLine')),
     );
   }
 
@@ -3772,3 +3714,166 @@ class _CardMenuRoute extends PageRouteBuilder<String> {
 /// 半透明（alpha 0x40 ≈ 0.25）保证后方书架内容透出可见（浮层形态，
 /// 而非修复前的全屏不透明白底）。
 const Color _kMenuScrimColor = Color(0x40000000);
+
+/// 「添加网址」对话框确认回传值（回传值而非 controller）
+/// [2.0.521 实机验收 3.7 附带修复]
+class _AddByUrlDialogResult {
+  /// 按换行/逗号/分号切分后的地址列表（已过滤空项）
+  final List<String> urls;
+
+  /// 兜底书名（为空时由调用方回落 URL 本身）
+  final String fallbackName;
+
+  const _AddByUrlDialogResult({required this.urls, required this.fallbackName});
+}
+
+/// 「添加网址」对话框（自持 StatefulWidget，照 source_screen
+/// `_TextPromptDialog` / auto_task_screen `_BookUpdateTaskDialog` 模式）：
+/// controller 在 State 内创建、dispose 中随子树卸载统一释放，避免
+/// Navigator.pop 后立即 dispose 在退场动画期间触发框架断言
+/// （详见 [_BookshelfScreenState._showAddByUrlDialog] 注释）。
+class _AddByUrlDialog extends StatefulWidget {
+  const _AddByUrlDialog();
+
+  @override
+  State<_AddByUrlDialog> createState() => _AddByUrlDialogState();
+}
+
+class _AddByUrlDialogState extends State<_AddByUrlDialog> {
+  final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _onConfirm() {
+    final urls = _urlController.text
+        .split(RegExp(r'[\n,;]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    Navigator.pop(
+      context,
+      _AddByUrlDialogResult(
+        urls: urls,
+        fallbackName: _nameController.text.trim(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(AppStrings.addUrlTitle),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _urlController,
+              maxLines: 3,
+              decoration: InputDecoration(
+                hintText: AppStrings.addUrlHint,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameController,
+              decoration: InputDecoration(hintText: AppStrings.addUrlNameHint),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(AppStrings.cancel),
+        ),
+        FilledButton(
+          onPressed: _onConfirm,
+          child: Text(AppStrings.confirm),
+        ),
+      ],
+    );
+  }
+}
+
+/// 「导入书单」对话框（自持 StatefulWidget，照 [_AddByUrlDialog] 模式）：
+/// controller 在 State 内创建、dispose 中随子树卸载统一释放，避免
+/// Navigator.pop 后立即 dispose 在退场动画期间触发框架断言
+/// （详见 [_BookshelfScreenState._showImportBookshelfDialog] 注释）。
+/// 确认回传 trim 后的输入内容，取消回传 null。
+class _ImportBookshelfDialog extends StatefulWidget {
+  const _ImportBookshelfDialog();
+
+  @override
+  State<_ImportBookshelfDialog> createState() =>
+      _ImportBookshelfDialogState();
+}
+
+class _ImportBookshelfDialogState extends State<_ImportBookshelfDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickFile() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['txt', 'json'],
+    );
+    final path = picked == null || picked.files.isEmpty
+        ? null
+        : picked.files.first.path;
+    if (path != null) {
+      try {
+        _controller.text = await File(path).readAsString();
+      } catch (e) {
+        debugPrint('读取书单文件失败: $e');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(AppStrings.importBookList),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _controller,
+            maxLines: 4,
+            decoration: InputDecoration(
+              hintText: AppStrings.importBookListHint,
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: _pickFile,
+              child: Text(AppStrings.selectFile),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(AppStrings.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: Text(AppStrings.importLabel),
+        ),
+      ],
+    );
+  }
+}

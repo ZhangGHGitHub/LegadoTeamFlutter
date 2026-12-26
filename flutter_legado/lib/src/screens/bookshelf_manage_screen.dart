@@ -17,7 +17,7 @@ import '../providers/providers.dart';
 import '../routes.dart';
 import '../services/privacy_record_alias_store.dart';
 import '../utils/error_message.dart';
-import '../widgets/app_progress_indicator.dart';
+import '../widgets/batch_progress_dialog.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/error_view.dart';
 import '../widgets/export_file_sheet.dart';
@@ -251,28 +251,16 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     );
     if (confirmed != true || !mounted) return;
     // 进度对话框（对标原版 i/N 进度提示）
+    // [2.0.521 实机验收附带修复 | 全库扫描补充] 提取为自持释放时机的
+    // [BatchProgressDialog]：notifier 仍由本方法创建（首笔进度写入可能早于
+    // 对话框首帧构建），但释放改由对话框 State 随子树卸载统一执行——旧写法
+    // 在 pop 后立即 dispose，退场动画期间 ValueListenableBuilder 仍挂载，
+    // 窗口内重建即访问已释放 notifier（框架断言）。UI 逐字一致。
     final progress = ValueNotifier<String>(AppStrings.preparing);
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => ValueListenableBuilder<String>(
-        valueListenable: progress,
-        builder: (context, text, _) => AlertDialog(
-          content: Row(
-            children: [
-              // [STAGE-UI-P43UNIFY2 B3] 裸环换接统一封装（线宽口径：保留
-              // 2dp 实参；参考版主流默认 4dp 由封装默认承载）
-              const SizedBox(
-                width: 24,
-                height: 24,
-                child: AppCircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(width: 16),
-              Expanded(child: Text(text)),
-            ],
-          ),
-        ),
-      ),
+      builder: (_) => BatchProgressDialog(progress: progress),
     );
     final (success, total) = await _notifier.switchSelectedSource(
       target.bookSourceUrl,
@@ -281,11 +269,11 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
       },
     );
     if (!mounted) {
-      progress.dispose();
+      // 进度 notifier 由对话框 State 随子树卸载释放（页面退出路由被移除时
+      // 同样随对话框卸载），调用方不得再 dispose（避免二次释放）
       return;
     }
-    Navigator.pop(context); // 关闭进度对话框
-    progress.dispose();
+    Navigator.pop(context); // 关闭进度对话框（notifier 随对话框退场后释放）
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(AppStrings.batchChangeSourceDone(success, total)),

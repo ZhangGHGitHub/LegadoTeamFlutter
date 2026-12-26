@@ -816,35 +816,17 @@ class _HighlightGroupManageDialogState
     });
   }
 
+  /// [2.0.521 实机验收附带修复] 改用自持 StatefulWidget 对话框
+  /// （[_RenameGroupDialog]，照 bookshelf_screen `_AddByUrlDialog` 模式）：
+  /// controller 随对话框子树卸载在 State.dispose 中释放。原「延后一帧再
+  /// 释放」只能缩小退场动画期间重建访问已释放控制器的窗口，并不能消除
+  /// （同款崩溃 Task #54 已在 auto_task_screen 按自持模式修复）。
+  /// 返回值语义不变：确认回传输入文本，取消回传 null。
   Future<String?> _askName(String initial) async {
-    final ctrl = TextEditingController(text: initial);
-    final result = await showDialog<String>(
+    return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(AppStrings.renameGroup),
-        content: TextField(
-          key: const ValueKey('highlight-group-rename-field'),
-          controller: ctrl,
-          autofocus: true,
-          decoration:
-              InputDecoration(labelText: AppStrings.groupNameLabel),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(AppStrings.cancel),
-          ),
-          TextButton(
-            key: const ValueKey('highlight-group-rename-confirm'),
-            onPressed: () => Navigator.pop(ctx, ctrl.text),
-            child: Text(AppStrings.confirm),
-          ),
-        ],
-      ),
+      builder: (_) => _RenameGroupDialog(initial: initial),
     );
-    // 对话框退场动画期间 TextField 仍持有 controller，延后一帧再释放
-    WidgetsBinding.instance.addPostFrameCallback((_) => ctrl.dispose());
-    return result;
   }
 
   Future<void> _rename(String oldName, List<HighlightRule> rules) async {
@@ -1011,6 +993,55 @@ class _HighlightGroupManageDialogState
         TextButton(
           onPressed: _busy ? null : _close,
           child: Text(AppStrings.dialogClose),
+        ),
+      ],
+    );
+  }
+}
+
+/// 分组重命名对话框（自持 StatefulWidget，照 bookshelf_screen
+/// `_AddByUrlDialog` 模式）：controller 在 State 内创建、dispose 中随子树
+/// 卸载统一释放，避免 pop 后释放控制器在退场动画期间被重建的输入框访问
+/// （详见 [_HighlightGroupManageDialogState._askName] 注释）。
+class _RenameGroupDialog extends StatefulWidget {
+  final String initial;
+
+  const _RenameGroupDialog({required this.initial});
+
+  @override
+  State<_RenameGroupDialog> createState() => _RenameGroupDialogState();
+}
+
+class _RenameGroupDialogState extends State<_RenameGroupDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(AppStrings.renameGroup),
+      content: TextField(
+        key: const ValueKey('highlight-group-rename-field'),
+        controller: _controller,
+        autofocus: true,
+        decoration:
+            InputDecoration(labelText: AppStrings.groupNameLabel),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(AppStrings.cancel),
+        ),
+        TextButton(
+          key: const ValueKey('highlight-group-rename-confirm'),
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: Text(AppStrings.confirm),
         ),
       ],
     );

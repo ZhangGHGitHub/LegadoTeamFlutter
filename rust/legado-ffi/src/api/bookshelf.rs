@@ -138,6 +138,29 @@ fn parse_book_json_for_update(book_json: &str) -> LegadoResult<(Book, bool)> {
     Ok((book, present))
 }
 
+/// 同名同作者冲突错误文案（add_book 预检与 DB 唯一索引兜底两条路径共用，
+/// 保证用户看到的提示一致）
+fn bookshelf_conflict_error(book: &Book) -> LegadoError {
+    let author_desc = if book.author.trim().is_empty() {
+        "（无作者）"
+    } else {
+        book.author.as_str()
+    };
+    LegadoError::Internal(format!(
+        "书架上已存在同名同作者的书《{}》（作者：{}），本次添加未生效，原有书籍及其章节未受影响。",
+        book.name, author_desc
+    ))
+}
+
+/// 添加书籍到书架（upsert：地址已存在时按更新已有书籍处理，否则新建）。
+///
+/// [2.0.521 实机验收 3.7] 地址不存在、但书架上已有同名同作者的另一本书时
+/// **返回错误**（含明确冲突提示），不替换既有书、不触碰其任何数据。
+///
+/// [2.0.521 独立审查意见 2] 新建路径不再依赖 `update()` 的 INSERT OR REPLACE
+/// 兜底：预检（find_by_name_author）与 DB 唯一索引兜底（insert_new_book 普通
+/// INSERT）双保险——先检查后写入不在同一事务，并发窗口漏过预检时由
+/// index_books_name_author 唯一索引拒绝插入，冲突提示一致，既有数据分毫不动。
 pub fn add_book(book_json: &str) -> LegadoResult<Book> {
     let (mut book, disable_read_record_present) = parse_book_json_for_update(book_json)?;
     with_database(|db| {
@@ -147,7 +170,30 @@ pub fn add_book(book_json: &str) -> LegadoResult<Book> {
         merge_protected_columns(&repo, &mut book)?; // [B-2 / P2-8 / 批43b] 受保护列防回退
                                                     // [批35b P2-2] 缺键时保留库内书级阅读记录开关（重复加入书架不回退）
         merge_missing_user_switches(&repo, &mut book, disable_read_record_present)?;
-        repo.update(&book)?;
+        if repo.find_by_url(&book.book_url)?.is_some() {
+            // 地址已存在：原地 UPDATE（update() 的 exists 分支，行为与修复前一致）
+            repo.update(&book)?;
+            return Ok(book);
+        }
+        // 地址不存在 → 新建路径。
+        // [2.0.521 实机验收 3.7 修复] 此前经 update() 的 insert_replace 兜底
+        // （INSERT OR REPLACE），会命中二级唯一索引 index_books_name_author
+        // (name, author)，删除书架上另一本同名同作者的既有行，并经 chapters
+        // 外键 ON DELETE CASCADE 清空其全部章节——静默丢数据。批量导入走的
+        // insert() 已有 D5 冲突预检保护，单本添加此前绕过了它。
+        // [独立审查意见 2] 先检查后写入不在同一事务，并发窗口可能漏过预检，
+        // 故双保险：① 预检 find_by_name_author（与 insert() 的 D5 同口径，
+        // name+author 精确匹配）命中即报冲突；② insert_new_book 普通 INSERT
+        // （绝不替换既有行），唯一索引作最终仲裁，被拒时返回同一冲突文案。
+        // 同名书并存/迁移策略后续专项决定，本修复只保证不丢数据且用户可感知。
+        if let Some(conflict) = repo.find_by_name_author(&book.name, &book.author)? {
+            if conflict.book_url != book.book_url {
+                return Err(bookshelf_conflict_error(&book));
+            }
+        }
+        if !repo.insert_new_book(&book)? {
+            return Err(bookshelf_conflict_error(&book));
+        }
         Ok(book)
     })
 }
@@ -691,7 +737,7 @@ mod tests {
     use std::path::Path;
 
     use crate::db_state::with_database;
-    use legado_core::models::{book_type, Book, ReadConfig};
+    use legado_core::models::{book_type, Book, BookChapter, ReadConfig};
     use legado_db::repository::Repository;
     use legado_db::BookRepository;
 
@@ -1858,6 +1904,82 @@ mod tests {
         .expect("DB 终态断言失败");
 
         cleanup_book(book_url);
+    }
+
+    /// [2.0.521 实机验收 3.7 回归] 添加同名同作者、地址不同的书：必须明确
+    /// 失败，既有书与其全部章节原样保留，不得静默替换。
+    ///
+    /// 红→绿对照：旧实现 add_book 直接 `repo.update`，bookUrl 不存在时退化
+    /// 为 insert_replace（INSERT OR REPLACE），命中唯一索引
+    /// index_books_name_author 后删除另一本同名同作者的旧行，并经 chapters
+    /// 外键 ON DELETE CASCADE 清空其章节——实机复现：3 章本地书被「添加
+    /// 网址」的同名同作者书替换，3 章全部丢失且无提示。
+    #[test]
+    fn test_add_book_same_name_author_conflict_rejected_preserves_existing() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        let old_url = "https://acceptance-37-conflict.example.com/local-old-book.txt";
+        let new_url = "http://acceptance-37-conflict.example.com/dup-book";
+        let name = "qa_dup_book_a";
+
+        // 种子：书架上的旧书（同名、空作者，对齐验收场景）+ 3 章
+        with_database(|db| {
+            let repo = BookRepository::new(db.connection());
+            let _ = repo.delete_by_url(old_url);
+            let _ = repo.delete_by_url(new_url);
+            repo.insert(&Book {
+                book_url: old_url.to_string(),
+                name: name.to_string(),
+                author: String::new(),
+                origin: "/data/user/0/io.legado.app/app_flutter/archive_import/qa_dup_book_a.txt"
+                    .to_string(),
+                origin_name: "qa_dup_book_a.txt".to_string(),
+                ..Book::default()
+            })?;
+            let chapters: Vec<BookChapter> = (0..3)
+                .map(|i| BookChapter {
+                    url: format!("{old_url}/{i}"),
+                    title: format!("第{}章", i + 1),
+                    base_url: old_url.to_string(),
+                    book_url: old_url.to_string(),
+                    index: i,
+                    ..BookChapter::default()
+                })
+                .collect();
+            legado_db::BookChapterRepository::new(db.connection()).insert_batch(&chapters)
+        })
+        .expect("旧书与章节种子写入失败");
+
+        // 「添加网址」流程的载荷形态：同名同作者、地址不同
+        let add_json = serde_json::json!({
+            "bookUrl": new_url,
+            "name": name,
+            "author": "",
+            "originName": "网页书籍",
+            "type": 0
+        })
+        .to_string();
+        let err = super::add_book(&add_json).expect_err("同名同作者添加应当失败，不得替换既有书");
+        assert!(
+            err.to_string().contains("书架上已存在同名同作者的书"),
+            "错误信息应明确说明冲突原因: {err}"
+        );
+
+        // 旧书行与 3 章原样保留；冲突的新地址不得入库
+        with_database(|db| {
+            let repo = BookRepository::new(db.connection());
+            let saved = repo.find_by_url(old_url)?.expect("旧书行不得被替换或删除");
+            assert_eq!(saved.name, name);
+            assert!(saved.author.is_empty());
+            assert!(repo.find_by_url(new_url)?.is_none(), "冲突的新书不得入库");
+            let chapters =
+                legado_db::BookChapterRepository::new(db.connection()).find_by_book_url(old_url)?;
+            assert_eq!(chapters.len(), 3, "旧书的 3 章不得被级联删除");
+            Ok(())
+        })
+        .expect("DB 终态断言失败");
+
+        cleanup_book(old_url);
+        cleanup_book(new_url);
     }
 
     /// 单列写：只改 disableReadRecord，不覆盖阅读进度；书籍不存在报错

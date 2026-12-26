@@ -622,6 +622,21 @@ void main() {
       final groups = await api.getBookGroups();
       expect(groups.length, 3);
     });
+
+    // [2.0.521 实机验收 3.6 回归] 与 Rust set_book_group_show 同语义：
+    // 单列更新 show 并返回是否命中行，未命中不得假成功
+    test('bookGroupSetShow 真正更新显示状态，未命中返回 false', () async {
+      final groups = await api.getBookGroups();
+      final target = groups.first;
+      final hit = await api.bookGroupSetShow(target.groupId, !target.show);
+      expect(hit, isTrue, reason: '命中既有分组应返回 true');
+      final after = await api.getBookGroups();
+      final updated =
+          after.firstWhere((g) => g.groupId == target.groupId);
+      expect(updated.show, !target.show, reason: 'show 状态应真正写入');
+      final miss = await api.bookGroupSetShow(1 << 20, false);
+      expect(miss, isFalse, reason: '不存在的分组应返回 false');
+    });
   });
 
   group('搜索历史', () {

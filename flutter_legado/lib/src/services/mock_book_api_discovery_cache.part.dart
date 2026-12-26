@@ -74,7 +74,14 @@ mixin MockBookApiDiscoveryCache on MockBookApiStore implements BookApi {
   }
 
   @override
-  Future<bool> bookGroupSetShow(int groupId, bool show) async => true;
+  Future<bool> bookGroupSetShow(int groupId, bool show) async {
+    // 与 Rust set_book_group_show 同语义：单列更新 show，返回是否命中行；
+    // 未命中（分组不存在）返回 false，不得假成功
+    final idx = _bookGroups.indexWhere((g) => g.groupId == groupId);
+    if (idx < 0) return false;
+    _bookGroups[idx] = _bookGroups[idx].copyWith(show: show);
+    return true;
+  }
 
   // ========== 隐私与私密标记（契约 §2.53，批9a） ==========
   //

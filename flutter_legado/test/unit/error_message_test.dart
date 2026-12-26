@@ -93,6 +93,34 @@ void main() {
       );
       expect(friendlyErrorMessage('  '), kUnknownErrorMessage);
     });
+
+    // [2.0.521 独立审查意见 1] LegadoError::Internal 经 thiserror Display 带
+    // 英文前缀「Internal error: 」，此前会原样透传进用户提示（形如
+    // 「失败原因：地址：Internal error: 书架上已存在…」）。该前缀与
+    // FFI/Network error 同属传输层包装形态，统一在本层剥离。
+    test('Internal error: 前缀不透传给普通用户', () {
+      // add_book 同名冲突的真实运行时文本形态（BridgeError message）
+      expect(
+        friendlyErrorMessage(
+          'Internal error: 书架上已存在同名同作者的书《X》（作者：（无作者）），'
+          '本次添加未生效，原有书籍及其章节未受影响。',
+        ),
+        '书架上已存在同名同作者的书《X》（作者：（无作者）），'
+        '本次添加未生效，原有书籍及其章节未受影响。',
+      );
+      // 剥离前缀后纯 ASCII 低层标记照常走中文映射
+      expect(
+        friendlyErrorMessage('Internal error: connection refused'),
+        kConnectionRefusedMessage,
+      );
+      // 全链路入口：BridgeError → errorMessage 同样不带前缀
+      expect(
+        errorMessage(
+          const BridgeError(message: 'Internal error: 书籍不存在: http://x.example/1'),
+        ),
+        '书籍不存在: http://x.example/1',
+      );
+    });
   });
 
   // P3-1：映射改为「整串形态锚定」——含中文的业务文案一律不改写，

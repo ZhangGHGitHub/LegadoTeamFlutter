@@ -56,7 +56,10 @@ String rawErrorMessage(Object e) {
 ///
 /// 在 [rawErrorMessage] 基础上做两步处理，原始文本仍可经
 /// [errorDetailMessage] 取回：
-/// 1. 剥离传输层包装前缀（`FFI error: `、`Network error: `，可重复出现）；
+/// 1. 剥离传输层包装前缀（`FFI error: `、`Network error: `、
+///    `Internal error: `，可重复出现；Rust `LegadoError` 全枚举经 thiserror
+///    Display 都带英文前缀，`Internal` 在 FFI 层大量承载面向用户的中文业务
+///    文案，如「书籍不存在: …」，前缀不得透传给普通用户——[2.0.521 审查意见 1]）；
 /// 2. 常见连接类/权限类底层错误映射为中文提示（`os error 111` /
 ///    `connection refused` / `Permission Denial ... requires
 ///    android.permission` 等），避免把英文底层串直接抛给用户。
@@ -85,7 +88,8 @@ String errorDetailMessage(Object e) {
 /// 把原始错误文本转换为用户可读文案（[errorMessage] 的纯函数内核）。
 ///
 /// 规则（D4 回修 P3-1 + P3-4：行首锚定 + 整串形态）：
-/// 1. 先剥离开头连续出现的 `FFI error:` / `Network error:` 包装前缀；
+/// 1. 先剥离开头连续出现的 `FFI error:` / `Network error:` /
+///    `Internal error:` 包装前缀；
 /// 2. **底层错误形态**才参与映射，判定为二者之一：
 ///    - 整串纯 ASCII（原 P3-1 口径，`os error 111` 等均为 ASCII）；
 ///    - 行首锚定已知底层前缀（`Permission Denial` / `java.lang.*Exception`
@@ -104,8 +108,11 @@ String friendlyErrorMessage(String raw) {
   if (trimmed.isEmpty) return kUnknownErrorMessage;
 
   var text = trimmed;
+  // 注意 internal 分支要求至少一个空格（\s+ 而非 \s*）：无空格连写的
+  // 「InternalError: …」是 JS 引擎错误标记（_isExecutionTimeout 的
+  // internalerror 特征），按 P3-4 口径必须保持原文，不得当作包装前缀剥离
   final wrapper = RegExp(
-    r'^(?:(?:ffi\s*error|network\s*error)\s*[:：]\s*)+',
+    r'^(?:(?:ffi\s*error|network\s*error|internal\s+error)\s*[:：]\s*)+',
     caseSensitive: false,
   );
   text = text.replaceFirst(wrapper, '').trim();

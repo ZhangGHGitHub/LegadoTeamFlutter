@@ -255,7 +255,12 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
   Future<void> _toggleShow(BookGroup group) async {
     try {
       final api = ref.read(bookApiProvider);
-      await api.updateBookGroup(group.copyWith(show: !group.show));
+      // [2.0.521 实机验收 3.6 修复] 显示状态必须走专用 bookGroupSetShow
+      // 单列写：updateBookGroup 的桥接参数只有 id/groupName/cover/order，
+      // show 字段传不过去（Rust update_book_group 也只覆盖这三项），旧写法
+      // 点击后数据库 show 列永远不变，开关表现为完全失效。
+      // hit=false 表示分组行已不存在（他处删除），不报错，重载反映真实状态
+      await api.bookGroupSetShow(group.groupId, !group.show);
       await _loadGroups();
     } catch (e) {
       _showError(AppStrings.groupUpdateFailed(errorMessage(e)));

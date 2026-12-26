@@ -715,87 +715,24 @@ class _TextSelectionPanelState extends ConsumerState<TextSelectionPanel> {
   // ===== 菜单动作（顺序对齐原版 TextSelectMenuItem） =====
 
   /// 高亮样式/笔记 Dialog（对齐 HighlightStyleDialog 配色 + HighlightNoteDialog 笔记）
+  ///
+  /// [2.0.521 实机验收附带修复 | 全库扫描补充] 面板提取为自持 StatefulWidget
+  /// （[_HighlightStyleSheet]，照 bookshelf_screen `_AddByUrlDialog` 模式）：
+  /// 备注输入控制器与颜色选择 ValueNotifier 均在 State 内创建、dispose 中随
+  /// 子树卸载统一释放。旧写法在 showModalBottomSheet 返回后立即 dispose
+  /// selectedColor，且 noteCtrl 从未释放——底部面板退场动画期间子树仍挂载，
+  /// 键盘收展（viewInsets 变化驱动 Padding 重建）等会访问已释放对象
+  /// （框架断言）或造成控制器泄漏。外观、提示文字与确认/取消结果不变：
+  /// 确认回传所选颜色 + 备注原文（trim 仍在本方法），取消回传 null。
   Future<void> _openHighlightDialog(Color color) async {
-    final noteCtrl = TextEditingController();
-    final selectedColor = ValueNotifier<Color>(color);
-    final ok = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<_HighlightSheetResult>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) {
-        final bottom = MediaQuery.viewInsetsOf(ctx).bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + bottom),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(AppStrings.highlightLabel,
-                  style: Theme.of(ctx).textTheme.titleMedium),
-              const SizedBox(height: 12),
-              Text(AppStrings.styleColor,
-                  style: Theme.of(ctx).textTheme.bodySmall),
-              const SizedBox(height: 8),
-              ValueListenableBuilder<Color>(
-                valueListenable: selectedColor,
-                builder: (_, current, _) => Row(
-                  children: [
-                    for (final c in kHighlightColors)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: InkWell(
-                          onTap: () => selectedColor.value = c,
-                          customBorder: const CircleBorder(),
-                          child: Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: c,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: c == current
-                                    ? Theme.of(ctx).colorScheme.primary
-                                    : Theme.of(ctx).dividerColor,
-                                width: c == current ? 2.5 : 1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: noteCtrl,
-                maxLines: 3,
-                decoration: InputDecoration(
-                  labelText: AppStrings.noteOptional,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: Text(AppStrings.cancel),
-                  ),
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: Text(AppStrings.saveHighlight),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (_) => _HighlightStyleSheet(initialColor: color),
     );
-    final chosen = selectedColor.value;
-    selectedColor.dispose();
-    if (ok != true || !mounted) return;
-    await _saveHighlight(chosen, note: noteCtrl.text.trim());
+    if (result == null || !mounted) return;
+    await _saveHighlight(result.color, note: result.note.trim());
   }
 
   /// 高亮：对齐原版 menu_highlight → createHighlight + ReadBook.addHighlight
@@ -1453,4 +1390,129 @@ class _ReaderToolbarLayoutDelegate extends SingleChildLayoutDelegate {
       expanded != oldDelegate.expanded ||
       screenSize != oldDelegate.screenSize ||
       selectionBounds != oldDelegate.selectionBounds;
+}
+
+/// 高亮样式/笔记面板确认结果（[_HighlightStyleSheet] 回传值；取消回传 null）
+class _HighlightSheetResult {
+  const _HighlightSheetResult({required this.color, required this.note});
+
+  /// 所选高亮颜色
+  final Color color;
+
+  /// 备注原文（trim 由调用方 [_TextSelectionPanelState._openHighlightDialog] 处理）
+  final String note;
+}
+
+/// 高亮样式/笔记底部面板（自持生命周期）。
+///
+/// [2.0.521 实机验收附带修复 | 全库扫描补充] 备注控制器与颜色选择
+/// ValueNotifier 在 State 内创建、dispose 中随子树卸载统一释放（退场动画
+/// 结束后才释放，动画窗口内不存在已释放对象的访问路径）。UI 结构与旧内联
+/// builder 完全一致（配色行/备注输入/取消/保存高亮），仅对象生命周期归属变化。
+class _HighlightStyleSheet extends StatefulWidget {
+  const _HighlightStyleSheet({required this.initialColor});
+
+  /// 打开面板时的初始高亮颜色
+  final Color initialColor;
+
+  @override
+  State<_HighlightStyleSheet> createState() => _HighlightStyleSheetState();
+}
+
+class _HighlightStyleSheetState extends State<_HighlightStyleSheet> {
+  late final TextEditingController _noteCtrl;
+  late final ValueNotifier<Color> _selectedColor;
+
+  @override
+  void initState() {
+    super.initState();
+    _noteCtrl = TextEditingController();
+    _selectedColor = ValueNotifier<Color>(widget.initialColor);
+  }
+
+  @override
+  void dispose() {
+    // 随面板子树卸载统一释放（含退场动画窗口之后），杜绝泄漏与
+    // 「used after being disposed」断言
+    _noteCtrl.dispose();
+    _selectedColor.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(AppStrings.highlightLabel,
+              style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 12),
+          Text(AppStrings.styleColor,
+              style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          ValueListenableBuilder<Color>(
+            valueListenable: _selectedColor,
+            builder: (_, current, _) => Row(
+              children: [
+                for (final c in kHighlightColors)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: InkWell(
+                      onTap: () => _selectedColor.value = c,
+                      customBorder: const CircleBorder(),
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: c,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: c == current
+                                ? Theme.of(context).colorScheme.primary
+                                : Theme.of(context).dividerColor,
+                            width: c == current ? 2.5 : 1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _noteCtrl,
+            maxLines: 3,
+            decoration: InputDecoration(
+              labelText: AppStrings.noteOptional,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(AppStrings.cancel),
+              ),
+              const Spacer(),
+              FilledButton(
+                onPressed: () => Navigator.pop(
+                  context,
+                  _HighlightSheetResult(
+                    color: _selectedColor.value,
+                    note: _noteCtrl.text,
+                  ),
+                ),
+                child: Text(AppStrings.saveHighlight),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

@@ -258,6 +258,13 @@ class AppStrings {
       ? '添加网址完成：成功 $ok，跳过 $skip，失败 $fail'
       : 'Add URL finished: $ok succeeded, $skip skipped, $fail failed';
 
+  /// [2.0.521 实机验收 3.7 修复] 批量操作失败原因明细（逐条「对象：原因」，
+  /// 对象为地址或《书名》）。「添加网址」与「书单导入」共用（独立审查意见 5：
+  /// 两处做法保持一致），明细上限 3 条后由调用方拼 [failureCountSuffix]
+  static String addUrlFailReasons(String detail) => _locale == 'zh'
+      ? '失败原因：$detail'
+      : 'Failure reasons: $detail';
+
   static String fetchBookListFailed(String error) =>
       _locale == 'zh' ? '拉取书单失败: $error' : 'Failed to fetch book list: $error';
 

@@ -674,6 +674,98 @@ impl<'a> BookRepository<'a> {
         Ok(())
     }
 
+    /// 新建书籍专用插入：普通 INSERT，绝不替换/删除任何既有行。
+    ///
+    /// [2.0.521 验收 3.7 | 独立审查意见 2] `add_book` 的新建路径不得再依赖
+    /// `insert()`/`update()` 的 INSERT OR REPLACE 兜底：先检查后写入不在同一
+    /// 事务，并发窗口内 REPLACE 可能命中二级唯一索引 index_books_name_author
+    /// (name, author)，删掉另一 bookUrl 的书行并经外键级联清空其全部章节。
+    /// 本方法让唯一索引成为最终仲裁——冲突时数据库直接拒绝插入，既有数据
+    /// 分毫不动。`insert()`/`update()` 的通用行为保持不变。
+    ///
+    /// 返回：`Ok(true)` 插入成功；`Ok(false)` 被 (name, author) 唯一约束
+    /// 拒绝（调用方应返回同名同作者冲突提示）；`Err` 其他数据库错误
+    /// （如主键 bookUrl 并发碰撞），原样上抛、不与同名冲突混淆。
+    pub fn insert_new_book(&self, item: &Book) -> LegadoResult<bool> {
+        let read_config_json = item
+            .read_config
+            .as_ref()
+            .map(|rc| serde_json::to_string(rc).unwrap_or_default());
+
+        match self.conn.execute(
+            "INSERT INTO books
+             (bookUrl, tocUrl, origin, originName, name, author, kind, customTag,
+              coverUrl, customCoverUrl, intro, customIntro, charset, type,
+              \"group\", latestChapterTitle, latestChapterTime, lastCheckTime,
+              lastCheckCount, totalChapterNum, durChapterTitle, durChapterIndex,
+              durVolumeIndex, chapterInVolumeIndex, durChapterPos, durChapterTime,
+              wordCount, canUpdate, disableReadRecord, \"order\", originOrder, variable,
+              readConfig, syncTime, infoHtml, tocHtml, downloadUrls, coverOrigin,
+              originBookUrl, isPrivate)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                     ?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,
+                     ?34,?35,?36,?37,?38,?39,?40)",
+            params![
+                item.book_url,
+                item.toc_url,
+                item.origin,
+                item.origin_name,
+                item.name,
+                item.author,
+                item.kind,
+                item.custom_tag,
+                item.cover_url,
+                item.custom_cover_url,
+                item.intro,
+                item.custom_intro,
+                item.charset,
+                item.book_type,
+                item.group,
+                item.latest_chapter_title,
+                item.latest_chapter_time,
+                item.last_check_time,
+                item.last_check_count,
+                item.total_chapter_num,
+                item.dur_chapter_title,
+                item.dur_chapter_index,
+                item.dur_volume_index,
+                item.chapter_in_volume_index,
+                item.dur_chapter_pos,
+                item.dur_chapter_time,
+                item.word_count,
+                item.can_update,
+                // [批35] 书籍级阅读记录开关（bool → SQLite INTEGER）
+                item.disable_read_record,
+                item.order,
+                item.origin_order,
+                item.variable,
+                read_config_json,
+                item.sync_time,
+                item.info_html,
+                item.toc_html,
+                item.download_urls,
+                item.cover_origin,
+                // [P2-8] 当前书源详情页地址（空=未换源，回退 book_url）
+                item.origin_book_url,
+                // [批9a] 私密标记（单本；分组私密另存 book_groups.isPrivate）
+                item.is_private,
+            ],
+        ) {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                // 约束拒绝消息形态（SQLite 各版本稳定）：
+                // "UNIQUE constraint failed: <表>.<列>[, <列>]"。
+                // 报出 books.name 即 index_books_name_author 冲突；主键
+                // bookUrl 冲突只报 books.bookUrl，走 Err 原样上抛。
+                let text = e.to_string();
+                if text.contains("UNIQUE constraint failed") && text.contains("books.name") {
+                    return Ok(false);
+                }
+                Err(LegadoError::Database(format!("插入失败: {e}")))
+            }
+        }
+    }
+
     /// 同名同作者冲突时：迁移 chapters/相关表的 bookUrl，再替换 books 行（保目录）
     ///
     /// [B9] `book_memos` 也要迁移：该表主键是 `bookUrl`、且**无级联外键**
@@ -1634,6 +1726,76 @@ mod tests {
             2,
             "name+author 冲突预检必须保留 chapters"
         );
+    }
+
+    /// [2.0.521 验收 3.7 | 独立审查意见 2] DB 层兜底：已存在同名同作者的书时，
+    /// `insert_new_book` 的普通 INSERT 必须被唯一索引 index_books_name_author
+    /// 拒绝（返回 Ok(false)），原书及其章节完好、新地址未入库——先检查后写入
+    /// 不在同一事务，并发窗口内也绝不发生 REPLACE 删行 + 章节级联清空。
+    #[test]
+    fn test_insert_new_book_rejected_on_name_author_conflict() {
+        let db = crate::init_in_memory_database().unwrap();
+        let conn = db.connection();
+        let repo = BookRepository::new(conn);
+        repo.insert(&make_book("https://old.example/book", "同名书", "同作者"))
+            .unwrap();
+
+        let ch_repo = crate::BookChapterRepository::new(conn);
+        let chapters: Vec<legado_core::models::BookChapter> = (0..3)
+            .map(|i| legado_core::models::BookChapter {
+                url: format!("old/ch{i}"),
+                title: format!("第{i}章"),
+                book_url: "https://old.example/book".to_string(),
+                base_url: "https://old.example/book".to_string(),
+                index: i,
+                ..legado_core::models::BookChapter::default()
+            })
+            .collect();
+        ch_repo.insert_batch(&chapters).unwrap();
+
+        // 同名同作者、不同地址：普通 INSERT 必须被数据库拒绝（Ok(false)），
+        // 不得经 INSERT OR REPLACE 路径删除旧行
+        let dup = make_book("https://new.example/book", "同名书", "同作者");
+        let inserted = repo.insert_new_book(&dup).unwrap();
+        assert!(
+            !inserted,
+            "同名同作者的直接插入应被唯一索引拒绝（Ok(false)）"
+        );
+
+        // 原书与其 3 章完好，新地址未入库
+        assert!(repo
+            .find_by_url("https://old.example/book")
+            .unwrap()
+            .is_some());
+        assert!(repo
+            .find_by_url("https://new.example/book")
+            .unwrap()
+            .is_none());
+        assert_eq!(repo.count().unwrap(), 1);
+        assert_eq!(
+            ch_repo
+                .find_by_book_url("https://old.example/book")
+                .unwrap()
+                .len(),
+            3,
+            "被拒绝的插入不得触碰原书章节"
+        );
+    }
+
+    /// [2.0.521 验收 3.7 | 独立审查意见 2] 无冲突时 `insert_new_book`
+    /// 正常入库（add_book 新建路径的 happy path）
+    #[test]
+    fn test_insert_new_book_ok_without_conflict() {
+        let db = crate::init_in_memory_database().unwrap();
+        let repo = BookRepository::new(db.connection());
+        repo.insert(&make_book("https://a.example/1", "书名A", "作者"))
+            .unwrap();
+        let inserted = repo
+            .insert_new_book(&make_book("https://b.example/2", "书名B", "作者"))
+            .unwrap();
+        assert!(inserted, "无冲突的新建应成功入库");
+        assert_eq!(repo.count().unwrap(), 2);
+        assert!(repo.find_by_url("https://b.example/2").unwrap().is_some());
     }
 
     /// [B9] 同名同作者换 URL 时 `book_memos` 必须跟着迁移（无级联外键，

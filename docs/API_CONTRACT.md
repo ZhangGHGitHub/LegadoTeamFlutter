@@ -495,7 +495,7 @@
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
 | `getBooks()` | 无 | `Future<List<Book>>` | 获取书架上所有书籍 |
-| `addBook(Book book)` | book: Book 对象 | `Future<Book>` | 添加书籍到书架 |
+| `addBook(Book book)` | book: Book 对象 | `Future<Book>` | 添加书籍到书架（upsert：`bookUrl` 已存在时按更新已有书籍处理，保持既有行为；否则新建）。**[2.0.521 实机验收 3.7 修复]** 若 `bookUrl` 不存在、但书架上已有一本书名与作者都相同的另一本书（比较规则同 `insert()` 的 D5 冲突预检：name+author 精确匹配，对齐二级唯一索引 `index_books_name_author`），**返回错误**（明确提示已存在同名同作者的书），不替换既有书、不删除或修改其任何数据（含章节）；修复前该场景会经 `INSERT OR REPLACE` 静默替换旧书并级联清空其章节。其他情况正常添加。同名书并存/迁移策略后续专项决定 |
 | `updateBook(Book book)` | book: Book 对象 | `Future<void>` | 更新书籍信息。Book JSON 的 `readConfig` 承载加法式书级字段：可选 `mangaScrollMode`（书级翻页模式）与 `webtoonSidePaddingDp`（书级条漫侧边留白）——缺失/null = 未覆盖、跟随全局；后者键名沿用参考版（legado-with-MD3）但**单位不是 dp**，值为 Flutter 现行百分比口径 0..45（每侧留白 = 视口宽 × p/100，不做 dp/百分比换算）。Rust `ReadConfig` 类型化接收后全行回写不丢该两字段（旧 JSON 缺键 → None，空值序列化省略）；进度列按既有「不回滚」语义仍由 `update_progress` 单列写入 |
 | `deleteBook(String bookUrl)` | bookUrl | `Future<void>` | 从书架删除书籍 |
 | `deleteBooks(List<String> bookUrls, {bool deleteOriginal = false})` | bookUrls: 待删 URL；deleteOriginal: 是否同时删除本地原文件 | `Future<DeleteBooksResult>` | **批35** 批量删除书架书籍（对齐参考版 `DeleteBooksUseCase`）：删除前查库计数，短连接查库 → 无连接文件 IO → 单事务 `delete_by_url`（章节级联删除）；`deleteOriginal=true` 时仅对本地/WebDAV 存储书删除 `bookUrl` 指向的磁盘文件（`resolve_local_book_path` 解析 iOS 相对标识；信任边界见下注），文件删除失败**不阻断记录删除**，逐条返回中文失败提示。**批35b** 返回值改为 `DeleteBooksResult{deleted, missing, warnings}`（UI 用实际删除数；Rust `BookshelfDeleteResult`） |

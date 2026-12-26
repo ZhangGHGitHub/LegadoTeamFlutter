@@ -2275,6 +2275,12 @@ extension _BookInfoBuilders on _BookInfoScreenState {
         );
       } catch (e) {
         debugPrint('打开目录前保存书籍失败: $e');
+        // [独立审查意见 4] 同名同作者冲突等失败必须对用户可见（此前仅
+        // debugPrint，实机完全静默）；Rust 侧已拒绝替换既有书，此处提示后
+        // 仍按原流程继续打开目录
+        if (mounted) {
+          _snack(AppStrings.addToShelfFailedWith(errorMessage(e)));
+        }
       }
     }
     if (!mounted) return;
@@ -2583,9 +2589,20 @@ extension _BookInfoBuilders on _BookInfoScreenState {
           // 以正确类型位 + notShelf 位标记临时落库：阅读器 DB 依赖成立
           // （按 origin 取正文），但不进书架列表；用户显式「加入书架」时再
           // 清标记转正（见 _toggleShelf）。
-          await api.addBook(
-            book.copyWith(bookType: typeBits | BookType.notShelf),
-          );
+          try {
+            await api.addBook(
+              book.copyWith(bookType: typeBits | BookType.notShelf),
+            );
+          } catch (e) {
+            // [独立审查意见 4] 同名同作者冲突等失败必须对用户可见（此前仅
+            // 外层 debugPrint，实机完全静默）。内层单独捕获：只针对落库
+            // 这一步提示，目录刷新等其他步骤的失败仍走外层 catch，避免
+            // 错误归类成「加入书架失败」；提示后不阻断打开阅读器。
+            debugPrint('阅读前落库失败: $e');
+            if (mounted) {
+              _snack(AppStrings.addToShelfFailedWith(errorMessage(e)));
+            }
+          }
         } else if (typeBits != 0 &&
             (existing.bookType & typeMask) != typeBits) {
           // 缺类型位，或文本→图片提升（必应漫画）→ 回填媒体位
