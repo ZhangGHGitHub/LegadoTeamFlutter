@@ -1,0 +1,24 @@
+{
+  "type": "legado.readerTheme",
+  "schema": 1,
+  "id": "theme-1798327749734789-1",
+  "name": "预设2",
+  "style": {
+    "fontSize": 20.0,
+    "lineHeight": 1.7,
+    "backgroundColor": "#FFFFFFFF",
+    "textColor": "#FF3E3422",
+    "fontFamily": "",
+    "titleFont": "",
+    "letterSpacing": 0.1,
+    "paragraphIndent": 2,
+    "paragraphSpacing": 2.0,
+    "marginTop": 24.0,
+    "marginBottom": 24.0,
+    "marginLeft": 20.0,
+    "marginRight": 20.0,
+    "textBold": 0,
+    "italic": false,
+    "bgImage": ""
+  }
+}

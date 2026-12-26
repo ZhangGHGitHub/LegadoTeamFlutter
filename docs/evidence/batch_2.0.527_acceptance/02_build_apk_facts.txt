@@ -1,0 +1,8 @@
+# 2.0.527 批次构建事实（宿主机钟 2026-12-27 07:03:04）
+## 构建命令: cd flutter_legado && CARGO_BUILD_JOBS=4 flutter build apk --debug（唯一一次构建，前台单条）
+## Gradle assembleDebug 38.9s；日志 cargo/rustc 出现次数: 0（Rust .so 预构建复用，未重编译）
+## aapt badging:
+package: name='io.legado.flutter_legado' versionCode='528' versionName='2.0.527' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+sdkVersion:'24'
+targetSdkVersion:'36'
+-rw-r--r-- 1 admin 197608 335507280 Dec 27 07:02 flutter_legado/build/app/outputs/flutter-apk/app-debug.apk

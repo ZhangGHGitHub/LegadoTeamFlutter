@@ -1,0 +1,76 @@
+# 测试网站完整访问日志归档（清理前冻结快照）
+# 来源：宿主 C:\Users\admin\AppData\Local\Temp\qa_helper\site_527.log（任务 exec_a56a22de，停止前完整拷贝）
+# 时间基准：日志内时间戳为宿主时钟；QA 测试网站 scripts/booksource_test_site 启动于本批次验证前，服务端口 18931（adb reverse tcp:18931 → 设备 127.0.0.1:18931）。
+#
+# 关键行归因锚点（与报告六章 D 项对应）：
+#   L4-L9   07:03-07:04 GET /sources.json ×3 —— 书源管理页「网络书源」导入 11 源（含应用自动刷新 07:04:37）
+#   L10     07:07:14 GET /search/utf8?q=QA —— 搜索书源（UTF-8 编码）搜索验证
+#   L11-L17 07:07:23-07:07:52 book/toc/chapter 请求 —— 书一 目录/正文/详情加载
+#   L18-L19 07:09:19 /webjs/search + favicon 404 —— WebView JS 搜索书源（favicon 404 为 WebView 特征）
+#   L20     07:09:47 /search/bodyjs?q=QA —— JS 正文处理搜索书源
+#   L21     07:10:09 /search/utf8 —— 请求头回显（直连路径）搜索前置
+#   L22-L24 07:10:32 PROXY-MODE —— 代理书源：qa-proxy-target.invalid 域名解析到本站回环，echo/headers 代理转发验证
+#   L25-L27 07:10:51 /echo/headers ×3 —— 请求头回显书源重复触发（已登记观察：同一搜索触发 3 次，书源不在 D1 必需六源内）
+#   L28-L30 07:11:07-07:11:42 搜索/书一/书二 —— DNS 书源与 jsapi 专项前置加载
+#   L31-L39 07:11:42-07:12:02 jsapi 专项 —— gbk-text、flaky-text 第 1 次 503（站点内置抖动脚本）、重试 200、echo ×2、toc/2
+#   L40-L41 07:14:34 /webjs/search —— jsapi 书源二次搜索
+#   L44     07:15:28 /chapter/3.html —— QA 本人 curl 探针（自污染，报告中已声明）
+#   L49-L50 07:15:51 /chapter/3.html + favicon 404 —— 应用端章节正文请求恰好 1 次（D3 单次加载判定证据）
+#   L42-L48 07:15:13-07:15:51 toc/2 ×5 —— 目录多次刷新（书源切换/重试观察）
+#   L51-L54 07:18-07:20 书一/书二详情二次加载 —— 详情页正则检查与标签功能验证期请求
+#
+# ----- 以下为原始日志逐行拷贝（54 行，未删改） -----
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[QA-SITE 07:03:37] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[07:03:37] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[QA-SITE 07:03:37] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[07:03:37] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[QA-SITE 07:04:37] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[07:04:37] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[07:07:14] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[07:07:23] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[07:07:23] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[07:07:31] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[07:07:38] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[07:07:38] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[07:07:38] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[07:07:52] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[07:09:19] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[07:09:19] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[07:09:47] 127.0.0.1 "GET /search/bodyjs?q=QA HTTP/1.1" 200 -
+[07:10:09] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[QA-SITE 07:10:32] PROXY-MODE method=GET target=http://qa-proxy-target.invalid:18931/echo/headers?q=QA
+[QA-SITE 07:10:32] PROXY-MODE loopback -> 本站: /echo/headers?q=QA
+[07:10:32] 127.0.0.1 "GET http://qa-proxy-target.invalid:18931/echo/headers?q=QA HTTP/1.1" 200 -
+[07:10:51] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[07:10:51] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[07:10:51] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[07:11:07] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[07:11:19] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[07:11:42] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[07:11:42] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[QA-SITE 07:11:42] FLAKY /jsapi/flaky-text 第 1 次请求 -> 503
+[07:11:42] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 503 -
+[07:11:42] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[07:11:42] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[07:11:42] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[07:11:42] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:12:02] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[07:12:02] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[07:14:34] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[07:14:34] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[07:15:13] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:15:21] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[07:15:28] 127.0.0.1 "GET /chapter/3.html HTTP/1.1" 200 -
+[07:15:34] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[07:15:34] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:15:43] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:15:51] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:15:51] 127.0.0.1 "GET /chapter/3.html HTTP/1.1" 200 -
+[07:15:51] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[07:18:48] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[07:18:48] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[07:20:23] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[07:20:31] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -

@@ -1,0 +1,41 @@
+# 2.0.527 批次导入前基线普查（宿主机钟 2026-12-27 07:08 前后；设备钟漂移 +15~33s）
+# 设备：MuMu「Test测试」Android 15 x86_64，adb 192.168.100.62:5555
+# 应用：io.legado.flutter_legado 2.0.527/528 debug（pid 2258，冒烟 7/7 后运行中）
+# 被测对象：仓库 HEAD 31fa2b58f7（改动主体 89759115d6 书源请求四项语义 + 81f4bfaf64 主题面板/自定义标签/正则检查）
+
+== 1. 数据库基线（run-as sqlite3 app_flutter/legado.db，只读）==
+sqlite_master 表对象总数：36（35 业务表 + sqlite_sequence 内部元数据）
+逐表 COUNT：
+  books=0  book_sources=0  chapters=0  readRecord=0  readRecordDaily=0
+  cached_chapters=0  search_keywords=0  tag_group_rules=0  txtTocRules=0
+  replace_rules=0  bookmarks=0  highlights=0  cookies=0  book_groups=0
+  caches=1（仅 config:threadCount，应用自管配置）
+  highlight_tag_rules=1（既有行，任务 B 明言不得删除）：
+    id=2, title=「验收高亮组」, pattern=「验收标签甲」, enabled=0（禁用）, order=0
+    （hex 甄别：title=E9AA8CE694B6E9AB98E4BAAEE7BB84，pattern=E9AA8CE694B6E6A087E7ADBE E794B2，
+      均为正确 UTF-8；enabled=0 → Rust 求值侧 find_enabled() 只取启用规则，该既有行不参与高亮）
+与 2.0.526 批次清理后基线（526 报告与清理记录 §8/§9）完全一致。
+
+== 2. 主题基线（A6「恢复默认主题」前置条件核查）==
+shared_prefs/FlutterSharedPreferences.xml（9,240B，112 个 flutter.* 键）中：
+  flutter.reader_theme_list           不存在 → 设备无任何自建主题
+  flutter.reader_theme_current_id     不存在 → 未曾应用过命名主题
+  flutter.reader_builtin_theme_overrides 不存在 → 无内置主题覆盖残留
+  flutter.themeGridColumns            不存在 → 网格列数为默认值
+结论：设备上主题 = 纯内置主题（代码常量 kBuiltInReaderThemes：微信读书、预设1..4，
+  具体名单以进入主题页后的首次 dump 为准记录）。本次验证将创建的所有自建主题均属
+  「本次会话自建」→ A6「恢复默认主题」的执行条件成立（若执行）。
+内置主题名单基线（UI 首次进入主题页时 dump 记录，见证据 10 系列）。
+
+== 3. 测试网站与端口 ==
+测试网站已启动（后台任务 exec_a56a22de-90a1-4e68-9305-3f153c8daa9e，
+  python -X utf8 test_site_server.py --port 18931，日志 site_527.log）：
+  curl http://127.0.0.1:18931/sources.json → 200，sources=11（名单见下）
+adb reverse tcp:18931 已注册（reverse --list: host-11 tcp:18931 tcp:18931）
+11 源名单：QA网络-基本UTF8 / bodyJs加工 / dnsIp自定义解析 / GBK无声明 / GBK-meta声明 /
+  请求头回显 / 脚本请求一致性 / 代理请求 / 失败重试 / 慢响应 / WebView脚本页
+
+== 4. 本批次既知环境事实（沿用既往批次甄别口径）==
+- 设备钟领先宿主机钟 +15~33s：logcat/DB mtime 为设备钟，站点日志为宿主机钟，对账时注意。
+- 宿主机终端输出中文偶呈 GBK 误读伪影：以 hex() 甄别 DB 字节为准（既往批次先例）。
+- 本应用 UI 文本多暴露于 content-desc 属性（uiautomator dump 解析口径 parse525.py）。
