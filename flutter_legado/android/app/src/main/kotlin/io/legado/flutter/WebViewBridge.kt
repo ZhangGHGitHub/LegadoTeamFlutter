@@ -845,7 +845,15 @@ class WebViewBridge {
                             pageFinished = true
 
                             if (js != null) {
-                                handler.postDelayed({
+                                // [2026-12-27 修复] 与 backstageEval 通道同源的
+                                // 作用域劫持：本匿名对象定义在 WebView().apply{}
+                                // 内，裸 handler 被解析为 WebView.getHandler()
+                                // 合成属性（javap 字节码实证
+                                // invokevirtual WebView.getHandler），detached
+                                // WebView 下为 null → NPE。显式限定桥实例字段；
+                                // 仅修引用，等待时间（500ms）与超时（TIMEOUT_MS）
+                                // 等原有行为不变
+                                this@WebViewBridge.handler.postDelayed({
                                     evaluateJsInternal(js, result)
                                 }, 500)
                             } else {
