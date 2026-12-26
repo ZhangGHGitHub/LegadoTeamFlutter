@@ -3093,23 +3093,18 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     }
     final progress = ValueNotifier<String>(AppStrings.preparing);
     if (mounted) _waitUpCount.value = targets.length;
-    // [2.0.521 实机验收附带修复 | 全库扫描补充] 提取为自持释放时机的
-    // [BatchProgressDialog]：notifier 仍由本方法创建（首笔进度写入早于对话
-    // 框首帧构建），释放改由对话框 State 随子树卸载统一执行——旧写法在 pop
-    // 后立即 dispose，退场动画期间 ValueListenableBuilder 仍挂载，窗口内
-    // 重建即访问已释放 notifier（框架断言）。UI 逐字一致。
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => BatchProgressDialog(progress: progress),
+    // [2.0.521 增量审查意见 1] 经控制柄展示：用户返回键关闭对话框后，
+    // updateProgress 不再写 notifier（它随对话框退场释放），任务收尾也
+    // 不再 pop（会误关当前页面）。时序契约详见 BatchProgressDialogController。
+    final progressDialog = BatchProgressDialogController.show(
+      context,
+      progress: progress,
     );
     var ok = 0;
     for (var i = 0; i < targets.length; i++) {
       final book = targets[i];
-      progress.value = AppStrings.updatingProgress(
-        i + 1,
-        targets.length,
-        book.name,
+      progressDialog.updateProgress(
+        AppStrings.updatingProgress(i + 1, targets.length, book.name),
       );
       // 含当前这本在内的待更新数量（对齐参考版队列计数口径）
       if (mounted) _waitUpCount.value = targets.length - i;
@@ -3122,12 +3117,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       if (!mounted) break;
     }
     if (mounted) _waitUpCount.value = 0;
-    if (!mounted) {
-      // 进度 notifier 由对话框 State 随子树卸载释放（页面退出路由被移除时
-      // 同样随对话框卸载），调用方不得再 dispose（避免二次释放）
-      return;
-    }
-    Navigator.pop(context); // 关闭进度对话框（notifier 随对话框退场后释放）
+    if (!mounted) return;
+    // [2.0.521 增量审查意见 2] 对话框已被用户关闭（返回键）时不再 pop——
+    // pop 会误关当前页面；完成提示照常展示
+    if (!progressDialog.dismissed) Navigator.pop(context);
     ref.read(bookshelfNotifierProvider.notifier).refresh();
     final skipped = totalTargets - targets.length;
     final limitNote = truncated
@@ -3834,7 +3827,11 @@ class _ImportBookshelfDialogState extends State<_ImportBookshelfDialog> {
         : picked.files.first.path;
     if (path != null) {
       try {
-        _controller.text = await File(path).readAsString();
+        final content = await File(path).readAsString();
+        // [2.0.521 增量审查意见 3] 读文件期间对话框可能已被用户关闭：
+        // 不得向已卸载释放的 controller 写值（框架断言）
+        if (!mounted) return;
+        _controller.text = content;
       } catch (e) {
         debugPrint('读取书单文件失败: $e');
       }

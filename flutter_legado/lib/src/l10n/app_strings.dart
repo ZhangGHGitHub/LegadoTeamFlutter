@@ -2033,6 +2033,14 @@ class AppStrings {
       _locale == 'zh' ? '《$name》已移出书架' : '"$name" removed from the bookshelf';
   static String addToShelfFailedWith(String error) =>
       _locale == 'zh' ? '加入书架失败：$error' : 'Failed to add to bookshelf: $error';
+
+  /// 加入书架（落库）失败并中断后续打开动作：明确告知「未加入书架、已
+  /// 取消打开」——书未入库时继续打开目录/阅读器只会连环失败且用户看不到
+  /// 原因。[2.0.521 增量审查意见 2]；同名冲突时 $error 为 Rust 侧冲突
+  /// 说明原文透传（沿用既有冲突文案）。
+  static String addToShelfFailedOpenCancelledWith(String error) => _locale == 'zh'
+      ? '加入书架失败，本书未加入书架，已取消打开：$error'
+      : 'Failed to add to bookshelf. The book was not added; opening cancelled: $error';
   static String addedToShelf(String name) =>
       _locale == 'zh' ? '《$name》已加入书架' : '"$name" added to the bookshelf';
   static String pinFailedWith(String error) =>

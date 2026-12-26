@@ -2275,12 +2275,14 @@ extension _BookInfoBuilders on _BookInfoScreenState {
         );
       } catch (e) {
         debugPrint('打开目录前保存书籍失败: $e');
-        // [独立审查意见 4] 同名同作者冲突等失败必须对用户可见（此前仅
-        // debugPrint，实机完全静默）；Rust 侧已拒绝替换既有书，此处提示后
-        // 仍按原流程继续打开目录
+        // [2.0.521 增量审查意见 2] 落库失败即中止：书未入库，继续打开
+        // 目录页会让后续目录刷新/配置持久化连环失败且用户看不到原因。
+        // 提示明确「未加入书架、已取消打开」；同名冲突时沿用 Rust 侧
+        // 冲突说明透传（审查意见 4 的可见性要求保留）。
         if (mounted) {
-          _snack(AppStrings.addToShelfFailedWith(errorMessage(e)));
+          _snack(AppStrings.addToShelfFailedOpenCancelledWith(errorMessage(e)));
         }
+        return;
       }
     }
     if (!mounted) return;
@@ -2594,14 +2596,17 @@ extension _BookInfoBuilders on _BookInfoScreenState {
               book.copyWith(bookType: typeBits | BookType.notShelf),
             );
           } catch (e) {
-            // [独立审查意见 4] 同名同作者冲突等失败必须对用户可见（此前仅
-            // 外层 debugPrint，实机完全静默）。内层单独捕获：只针对落库
-            // 这一步提示，目录刷新等其他步骤的失败仍走外层 catch，避免
-            // 错误归类成「加入书架失败」；提示后不阻断打开阅读器。
+            // [2.0.521 增量审查意见 2] 落库失败即中止打开阅读器：书未
+            // 入库，阅读器 DB 依赖不成立，继续打开只会让章节/进度/高亮
+            // 保存连环失败且用户看不到原因。提示明确「未加入书架、已
+            // 取消打开」；同名冲突时沿用 Rust 侧冲突说明透传（审查意见
+            // 4 的可见性要求保留）。内层单独捕获：只针对落库这一步，
+            // 目录刷新等其他步骤的失败仍走外层 catch，避免错误归类。
             debugPrint('阅读前落库失败: $e');
             if (mounted) {
-              _snack(AppStrings.addToShelfFailedWith(errorMessage(e)));
+              _snack(AppStrings.addToShelfFailedOpenCancelledWith(errorMessage(e)));
             }
+            return;
           }
         } else if (typeBits != 0 &&
             (existing.bookType & typeMask) != typeBits) {

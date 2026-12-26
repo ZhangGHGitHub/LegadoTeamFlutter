@@ -251,29 +251,26 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     );
     if (confirmed != true || !mounted) return;
     // 进度对话框（对标原版 i/N 进度提示）
-    // [2.0.521 实机验收附带修复 | 全库扫描补充] 提取为自持释放时机的
-    // [BatchProgressDialog]：notifier 仍由本方法创建（首笔进度写入可能早于
-    // 对话框首帧构建），但释放改由对话框 State 随子树卸载统一执行——旧写法
-    // 在 pop 后立即 dispose，退场动画期间 ValueListenableBuilder 仍挂载，
-    // 窗口内重建即访问已释放 notifier（框架断言）。UI 逐字一致。
+    // [2.0.521 增量审查意见 1] 经控制柄展示：用户返回键关闭对话框后，
+    // onProgress 不再写 notifier（它随对话框退场释放），任务收尾也不再
+    // pop（会误关当前页面）。时序契约详见 BatchProgressDialogController。
     final progress = ValueNotifier<String>(AppStrings.preparing);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => BatchProgressDialog(progress: progress),
+    final progressDialog = BatchProgressDialogController.show(
+      context,
+      progress: progress,
     );
     final (success, total) = await _notifier.switchSelectedSource(
       target.bookSourceUrl,
       onProgress: (done, total, name) {
-        progress.value = AppStrings.changeSourceProgress(done, total, name);
+        progressDialog.updateProgress(
+          AppStrings.changeSourceProgress(done, total, name),
+        );
       },
     );
-    if (!mounted) {
-      // 进度 notifier 由对话框 State 随子树卸载释放（页面退出路由被移除时
-      // 同样随对话框卸载），调用方不得再 dispose（避免二次释放）
-      return;
-    }
-    Navigator.pop(context); // 关闭进度对话框（notifier 随对话框退场后释放）
+    if (!mounted) return;
+    // [2.0.521 增量审查意见 2] 对话框已被用户关闭（返回键）时不再 pop——
+    // pop 会误关当前页面；完成提示照常展示
+    if (!progressDialog.dismissed) Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(AppStrings.batchChangeSourceDone(success, total)),
