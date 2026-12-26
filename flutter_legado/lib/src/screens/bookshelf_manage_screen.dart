@@ -74,6 +74,19 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   BookshelfManageNotifier get _notifier =>
       ref.read(bookshelfManageNotifierProvider.notifier);
 
+  /// [幽灵书修复 | 20261227] 书架内容变更后同步刷新书架通知器
+  ///
+  /// 书架页（[BookshelfNotifier]）与本管理页（[BookshelfManageNotifier]）
+  /// 各持一份独立数据：管理页做删除/移动分组/置顶/批量换源等改变书架
+  /// 内容的操作后只重拉自己的列表，书架侧不知情 → 返回书架页仍渲染旧
+  /// 列表（已删书成「幽灵书籍」，验收 523 报告九-1）。这里沿用分组管理页
+  /// （book_group_screen.dart）变更后调用
+  /// `bookshelfNotifierProvider.notifier.refresh()` 的既有做法。
+  Future<void> _refreshBookshelfNotifier() async {
+    if (!mounted) return;
+    await ref.read(bookshelfNotifierProvider.notifier).refresh();
+  }
+
   Future<void> _confirmDelete(BookshelfManageState state) async {
     final count = state.selectedUrls.length;
     // [LAYOUT_PLAN P3] 状态色走 tonal
@@ -101,6 +114,8 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     );
     if (confirmed == true && mounted) {
       await _notifier.removeSelected();
+      // [幽灵书修复 | 20261227] 书架内容已变化：同步刷新书架侧
+      await _refreshBookshelfNotifier();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -150,6 +165,8 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     );
     if (groupId != null && mounted) {
       await _notifier.moveSelectedToGroup(groupId);
+      // [幽灵书修复 | 20261227] 分组归属已变化：同步刷新书架侧
+      await _refreshBookshelfNotifier();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -163,6 +180,8 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
 
   Future<void> _pinSelected() async {
     await _notifier.pinSelected();
+    // [幽灵书修复 | 20261227] 排序已变化：同步刷新书架侧
+    await _refreshBookshelfNotifier();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -267,6 +286,9 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
         );
       },
     );
+    // [幽灵书修复 | 20261227] 换源改变了书籍元数据：同步刷新书架侧
+    // （helper 内部带 mounted 守卫：任务期间页面被弹掉时跳过）
+    await _refreshBookshelfNotifier();
     if (!mounted) return;
     // [2.0.521 增量审查意见 2] 对话框已被用户关闭（返回键）时不再 pop——
     // pop 会误关当前页面；完成提示照常展示
@@ -609,6 +631,8 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
       // [审查 P2-4] 删除入口同步清理该书改名别名（旧书名不留在偏好/备份）
       await const PrivacyRecordAliasStore().removeByBookUrl(book.bookUrl);
       await _notifier.load();
+      // [幽灵书修复 | 20261227] 单本删除同样改变书架内容：同步刷新书架侧
+      await _refreshBookshelfNotifier();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

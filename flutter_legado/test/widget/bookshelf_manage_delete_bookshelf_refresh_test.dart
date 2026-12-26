@@ -1,0 +1,106 @@
+// [幽灵书修复 | 20261227 验收 523 报告九-1 回归] 书架管理页删除书籍后，
+// 书架页必须显示最新内容
+//
+// 背景：书架页（BookshelfNotifier）与管理页（BookshelfManageNotifier）各持
+// 一份独立数据；管理页删除后只重拉自己的列表，书架侧不知情 → 返回书架页
+// 仍渲染已删除的书（「幽灵书籍」），切标签页不自愈，点击还能打开详情页按
+// 删除前旧数据渲染；仅重启应用后恢复。修复：管理页做改变书架内容的操作
+// （删除/移动分组/置顶/批量换源/单本删除）后调用
+// bookshelfNotifierProvider.notifier.refresh()（沿用分组管理页的既有做法）。
+//
+// 本用例钉住：管理页勾选删除一本书并返回书架后，该书不再显示在书架上，
+// 其余书籍不受影响。
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    hide Provider, ChangeNotifierProvider;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:flutter_legado/src/l10n/app_strings.dart';
+import 'package:flutter_legado/src/models/models.dart';
+import 'package:flutter_legado/src/providers/providers.dart';
+import 'package:flutter_legado/src/routes.dart';
+import 'package:flutter_legado/src/screens/bookshelf_manage_screen.dart';
+import 'package:flutter_legado/src/screens/bookshelf_screen.dart';
+
+import '../mocks/mocks.dart';
+
+void main() {
+  setUpAll(registerFallbacks);
+
+  testWidgets('管理页删除书籍后，书架页不再显示该书', (tester) async {
+    // [设置批6a-1] 列表布局：书籍行渲染书名字文本（断言对象）
+    SharedPreferences.setMockInitialValues({
+      'bookshelfLayoutPortrait': 0,
+      'bookshelf_layout_landscape': 0,
+    });
+    final api = MockRustApi();
+    // 模拟数据库：书籍可变，deleteBook 移除记录（getBooks 返回副本）
+    final db = <Book>[
+      const Book(bookUrl: 'book://ghost', name: '幽灵书', author: '作者甲'),
+      const Book(bookUrl: 'book://keep', name: '留下的书', author: '作者乙'),
+    ];
+    when(() => api.getBooks()).thenAnswer((_) async => List.of(db));
+    when(() => api.getBookGroups()).thenAnswer((_) async => <BookGroup>[]);
+    when(() => api.deleteBook(any())).thenAnswer((inv) async {
+      final url = inv.positionalArguments[0] as String;
+      db.removeWhere((b) => b.bookUrl == url);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [bookApiProvider.overrideWithValue(api)],
+        child: MaterialApp(
+          home: const BookshelfScreen(),
+          routes: {
+            // 与书架「更多 → 书架管理」菜单同一路由入口
+            AppRoutes.bookshelfManage: (_) => const BookshelfManageScreen(),
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('幽灵书'), findsOneWidget);
+    expect(find.text('留下的书'), findsOneWidget);
+
+    // 进入书架管理页
+    Navigator.of(tester.element(find.byType(BookshelfScreen)))
+        .pushNamed(AppRoutes.bookshelfManage);
+    await tester.pumpAndSettle();
+
+    // 勾选「幽灵书」（首行）→ 底栏「删除」→ 对话框确认
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, AppStrings.delete));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(AppStrings.delete),
+          )
+          .hitTestable(),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      db.map((b) => b.bookUrl),
+      ['book://keep'],
+      reason: '删除应已持久化到数据库侧',
+    );
+
+    // 返回书架页：已删的书不再显示，其余书不受影响
+    Navigator.of(tester.element(find.byType(BookshelfManageScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(
+      find.text('幽灵书'),
+      findsNothing,
+      reason: '管理页删除后书架页不得再渲染幽灵书籍（修复前：仍显示）',
+    );
+    expect(find.text('留下的书'), findsOneWidget);
+    verify(() => api.deleteBook('book://ghost')).called(1);
+  });
+}

@@ -105,6 +105,29 @@ extension _BookInfoLoad on _BookInfoScreenState {
     try {
       // 优先从数据库取最新记录（换源/刷新后元数据才会更新），传入对象仅兜底
       final dbBook = url.isEmpty ? null : await api.getBook(url);
+      // [幽灵书修复 | 20261227] 书已删除但路由仍带旧 Book 对象进详情页
+      // （如管理页删除后点按书架残留入口，验收 523 报告九-1）：DB 已无
+      // 记录而书架内存态仍列着这本书 → 判定为已删除。不得继续走下方
+      // 「回退路由旧对象」渲染删除前数据（旧书名/简介 + 「加书架」按钮
+      // 会误导用户把已删书重新插回），提示「书籍不存在」并返回上一页。
+      // 两类「未在架」不命中本分支：① 搜索/发现入口的在线书（不在书架
+      // 列表，保持既有兜底渲染）；② 经本页「移出书架」移除的书（书架
+      // 状态已同步移除，停留详情页显示「加书架」为既有行为）。
+      if (dbBook == null && widget.book != null) {
+        final stillListedOnShelf = ref
+            .read(bookshelfNotifierProvider)
+            .books
+            .any((b) => b.bookUrl == url);
+        if (stillListedOnShelf) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(AppStrings.bookNotExist)),
+            );
+            Navigator.maybePop(context);
+          }
+          return;
+        }
+      }
       // DB 有记录且未打 notShelf 位才视为已入书架（对标原版 inBookshelf；
       // 搜索/发现打开的在线书会以 notShelf 临时落库，不算在书架内）
       final inShelf = BookOpenUtils.resolveInBookshelf(dbBook, widget.book);

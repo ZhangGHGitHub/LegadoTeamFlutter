@@ -262,6 +262,11 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
       // hit=false 表示分组行已不存在（他处删除），不报错，重载反映真实状态
       await api.bookGroupSetShow(group.groupId, !group.show);
       await _loadGroups();
+      // [分组标签修复 | 20261227] 书架顶部分组标签按 show 过滤（验收
+      // 522 报告五 / 521 报告 3.6 观察）：显示状态变更后同步刷新书架
+      // 通知器（对齐 _deleteGroup/_showEditDialog 的既有做法），否则
+      // 书架页标签要重进页面才更新。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     } catch (e) {
       _showError(AppStrings.groupUpdateFailed(errorMessage(e)));
     }
@@ -281,6 +286,10 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
         }
       }
       setState(() => _groups = [...reordered]);
+      // [分组标签修复 | 20261227] 书架顶部分组标签按分组 order 排序：
+      // 拖拽重排持久化后同步刷新书架通知器（对齐 _toggleShow/_deleteGroup
+      // 的既有做法），否则书架页标签顺序要重进页面才更新。
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
     } catch (e) {
       _showError(AppStrings.groupReorderFailed(errorMessage(e)));
       await _loadGroups();
