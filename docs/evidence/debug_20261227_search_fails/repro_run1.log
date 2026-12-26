@@ -1,0 +1,110 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running `target\debug\examples\dbg_qa_repro.exe 'D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931' 'http://127.0.0.1:28931'`
+书源目录: D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931
+站点基址: http://127.0.0.1:28931
+
+════════ 问题 1：bodyJs 加工（qa_bodyjs.json） ════════
+[A0] searchUrl 模板 = http://127.0.0.1:28931/search/bodyjs?q={{key}},{"bodyJs":"result.replace('QA-BODY-MARK','QA-BODYJS-OK')"}
+[A1 生产 JS 路径 build_search_url_with_setup]
+  url()         = http://127.0.0.1:28931/search/bodyjs?q=QA
+  rule_url()    = http://127.0.0.1:28931/search/bodyjs?q=QA,{"bodyJs":"result.replace('QA-BODY-MARK','QA-BODYJS-OK')"}
+  method()      = Get
+  use_web_view  = false
+  web_js()      = None
+  delay_time    = 0
+  body_js()     = Some("result.replace('QA-BODY-MARK','QA-BODYJS-OK')")
+  dns_ip()      = None
+  proxy()       = None
+  retry()       = 0
+  timeout()     = None
+  response_type = None
+  headers()     = {}
+[A2 字面路径 AnalyzeUrl::new（对照）]
+  url()         = http://127.0.0.1:28931/search/bodyjs?q=QA
+  rule_url()    = http://127.0.0.1:28931/search/bodyjs?q=QA,{"bodyJs":"result.replace('QA-BODY-MARK','QA-BODYJS-OK')"}
+  method()      = Get
+  use_web_view  = false
+  web_js()      = None
+  delay_time    = 0
+  body_js()     = Some("result.replace('QA-BODY-MARK','QA-BODYJS-OK')")
+  dns_ip()      = None
+  proxy()       = None
+  retry()       = 0
+  timeout()     = None
+  response_type = None
+  headers()     = {}
+[A3] HTTP 200 最终 URL = http://127.0.0.1:28931/search/bodyjs?q=QA
+[A3] 解码后正文（409 字符）含 QA-BODY-MARK: true
+[A3] apply_body_js_option 后含 QA-BODYJS-OK: true（正文有变化: true）
+[A4] eval_body_js(假正文) = <html>QA-BODYJS-OK 假正文</html>
+[web_book] search request=http://127.0.0.1:28931/search/bodyjs?q=QA base=http://127.0.0.1:28931/search/bodyjs?q=QA elements=2
+[A5] webbook_search OK: [{"name":"QA-BODY-MARK测试书一","author":"QA作者甲","book_url":"http://127.0.0.1:28931/book/1.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/bodyjs","type":8},{"name":"QA-BODY-MARK测试书二","author":"QA作者乙","book_url":"http://127.0.0.1:28931/book/2.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/bodyjs","type":8}]
+
+════════ 问题 2：java.ajax 脚本请求（qa_js_api.json） ════════
+[B0] 重置失败计数器：
+  /flaky/reset HTTP 200
+[B0] runtime::block_on 内 Handle::try_current() = Ok(true)（java.ajax 嵌套调用将走 block_in_place 分支）
+[B1a 纯 URL（书名规则入参）] 入参 = http://127.0.0.1:28931/jsapi/gbk-text
+    Ok  = 中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。
+[B1b URL+选项（作者规则入参）] 入参 = http://127.0.0.1:28931/jsapi/flaky-text,{"retry":1}
+    Ok  = QA-FLAKY-OK-重试成功
+[B1c 选项 JSON（简介规则入参）] 入参 = {"url":"http://127.0.0.1:28931/jsapi/echo","headers":{"X-QA-Js-Header":"js-ok"}}
+    Ok  = {"status_code":200,"body":"{\n \"keep-alive\": \"300\",\n \"connection\": \"Keep-Alive\",\n \"cache-control\": \"no-cache\",\n \"x-qa-js-header\": \"js-ok\",\n \"user-agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\",\n \"acc…（截断，全长 601 字符）
+[B1.5] 重置失败计数器：
+  /flaky/reset HTTP 200
+[B2a qaAjax 纯 URL] 代码 = qaAjax('http://127.0.0.1:28931/jsapi/gbk-text')
+    Ok  = 中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。
+[B2b qaAjax URL+选项] 代码 = qaAjax('http://127.0.0.1:28931/jsapi/flaky-text,{"retry":1}')
+    Ok  = QA-FLAKY-OK-重试成功
+[B2c qaEchoHeader 选项 JSON] 代码 = qaEchoHeader('X-QA-Js-Header')
+    Ok  = js-ok
+[B3a 书名规则] 规则 JS = 'JS编码检测[' + qaAjax('http://127.0.0.1:28931/jsapi/gbk-text') + ']'
+    Ok  = JS编码检测[中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。]
+[B3b 作者规则] 规则 JS = 'JS重试检测[' + qaAjax('http://127.0.0.1:28931/jsapi/flaky-text,{"retry":1}') + ']'
+    Ok  = JS重试检测[QA-FLAKY-OK-重试成功]
+[B3.5] 重置失败计数器：
+  /flaky/reset HTTP 200
+[web_book] get_book_info fetch http://127.0.0.1:28931/book/1.html in 8.7128ms
+[web_book] get_book_info parse in 130.9424ms name=
+[B4] webbook_info OK: {"name":"","author":"","cover_url":null,"intro":"JS请求头检测 X-QA-Js-Header=js-ok / UA=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36","categories":[],"last_chapter":null,"book_url":"http://127.0.0.1:28931/book/1.html","toc_url":"http://127.0.0.1:28931/toc/1.html","type":8}
+[B4 提示] 运行结束后请核对网站日志：是否出现 /jsapi/gbk-text 与 /jsapi/flaky-text 请求
+
+════════ 问题 3：WebView 脚本页（qa_webview.json） ════════
+[C0] searchUrl 模板 = http://127.0.0.1:28931/webjs/search?q={{key}},{"webView":true,"webJs":"document.documentElement.outerHTML","webViewDelayTime":1500}
+[C1 生产 JS 路径 build_search_url_with_setup]
+  url()         = http://127.0.0.1:28931/webjs/search?q=QA
+  rule_url()    = http://127.0.0.1:28931/webjs/search?q=QA,{"webView":true,"webJs":"document.documentElement.outerHTML","webViewDelayTime":1500}
+  method()      = Get
+  use_web_view  = true
+  web_js()      = Some("document.documentElement.outerHTML")
+  delay_time    = 1500
+  body_js()     = None
+  dns_ip()      = None
+  proxy()       = None
+  retry()       = 0
+  timeout()     = None
+  response_type = None
+  headers()     = {}
+[C2] 原始页 HTTP 200，1010 字符；含空容器 <div id="qa-results"></div>: true
+[C2] 原始页含渲染标记「WebView渲染书一」: false（脚本拆分拼接，原始 HTML 中不应出现完整标记）
+[C3] 真实形态近似内容 1360 字符（原始页 1010 字符 + 渲染 divs）
+[C4a 简单片段（既有测试 T5 形态）] 通道事件: action=webView url=http://127.0.0.1:28931/webjs/search?q=QA
+[C4a 简单片段（既有测试 T5 形态）]   js="document.documentElement.outerHTML" delay_time=1500 is_rule=false source_key="" cookie=""
+[C4a 简单片段（既有测试 T5 形态）]   事件 headers = {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+[C4a 简单片段（既有测试 T5 形态）]   回传命中=true 内容长度=250 字符
+[web_book] search request=http://127.0.0.1:28931/webjs/search?q=QA base=http://127.0.0.1:28931/webjs/search?q=QA elements=2
+[C4a 简单片段（既有测试 T5 形态）] webbook_search OK: [{"name":"WebView渲染书一·QA","author":"QA作者甲","book_url":"http://127.0.0.1:28931/book/1.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/webview","type":8},{"name":"WebView渲染书二·QA","author":"QA作者乙","book_url":"http://127.0.0.1:28931/book/2.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/webview","type":8}]
+[C4b 真实形态（整页 outerHTML 含 script 文本）] 通道事件: action=webView url=http://127.0.0.1:28931/webjs/search?q=QA
+[C4b 真实形态（整页 outerHTML 含 script 文本）]   js="document.documentElement.outerHTML" delay_time=1500 is_rule=false source_key="" cookie=""
+[C4b 真实形态（整页 outerHTML 含 script 文本）]   事件 headers = {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+[C4b 真实形态（整页 outerHTML 含 script 文本）]   回传命中=true 内容长度=1360 字符
+[web_book] search request=http://127.0.0.1:28931/webjs/search?q=QA base=http://127.0.0.1:28931/webjs/search?q=QA elements=2
+[C4b 真实形态（整页 outerHTML 含 script 文本）] webbook_search OK: [{"name":"WebView渲染书一·QA","author":"QA作者甲","book_url":"http://127.0.0.1:28931/book/1.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/webview","type":8},{"name":"WebView渲染书二·QA","author":"QA作者乙","book_url":"http://127.0.0.1:28931/webjs/book1,{\"webView\":true,\"webJs\":\"document.documentElement.outerHTML\",\"webViewDelayTime\":1200}","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/webview","type":8}]
+[C4c 未渲染原始页（对照：脚本未执行/过早取值）] 通道事件: action=webView url=http://127.0.0.1:28931/webjs/search?q=QA
+[C4c 未渲染原始页（对照：脚本未执行/过早取值）]   js="document.documentElement.outerHTML" delay_time=1500 is_rule=false source_key="" cookie=""
+[C4c 未渲染原始页（对照：脚本未执行/过早取值）]   事件 headers = {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+[C4c 未渲染原始页（对照：脚本未执行/过早取值）]   回传命中=true 内容长度=1010 字符
+[web_book] search request=http://127.0.0.1:28931/webjs/search?q=QA base=http://127.0.0.1:28931/webjs/search?q=QA elements=0
+[C4c 未渲染原始页（对照：脚本未执行/过早取值）] webbook_search OK: []
+
+全部环节执行完毕。

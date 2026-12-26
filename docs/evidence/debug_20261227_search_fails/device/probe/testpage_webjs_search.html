@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>QA WebView 搜索页</title></head>
+<body>
+<h1>QA WebView 搜索页（脚本渲染）</h1>
+<p>直接请求本页只能看到空的 #qa-results 容器；书籍列表由页面脚本在加载后延时写入。</p>
+<div id="qa-results"></div>
+<script>setTimeout(function () {
+  var kw = '';
+  var m = location.search.match(/[?&]q=([^&]*)/);
+  if (m) { try { kw = decodeURIComponent(m[1]); } catch (e) { kw = m[1]; } }
+  var opt = '{"webView":true,"webJs":"document.documentElement.outerHTML","webViewDelayTime":1200}';
+  // 标记字符串拆分拼接：直接请求本页时原始 HTML 中不出现完整渲染标记
+  var n1 = 'WebView渲染' + '书一·';
+  var n2 = 'WebView渲染' + '书二·';
+  var a1 = 'QA作者' + '甲';
+  var a2 = 'QA作者' + '乙';
+  document.getElementById('qa-results').innerHTML =
+    '<div class="book"><a class="title" href="/book/1.html">' + n1 + kw + '</a><span class="author">' + a1 + '</span></div>' +
+    '<div class="book"><a class="title" href="/webjs/book1,' + opt.replace(/"/g, '&quot;') + '">' + n2 + kw + '</a><span class="author">' + a2 + '</span></div>';
+}, 400);</script>
+</body></html>

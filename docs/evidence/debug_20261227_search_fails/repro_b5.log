@@ -1,0 +1,31 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running `target\debug\examples\dbg_qa_repro.exe 'D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931' 'http://127.0.0.1:28931' b5`
+书源目录: D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931
+站点基址: http://127.0.0.1:28931
+环节: b5
+
+════════ B5：规则引擎上下文二分探针（nested=false） ════════
+[B5] setup 脚本（15586 字符）= 
+// [能力对账批次 2 | #702/#850] 顶层 var → globalThis 属性注入：不注册 QuickJS
+// 全局 var 条目，书源块顶层 `let baseUrl` 等不再触发 redeclaration（属性存在
+// 对裸标识符读路径等价；写路径不变）
+globalThis.baseUrl = "http://127.0.0.1:28931/qa/js-api";
+globalThis.sourceUrl = "http://127.0.0.1:28931/qa/js-api";
+globalThis.loginUrl = "";
+globalThis.__srcData = {"bookSourceUrl":"http://127.0.0.1:28931/qa/js-api","bookSourceName":"QA网络-脚本请求一致性","bookSourceGroup":"QA网络测试","bookSourceType":0,"customOrder":11,"enabled":true,"enabledExplore":false,"jsLib"…（截断，全长 15586 字符）
+[B5 P1 纯算术] Ok  = 2
+[B5 P2 typeof qaAjax] Ok  = function
+[B5 P3 typeof java] Ok  = object
+[B5 P4 typeof java.ajax] Ok  = function
+[B5 P5 java.ajax 纯 URL] Ok  = 中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用…（截断，全长 246 字符）
+[B5 P6 qaAjax 纯 URL] Ok  = 中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用…（截断，全长 246 字符）
+[B5 P7 java.ajax 选项 JSON] Ok  = {"status_code":200,"body":"{\n \"keep-alive\": \"300\",\n \"connection\": \"Keep-Alive\",\n \"cache-control\": \"no-cache\",\n \"user-agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0…（截断，全长 568 字符）
+[B5 P8 书名规则（原文）] Err = JS engine error: JS 执行失败: JS engine error: unexpected end of string (at <input>:1:71
+    at anonymous (<input>:3:13)
+    at <eval> (eval_script:12:30))
+[B5 P9 作者规则（原文）] Err = JS engine error: JS 执行失败: JS engine error: unexpected end of string (at <input>:1:85
+    at anonymous (<input>:3:13)
+    at <eval> (eval_script:12:30))
+[B5 P10 简介规则（原文）] Ok  = JS请求头检测 X-QA-Js-Header=js-ok / UA=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36
+
+全部环节执行完毕。

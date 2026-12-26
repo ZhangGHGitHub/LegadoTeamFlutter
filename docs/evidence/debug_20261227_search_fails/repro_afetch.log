@@ -1,0 +1,25 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running `target\debug\examples\dbg_qa_repro.exe 'D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931' 'http://127.0.0.1:28931' afetch`
+书源目录: D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931
+站点基址: http://127.0.0.1:28931
+环节: afetch
+
+════════ 问题 1 补充：fetch_page 二分探针（afetch） ════════
+[B1] setup_direct = 14572 字符 | setup_deps = 14572 字符 | 相等: true
+[B2] au_direct.body_js() = Some("result.replace('QA-BODY-MARK','QA-BODYJS-OK')")
+[B2] au_direct.rule_url() = http://127.0.0.1:28931/search/bodyjs?q=QA,{"bodyJs":"result.replace('QA-BODY-MARK','QA-BODYJS-OK')"}
+[B2] au_deps.body_js()  = Some("result.replace('QA-BODY-MARK','QA-BODYJS-OK')")
+[B2] au_deps.rule_url() = http://127.0.0.1:28931/search/bodyjs?q=QA,{"bodyJs":"result.replace('QA-BODY-MARK','QA-BODYJS-OK')"}
+[B3.a au_direct] fetch_url: 含QA-BODYJS-OK=true 含QA-BODY-MARK=true 长度=409字符
+[B3.b au_deps] fetch_url: 含QA-BODYJS-OK=true 含QA-BODY-MARK=true 长度=409字符
+[B4] 手动: 原始含MARK=true |
+[B4] 手动 apply: 含QA-BODYJS-OK=true（有变化: true）
+[B4] au_deps.charset() = None
+[web_book] search request=http://127.0.0.1:28931/search/bodyjs?q=QA base=http://127.0.0.1:28931/search/bodyjs?q=QA elements=2
+[B5] webbook_search（fetch_url 后）: 未替换（QA-BODY-MARK） | 首本 name 片段: QA-BODY-MARK测试书一
+[B6.0] 原始页面: QA-BODY-MARK ×3 | QA-BODYJS-OK ×1（说明段自带字面量）
+[B6.1] 原 bodyJs 替换后: QA-BODY-MARK ×2 | QA-BODYJS-OK ×2（预期 2/2：仅说明段首处被换，书名两处保留）
+[B6.2] au_fixed.body_js() = Some("result.replace(/QA-BODY-MARK/g,'QA-BODYJS-OK')")
+[B6.3] 修复版 /g 替换后: QA-BODY-MARK ×0 | QA-BODYJS-OK ×4（预期 0/4：三处全换 + 说明段原有字面量）
+
+全部环节执行完毕。

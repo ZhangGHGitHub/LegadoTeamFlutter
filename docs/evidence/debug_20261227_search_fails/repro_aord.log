@@ -1,0 +1,19 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running `target\debug\examples\dbg_qa_repro.exe 'D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931' 'http://127.0.0.1:28931' aord`
+书源目录: D:/OH-WorkSpace/LegadoTeam/legado/.debug_20261227/sources_28931
+站点基址: http://127.0.0.1:28931
+环节: aord
+
+════════ 问题 1 补充：顺序/路径二分探针（aord） ════════
+[web_book] search request=http://127.0.0.1:28931/search/bodyjs?q=QA base=http://127.0.0.1:28931/search/bodyjs?q=QA elements=2
+[A6] webbook_search 首发: 未替换（QA-BODY-MARK） | [{"name":"QA-BODY-MARK测试书一","author":"QA作者甲","book_url":"http://127.0.0.1:28931/book/1.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/bodyjs","type":8},{"name":"QA-BODY-MARK测试书二","author":"QA作者乙","book_url":"h…（截断，全长 405 字符）
+[web_book] search request=http://127.0.0.1:28931/search/bodyjs?q=QA base=http://127.0.0.1:28931/search/bodyjs?q=QA elements=2
+[A7] trait search 直调: 未替换（QA-BODY-MARK） | 2 本 | 首本 name = Some("QA-BODY-MARK测试书一")
+[A8] au.body_js() = Some("result.replace('QA-BODY-MARK','QA-BODYJS-OK')")
+[A8.1] apply 后含 QA-BODYJS-OK: true（有变化: true）
+[A8.2] apply 后含 QA-BODYJS-OK: true（有变化: true）
+[A8.3] apply 后含 QA-BODYJS-OK: true（有变化: true）
+[web_book] search request=http://127.0.0.1:28931/search/bodyjs?q=QA base=http://127.0.0.1:28931/search/bodyjs?q=QA elements=2
+[A9] webbook_search 第二次: 未替换（QA-BODY-MARK） | [{"name":"QA-BODY-MARK测试书一","author":"QA作者甲","book_url":"http://127.0.0.1:28931/book/1.html","cover_url":null,"intro":null,"latest_chapter":null,"source_url":"http://127.0.0.1:28931/qa/bodyjs","type":8},{"name":"QA-BODY-MARK测试书二","author":"QA作者乙","book_url":"h…（截断，全长 405 字符）
+
+全部环节执行完毕。

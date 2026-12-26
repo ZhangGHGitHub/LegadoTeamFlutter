@@ -1,0 +1,19 @@
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[03:14:02] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[03:14:16] 127.0.0.1 "GET / HTTP/1.0" 200 -
+[QA-SITE 03:14:21] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[03:14:21] 127.0.0.1 "GET /sources.json HTTP/1.0" 200 -
+[QA-SITE 03:15:08] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[03:15:08] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[03:17:55] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:17:56] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[03:18:55] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:18:55] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[03:19:48] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:20:46] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:27:28] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:27:28] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[03:28:28] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[03:28:28] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
