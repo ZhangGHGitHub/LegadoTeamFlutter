@@ -3061,6 +3061,46 @@ Future<String> directLinkUpload({
   filePath: filePath,
 );
 
+/// 获取全部高亮标签规则（HighlightTagRule 数组 JSON，按 `"order"` 升序、同值按 id）
+Future<String> highlightTagRuleList() =>
+    RustLib.instance.api.crateFfiFfiHighlightTagRuleList();
+
+/// 保存高亮标签规则（HighlightTagRule JSON，id=0 自增新增、id>0 upsert），返回规则 ID
+Future<PlatformInt64> highlightTagRuleSave({required String ruleJson}) =>
+    RustLib.instance.api.crateFfiFfiHighlightTagRuleSave(ruleJson: ruleJson);
+
+/// 按 ID 删除高亮标签规则，返回是否实际删除
+Future<bool> highlightTagRuleDelete({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateFfiFfiHighlightTagRuleDelete(id: id);
+
+/// 详情页标签高亮求值（入参 tagsJson 字符串数组 JSON；返回
+/// `{"highlighted":[{"title","labels"}],"regular":[...]}` JSON，
+/// 语义见契约 §2.57）
+Future<String> highlightTagRuleEvaluate({required String tagsJson}) => RustLib
+    .instance
+    .api
+    .crateFfiFfiHighlightTagRuleEvaluate(tagsJson: tagsJson);
+
+/// 获取全部标签分组规则（TagGroupRule 数组 JSON，按 `"order"` 升序、同值按 id）
+Future<String> tagGroupRuleList() =>
+    RustLib.instance.api.crateFfiFfiTagGroupRuleList();
+
+/// 保存标签分组规则（TagGroupRule JSON，id=0 自增新增、id>0 upsert），返回规则 ID
+Future<PlatformInt64> tagGroupRuleSave({required String ruleJson}) =>
+    RustLib.instance.api.crateFfiFfiTagGroupRuleSave(ruleJson: ruleJson);
+
+/// 按 ID 删除标签分组规则，返回是否实际删除（不级联删组/书籍归属）
+Future<bool> tagGroupRuleDelete({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateFfiFfiTagGroupRuleDelete(id: id);
+
+/// 全量归组：对全部书籍应用标签分组规则（单事务），返回掩码变化书籍数
+Future<PlatformInt64> tagGroupRuleSync() =>
+    RustLib.instance.api.crateFfiFfiTagGroupRuleSync();
+
+/// 单书归组，返回该书掩码是否变化；书不存在返回 false
+Future<bool> tagGroupRuleApplyToBook({required String bookUrl}) =>
+    RustLib.instance.api.crateFfiFfiTagGroupRuleApplyToBook(bookUrl: bookUrl);
+
 /// 批量删除书架书籍（可选同时删除本地/WebDAV 原文件，批35）
 ///
 /// 批量删除结果（批35b P3-5）

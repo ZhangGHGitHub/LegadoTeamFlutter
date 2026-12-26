@@ -26,6 +26,8 @@ import '../providers/privacy/privacy_state.dart';
 import '../providers/providers.dart';
 import '../providers/reader/reader_notifier.dart';
 import '../providers/sync/sync_notifier.dart';
+import '../providers/tag_rules/highlight_tag_rules_notifier.dart';
+import '../providers/tag_rules/tag_rules_state.dart';
 import '../routes.dart';
 import '../providers/ui_settings/ui_settings_notifier.dart';
 import '../widgets/legado_app_bar.dart';
@@ -154,6 +156,10 @@ class _BookInfoScreenState extends ConsumerState<BookInfoScreen> {
   // [批9c] 私密事实是否已判定完成：未完成前不渲染详情正文，避免首帧
   // 先露出真实书名/封面再切锁定（参考版同样先判定再发布书籍）。
   bool _privacyResolved = false;
+
+  /// [批3 | 审核 P0-2] 详情页标签高亮求值结果（契约 §2.57）。
+  /// null = 无启用规则 / 求值失败优雅降级（chip 行照旧渲染全部标签）。
+  TagHighlightEvaluation? _tagEvaluation;
 
   /// [批9c] dispose 阶段不能再用 ref（已随 widget 释放）；提前捕获
   /// Notifier 用于离页撤销 EveryTime 授权。
@@ -287,6 +293,36 @@ class _BookInfoScreenState extends ConsumerState<BookInfoScreen> {
     final seed = await CoverPaletteService.extractSeed(coverUrl);
     if (!mounted || gen != _coverSeedGen) return;
     setState(() => _coverSeed = seed);
+  }
+
+  /// [批3 | 审核 P0-2] 加载详情页标签高亮求值结果（契约 §2.57）
+  ///
+  /// 输入标签 = `_buildKindLabels(book)`（kind 分类 + 本地书文件大小，
+  /// 与 chip 行同源；不含 customTag，契约 §2.57 差异登记③）。经
+  /// [HighlightTagRulesNotifier.evaluate] 求值（JSON 解析下沉 notifier 层）。
+  ///
+  /// **优雅降级**：求值失败 / 无启用规则 → `_tagEvaluation = null`，
+  /// chip 行照旧渲染全部标签，不阻断详情页（契约 §2.57 渲染接入）。
+  Future<void> _loadTagHighlight(Book book) async {
+    try {
+      final labels = _buildKindLabels(book);
+      if (labels.isEmpty) {
+        if (mounted && _tagEvaluation != null) {
+          setState(() => _tagEvaluation = null);
+        }
+        return;
+      }
+      final eval = await ref
+          .read(highlightTagRulesNotifierProvider.notifier)
+          .evaluate(labels);
+      if (!mounted) return;
+      setState(() => _tagEvaluation = eval);
+    } catch (_) {
+      // 兜底降级（evaluate 内部已捕获，此处防 _buildKindLabels 等同步异常）
+      if (mounted && _tagEvaluation != null) {
+        setState(() => _tagEvaluation = null);
+      }
+    }
   }
 
   /// [PARITY C1 D3] 右下绿色「阅读」胶囊 FAB（对齐参考 08 量化：

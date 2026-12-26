@@ -3803,4 +3803,60 @@ pub mod ffi {
         })
         .await
     }
+
+    // ─── 标签规则（批3，API_CONTRACT §2.57/§2.58）──────────────────
+
+    /// 获取全部高亮标签规则（HighlightTagRule 数组 JSON，按 `"order"` 升序、同值按 id）
+    pub fn highlight_tag_rule_list() -> Result<String, BridgeError> {
+        let rules = crate::api::tag_rule_api::highlight_tag_rule_list()?;
+        to_json(&rules)
+    }
+
+    /// 保存高亮标签规则（HighlightTagRule JSON，id=0 自增新增、id>0 upsert），返回规则 ID
+    pub fn highlight_tag_rule_save(rule_json: String) -> Result<i64, BridgeError> {
+        Ok(crate::api::tag_rule_api::highlight_tag_rule_save(
+            &rule_json,
+        )?)
+    }
+
+    /// 按 ID 删除高亮标签规则，返回是否实际删除
+    pub fn highlight_tag_rule_delete(id: i64) -> Result<bool, BridgeError> {
+        Ok(crate::api::tag_rule_api::highlight_tag_rule_delete(id)?)
+    }
+
+    /// 详情页标签高亮求值（入参 tagsJson 字符串数组 JSON；返回
+    /// `{"highlighted":[{"title","labels"}],"regular":[...]}` JSON，
+    /// 语义见契约 §2.57）
+    pub fn highlight_tag_rule_evaluate(tags_json: String) -> Result<String, BridgeError> {
+        let result = crate::api::tag_rule_api::highlight_tag_rule_evaluate(&tags_json)?;
+        to_json(&result)
+    }
+
+    /// 获取全部标签分组规则（TagGroupRule 数组 JSON，按 `"order"` 升序、同值按 id）
+    pub fn tag_group_rule_list() -> Result<String, BridgeError> {
+        let rules = crate::api::tag_rule_api::tag_group_rule_list()?;
+        to_json(&rules)
+    }
+
+    /// 保存标签分组规则（TagGroupRule JSON，id=0 自增新增、id>0 upsert），返回规则 ID
+    pub fn tag_group_rule_save(rule_json: String) -> Result<i64, BridgeError> {
+        Ok(crate::api::tag_rule_api::tag_group_rule_save(&rule_json)?)
+    }
+
+    /// 按 ID 删除标签分组规则，返回是否实际删除（不级联删组/书籍归属）
+    pub fn tag_group_rule_delete(id: i64) -> Result<bool, BridgeError> {
+        Ok(crate::api::tag_rule_api::tag_group_rule_delete(id)?)
+    }
+
+    /// 全量归组：对全部书籍应用标签分组规则（单事务），返回掩码变化书籍数
+    pub fn tag_group_rule_sync() -> Result<i64, BridgeError> {
+        Ok(crate::api::tag_rule_api::tag_group_rule_sync()?)
+    }
+
+    /// 单书归组，返回该书掩码是否变化；书不存在返回 false
+    pub fn tag_group_rule_apply_to_book(book_url: String) -> Result<bool, BridgeError> {
+        Ok(crate::api::tag_rule_api::tag_group_rule_apply_to_book(
+            &book_url,
+        )?)
+    }
 }

@@ -656,4 +656,235 @@ mixin MockBookApiContentExt on MockBookApiStore implements BookApi {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
+
+  // ========== 高亮标签规则（highlightTagRule Mock，契约 §2.57，批3） ==========
+  // 审核 P0-2 整改。语义对齐 Rust `tag_rule_api` + `legado_core::models::tag_rule`
+  // （参考版 HighlightTagRule 链）；正则用 Dart RegExp 近似（Java 方言高级语法
+  // 差异不在 Mock 场景覆盖，真实编译链在 Rust 侧）。
+
+  /// 内存高亮标签规则（key = id）
+  final Map<int, Map<String, dynamic>> _mockHighlightTagRules = {};
+
+  /// 内存标签分组规则（key = id）
+  final Map<int, Map<String, dynamic>> _mockTagGroupRules = {};
+
+  /// 高亮标签规则自增序列（独立于 `_nextId`，避免与其他 mock 实体串号）
+  int _nextMockHighlightTagRuleId = 1;
+
+  /// 标签分组规则自增序列（独立于 `_nextId`，避免与其他 mock 实体串号）
+  int _nextMockTagGroupRuleId = 1;
+
+  /// `(order, id)` 升序比较（对齐 Rust `ORDER BY "order" ASC, id ASC`）
+  int _compareTagRuleOrder(Map<String, dynamic> a, Map<String, dynamic> b) {
+    final byOrder = ((a['order'] as num?) ?? 0).compareTo(
+      (b['order'] as num?) ?? 0,
+    );
+    if (byOrder != 0) return byOrder;
+    return ((a['id'] as num?) ?? 0).compareTo((b['id'] as num?) ?? 0);
+  }
+
+  @override
+  Future<String> highlightTagRuleList() async {
+    final items = _mockHighlightTagRules.values.toList()
+      ..sort(_compareTagRuleOrder);
+    return jsonEncode(items);
+  }
+
+  @override
+  Future<int> highlightTagRuleSave({required String ruleJson}) async {
+    final rule = jsonDecode(ruleJson) as Map<String, dynamic>;
+    var id = (rule['id'] as num?)?.toInt() ?? 0;
+    if (id <= 0) {
+      id = _nextMockHighlightTagRuleId++;
+    }
+    // 归一化默认值（对齐 Rust serde default + 表 DEFAULT：title/pattern
+    // 空串、enabled=true、order=0）
+    _mockHighlightTagRules[id] = {
+      'id': id,
+      'title': (rule['title'] as String?) ?? '',
+      'pattern': (rule['pattern'] as String?) ?? '',
+      'enabled': (rule['enabled'] as bool?) ?? true,
+      'order': (rule['order'] as num?)?.toInt() ?? 0,
+    };
+    return id;
+  }
+
+  @override
+  Future<bool> highlightTagRuleDelete({required int id}) async =>
+      _mockHighlightTagRules.remove(id) != null;
+
+  @override
+  Future<String> highlightTagRuleEvaluate({required String tagsJson}) async {
+    final decoded = jsonDecode(tagsJson);
+    if (decoded is! List) {
+      throw const BridgeError(
+        message: '解析标签列表 JSON 失败：期望字符串数组',
+      );
+    }
+    final tags = <String>[];
+    for (final e in decoded) {
+      if (e is! String) {
+        throw const BridgeError(
+          message: '解析标签列表 JSON 失败：元素必须为字符串',
+        );
+      }
+      tags.add(e);
+    }
+    // 启用规则参与，(order, id) 升序（对齐 Rust find_enabled + 重排）
+    final rules = _mockHighlightTagRulesSorted().where(
+      (r) => r['enabled'] == true,
+    );
+    final compiled = <({String title, RegExp regex})>[];
+    for (final rule in rules) {
+      final pattern = (rule['pattern'] as String?) ?? '';
+      try {
+        compiled.add((
+          title: (rule['title'] as String?) ?? '',
+          regex: RegExp(pattern),
+        ));
+      } catch (_) {
+        // 非法正则静默跳过（对齐 Rust warn + 跳过 / 参考版 Regex() 构造异常跳过）
+      }
+    }
+    // 每组命中标签（null = 尚无命中，输出时丢弃）；每标签首命中即 break
+    final labels = List<List<String>?>.filled(compiled.length, null);
+    final regular = <String>[];
+    for (final tag in tags) {
+      var matched = false;
+      for (var i = 0; i < compiled.length; i++) {
+        if (compiled[i].regex.hasMatch(tag)) {
+          (labels[i] ??= <String>[]).add(tag);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) regular.add(tag);
+    }
+    final highlighted = <Map<String, dynamic>>[];
+    for (var i = 0; i < compiled.length; i++) {
+      final groupLabels = labels[i];
+      if (groupLabels == null) continue; // 无命中的组不输出
+      final title = compiled[i].title;
+      highlighted.add({
+        // title 空白 → null（对齐 takeIf { isNotBlank() }，非空白原样不 trim）
+        'title': title.trim().isEmpty ? null : title,
+        'labels': groupLabels,
+      });
+    }
+    return jsonEncode({'highlighted': highlighted, 'regular': regular});
+  }
+
+  List<Map<String, dynamic>> _mockHighlightTagRulesSorted() =>
+      _mockHighlightTagRules.values.toList()..sort(_compareTagRuleOrder);
+
+  // ========== 标签分组规则（tagGroupRule Mock，契约 §2.58，批3） ==========
+
+  @override
+  Future<String> tagGroupRuleList() async {
+    final items = _mockTagGroupRules.values.toList()
+      ..sort(_compareTagRuleOrder);
+    return jsonEncode(items);
+  }
+
+  @override
+  Future<int> tagGroupRuleSave({required String ruleJson}) async {
+    final rule = jsonDecode(ruleJson) as Map<String, dynamic>;
+    var id = (rule['id'] as num?)?.toInt() ?? 0;
+    if (id <= 0) {
+      id = _nextMockTagGroupRuleId++;
+    }
+    // 归一化默认值（对齐 Rust serde default + 表 DEFAULT）；参考版实体无 enabled
+    _mockTagGroupRules[id] = {
+      'id': id,
+      'pattern': (rule['pattern'] as String?) ?? '',
+      'groupName': (rule['groupName'] as String?) ?? '',
+      'order': (rule['order'] as num?)?.toInt() ?? 0,
+    };
+    return id;
+  }
+
+  @override
+  Future<bool> tagGroupRuleDelete({required int id}) async =>
+      _mockTagGroupRules.remove(id) != null;
+
+  /// 书籍显示标签（对齐 Rust `book_display_tag_list` / 参考版
+  /// `getDisplayTagList`）：customTag 与 kind 各按 `,`/换行切分 → trim →
+  /// 去空 → 去重，customTag 在前 kind 在后保序
+  List<String> _mockDisplayTagList(String? customTag, String? kind) {
+    final out = <String>[];
+    for (final field in [customTag ?? '', kind ?? '']) {
+      for (final raw in field.split(RegExp('[,\n]'))) {
+        final tag = raw.trim();
+        if (tag.isEmpty || out.contains(tag)) continue;
+        out.add(tag);
+      }
+    }
+    return out;
+  }
+
+  /// groupName → groupId：按名命中已有组（groupId 升序取首，对齐 Rust
+  /// `find_by_name ORDER BY groupId ASC LIMIT 1`），否则 2^n 位掩码建新组
+  /// （跳过已占位，对齐 `addBookGroup`；组默认列对齐参考版 BookGroup 实体）
+  int _mockResolveGroupBit(String groupName) {
+    final matches = _bookGroups.where((g) => g.groupName == groupName).toList()
+      ..sort((a, b) => a.groupId.compareTo(b.groupId));
+    if (matches.isNotEmpty) return matches.first.groupId;
+    while (_bookGroups.any((g) => g.groupId == _nextGroupBit)) {
+      _nextGroupBit <<= 1;
+    }
+    final bit = _nextGroupBit;
+    _nextGroupBit <<= 1;
+    _bookGroups.add(BookGroup(groupId: bit, groupName: groupName));
+    return bit;
+  }
+
+  /// 归组主体（对齐 Rust `apply_inner`）：非法正则 warn 跳过；任一标签命中
+  /// 任一规则 → 该规则组位 OR 入掩码；`finalGroup = book.group | mask`
+  /// 只加组不摘手动分组；仅变化书回写。`onlyBookUrl` 非空时只处理该书
+  /// （书不存在 → 0）。返回掩码变化的书籍数。
+  Future<int> _mockApplyTagGroupRules(String? onlyBookUrl) async {
+    await _ensureBooksLoaded();
+    final rules = _mockTagGroupRules.values.toList()
+      ..sort(_compareTagRuleOrder);
+    if (rules.isEmpty) return 0;
+    final compiled = <({int bit, RegExp regex})>[];
+    for (final rule in rules) {
+      final pattern = (rule['pattern'] as String?) ?? '';
+      final RegExp regex;
+      try {
+        regex = RegExp(pattern);
+      } catch (_) {
+        continue; // 非法正则静默跳过（不建组，对齐 Rust compile_rules）
+      }
+      compiled.add((
+        bit: _mockResolveGroupBit((rule['groupName'] as String?) ?? ''),
+        regex: regex,
+      ));
+    }
+    if (compiled.isEmpty) return 0;
+
+    var changed = 0;
+    for (var i = 0; i < _books.length; i++) {
+      final book = _books[i];
+      if (onlyBookUrl != null && book.bookUrl != onlyBookUrl) continue;
+      final tags = _mockDisplayTagList(book.customTag, book.kind);
+      var mask = 0;
+      for (final entry in compiled) {
+        if (tags.any(entry.regex.hasMatch)) mask |= entry.bit;
+      }
+      final finalGroup = book.group | mask;
+      if (finalGroup != book.group) {
+        _books[i] = book.copyWith(group: finalGroup);
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  @override
+  Future<int> tagGroupRuleSync() => _mockApplyTagGroupRules(null);
+
+  @override
+  Future<bool> tagGroupRuleApplyToBook({required String bookUrl}) async =>
+      await _mockApplyTagGroupRules(bookUrl) > 0;
 }

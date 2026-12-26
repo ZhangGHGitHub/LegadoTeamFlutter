@@ -160,6 +160,8 @@ extension _BookInfoLoad on _BookInfoScreenState {
       // [UI_SYNC_REFACTOR B4] 封面取色（跟随封面换肤）
       if (book != null) {
         unawaited(_extractCoverSeed(book));
+        // [批3 | 审核 P0-2] 标签高亮求值（契约 §2.57；失败优雅降级为无高亮）
+        unawaited(_loadTagHighlight(book));
       }
       debugPrint(
         '[BookInfo] 首屏就绪 ${sw.elapsedMilliseconds}ms '

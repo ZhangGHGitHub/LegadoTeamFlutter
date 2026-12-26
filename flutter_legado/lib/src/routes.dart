@@ -24,6 +24,7 @@ import 'screens/explore_show_screen.dart';
 import 'screens/file_manage_screen.dart';
 import 'screens/font_screen.dart';
 import 'screens/highlight_rules_screen.dart';
+import 'screens/highlight_tag_rules_screen.dart';
 import 'screens/other_settings_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/import_screen.dart';
@@ -164,6 +165,9 @@ class AppRoutes {
   static const aiChat = '/ai_chat';
   static const fonts = '/fonts';
   static const highlightRules = '/highlight_rules';
+  // [批3 | 审核 P0-2] 高亮标签规则管理屏（书籍详情页标签按正则分组高亮，
+  // 契约 §2.57）；「我的→高亮标签规则」入口指向此处（名实修正）。
+  static const highlightTagRules = '/highlight_tag_rules';
   static const fileManage = '/file_manage';
   static const qrcode = '/qrcode';
   static const welcome = '/welcome';
@@ -460,6 +464,7 @@ class AppRoutes {
       return FontScreen(target: args is String ? args : 'body');
     },
     highlightRules: (_) => const HighlightRulesScreen(),
+    highlightTagRules: (_) => const HighlightTagRulesScreen(),
     fileManage: (_) => const FileManageScreen(),
     qrcode: (_) => const QrcodeScreen(),
     welcome: (_) => const WelcomeScreen(),

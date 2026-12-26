@@ -106,7 +106,15 @@ use legado_core::{LegadoError, LegadoResult};
 ///   `foreignKeys = null` 与 `book_marks` 既有结论）；**不纳入备份**
 ///   （参考版 `Backup.kt`/`Restore.kt` 均无这 5 张角色表）。
 ///   Migration119To120 幂等建表 + 建索引，并纳入开库自愈 `repair_legacy_columns`。
-pub const SCHEMA_VERSION: u32 = 120;
+/// - v121：新增 `highlight_tag_rules` / `tag_group_rules` 表（批3 高亮标签规则
+///   与标签分组规则，契约 §2.57/§2.58，逐列对齐参考版 `HighlightTagRule.kt` /
+///   `TagGroupRule.kt`）：`id` INTEGER 自增主键（参考版实体默认 id 为
+///   `System.currentTimeMillis()`，我方沿用 `highlightRules`/`replace_rules`
+///   自增主键惯例）、`title`/`pattern`/`groupName` TEXT NOT NULL DEFAULT ''、
+///   `enabled` INTEGER NOT NULL DEFAULT 1（仅 highlight_tag_rules）、
+///   `"order"` INTEGER NOT NULL DEFAULT 0（SQLite 关键字列名加引号）。
+///   Migration120To121 幂等建表，并纳入开库自愈 `repair_legacy_columns`。
+pub const SCHEMA_VERSION: u32 = 121;
 
 /// 初始化全部 Schema（创建所有表）
 pub fn init_schema(conn: &Connection) -> LegadoResult<()> {
@@ -174,6 +182,10 @@ pub fn init_schema(conn: &Connection) -> LegadoResult<()> {
         .map_err(|e| LegadoError::Database(format!("创建 book_marks 表失败：{e}")))?;
     conn.execute_batch(CREATE_BOOK_CHARACTER_PROFILES)
         .map_err(|e| LegadoError::Database(format!("创建 book_character_profiles 表失败：{e}")))?;
+    conn.execute_batch(CREATE_HIGHLIGHT_TAG_RULES)
+        .map_err(|e| LegadoError::Database(format!("创建 highlight_tag_rules 表失败：{e}")))?;
+    conn.execute_batch(CREATE_TAG_GROUP_RULES)
+        .map_err(|e| LegadoError::Database(format!("创建 tag_group_rules 表失败：{e}")))?;
 
     // 创建索引
     conn.execute_batch(INDEXES)
@@ -925,4 +937,39 @@ CREATE INDEX IF NOT EXISTS index_replace_rules_id ON replace_rules (id);
 CREATE INDEX IF NOT EXISTS index_readRecord_snapshot ON readRecord
     (displayBookName ASC, displayAuthor ASC, lastRead DESC, deviceId ASC, bookName ASC, author ASC);
 CREATE INDEX IF NOT EXISTS index_readRecord_bookName_author ON readRecord (bookName, author);
+";
+
+/// highlight_tag_rules 表（v121，批3 高亮标签规则，契约 §2.57）
+///
+/// 逐列对齐参考版 `data/entities/HighlightTagRule.kt`（Room 表
+/// `highlight_tag_rules`）：`id`/`title`/`pattern`/`enabled`/`order`。
+///
+/// **id 口径差异（契约已登记）**：参考版实体默认 id 为
+/// `System.currentTimeMillis()`，我方沿用 `highlightRules`/`replace_rules`
+/// 的 `INTEGER PRIMARY KEY AUTOINCREMENT` 自增主键惯例（id=0 表示新增）。
+/// `enabled` 默认 1（参考版实体默认 `true`）；`"order"` 为 SQLite 关键字
+/// 列名，DDL/查询须加双引号。
+pub const CREATE_HIGHLIGHT_TAG_RULES: &str = "
+CREATE TABLE IF NOT EXISTS highlight_tag_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    pattern TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    \"order\" INTEGER NOT NULL DEFAULT 0
+);
+";
+
+/// tag_group_rules 表（v121，批3 标签分组规则，契约 §2.58）
+///
+/// 逐列对齐参考版 `data/entities/TagGroupRule.kt`（Room 表
+/// `tag_group_rules`）：`id`/`pattern`/`groupName`/`order`。参考版实体
+/// **无 enabled**（全部规则参与归组），此处保持一致。id 口径差异同
+/// [`CREATE_HIGHLIGHT_TAG_RULES`]（自增主键惯例）。
+pub const CREATE_TAG_GROUP_RULES: &str = "
+CREATE TABLE IF NOT EXISTS tag_group_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    pattern TEXT NOT NULL DEFAULT '',
+    groupName TEXT NOT NULL DEFAULT '',
+    \"order\" INTEGER NOT NULL DEFAULT 0
+);
 ";

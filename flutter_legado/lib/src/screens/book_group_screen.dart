@@ -16,6 +16,7 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/loading_indicator.dart';
 import '../utils/error_message.dart';
+import 'tag_group_rules_sheet.dart';
 
 /// 分组排序方式
 enum _GroupSort { order, name, bookCount }
@@ -62,6 +63,16 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
         _loading = false;
       });
     }
+  }
+
+  /// 打开标签分组规则管理 sheet（批3，契约 §2.58；审核 P0-2 整改）
+  ///
+  /// 关闭后重新加载分组：「应用归组」可能按规则 groupName 自动建新组，
+  /// 书架刷新已在 sheet 内 sync 成功分支处理，这里只补分组列表。
+  Future<void> _openTagGroupRules() async {
+    await showTagGroupRulesSheet(context);
+    if (!mounted) return;
+    await _loadGroups();
   }
 
   /// 某分组内的书籍数量（2^n 位掩码 / 旧时间戳 exact 混合语义）
@@ -290,6 +301,14 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
       topBar: LegadoAppBar(
         title: Text(AppStrings.groupManageTitle),
         actions: [
+          // [批3 | 审核 P0-2] 标签分组规则入口（契约 §2.58）：对齐参考版
+          // GroupManageSheet「+」菜单的标签规则项 + SyncGroups intent。
+          IconButton(
+            key: const ValueKey('group-tag-rules-entry'),
+            icon: const Icon(Symbols.rule_rounded),
+            tooltip: AppStrings.tagGroupRulesEntry,
+            onPressed: _openTagGroupRules,
+          ),
           PopupMenuButton<_GroupSort>(
             tooltip: AppStrings.sortMethod,
             icon: const Icon(Symbols.sort_rounded),

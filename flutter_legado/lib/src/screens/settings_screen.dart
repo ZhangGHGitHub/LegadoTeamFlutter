@@ -896,7 +896,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     icon: Symbols.sell_rounded,
                     title: AppStrings.highlightRulesLabel,
                     subtitle: AppStrings.highlightRulesLabelDesc,
-                    route: AppRoutes.highlightRules,
+                    // [批3 | 审核 P0-2] 名实修正：「高亮标签规则」入口现指向
+                    // 标签规则屏（书籍详情页标签按正则分组高亮，契约 §2.57），
+                    // 而非文本高亮规则屏（后者入口保留在阅读器菜单）。
+                    route: AppRoutes.highlightTagRules,
                   ),
                 ],
               ),

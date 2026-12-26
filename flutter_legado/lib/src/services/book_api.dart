@@ -2153,4 +2153,60 @@ abstract class BookApi {
   /// `id` / `url` / `success` / `itemsAdded` / `itemsUpdated` /
   /// `itemsRemoved` / `totalItems` / `error`）
   Future<Map<String, dynamic>> ruleSubApplyUpdate({required int id});
+
+  // ========== 高亮标签规则（highlightTagRule FFI，契约 §2.57，批3） ==========
+  // 参考版 HighlightTagRule：书籍详情页标签按正则分组高亮（审核 P0-2 整改）
+
+  /// 取全部高亮标签规则（按 `order` 升序、同值按 `id`）
+  ///
+  /// HighlightTagRule 数组 JSON，元素键 `{id, title, pattern, enabled, order}`
+  /// （`enabled` 为布尔）。
+  Future<String> highlightTagRuleList();
+
+  /// 保存高亮标签规则并返回 id
+  ///
+  /// `ruleJson` 为单对象 JSON；`id=0` 自增插入，`id>0` 按主键 upsert
+  /// （对齐 [highlightRuleSave] 的 INSERT OR REPLACE 惯例）。
+  /// JSON 非法/缺字段返回错误。
+  Future<int> highlightTagRuleSave({required String ruleJson});
+
+  /// 按 id 删除高亮标签规则，返回是否实际删除了行
+  Future<bool> highlightTagRuleDelete({required int id});
+
+  /// 详情页标签高亮求值
+  ///
+  /// `tagsJson` 为字符串数组 JSON（如 `["科幻","校园"]`）；仅启用规则参与，
+  /// 按 `(order, id)` 升序，每个标签取第一条命中规则归组（首命中即 break），
+  /// 未命中标签入 `regular`；正则非法的规则静默跳过。
+  /// 返回 `{"highlighted":[{"title":String|null,"labels":[String]}],"regular":[String]}`。
+  Future<String> highlightTagRuleEvaluate({required String tagsJson});
+
+  // ========== 标签分组规则（tagGroupRule FFI，契约 §2.58，批3） ==========
+  // 参考版 TagGroupRule：标签正则命中 → 自动加组（审核 P0-2 整改）
+
+  /// 取全部标签分组规则（按 `order` 升序、同值按 `id`）
+  ///
+  /// TagGroupRule 数组 JSON，元素键 `{id, pattern, groupName, order}`。
+  Future<String> tagGroupRuleList();
+
+  /// 保存标签分组规则并返回 id（`id=0` 自增插入，`id>0` 按主键 upsert）
+  ///
+  /// **不立即触发归组**（按需调用 [tagGroupRuleSync] / [tagGroupRuleApplyToBook]）。
+  Future<int> tagGroupRuleSave({required String ruleJson});
+
+  /// 按 id 删除标签分组规则，返回是否实际删除了行
+  ///
+  /// **不级联删除已建组与书籍组归属**（对齐参考版）。
+  Future<bool> tagGroupRuleDelete({required int id});
+
+  /// 全量同步：对书架全部书籍应用规则（按需建组 + OR 掩码 + 回写变化书籍，
+  /// 单事务），返回组掩码发生变化的书籍数
+  ///
+  /// 归组语义：`finalGroup = book.group | newGroupMask`——只加组、
+  /// 不摘手动分组（对齐参考版 `applyTagGroupRules`）。
+  Future<int> tagGroupRuleSync();
+
+  /// 单书归组（参考版 `applyTagGroupRulesForBook` 轻量版），
+  /// 返回该书组掩码是否变化；书不存在返回 `false`
+  Future<bool> tagGroupRuleApplyToBook({required String bookUrl});
 }

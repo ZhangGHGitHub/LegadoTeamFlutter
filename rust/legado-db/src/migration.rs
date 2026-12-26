@@ -23,6 +23,7 @@ pub mod scope_source_v108;
 pub mod search_book_score_v106;
 pub mod servers_table_v112;
 pub mod source_check_state_v115;
+pub mod tag_rules_v121;
 
 use rusqlite::Connection;
 
@@ -91,6 +92,8 @@ impl MigrationRegistry {
         self.register(Box::new(book_marks_v118::Migration117To118));
         self.register(Box::new(privacy_flags_v119::Migration118To119));
         self.register(Box::new(book_characters_v120::Migration119To120));
+        // 批3：新增 Migration120To121（highlight_tag_rules / tag_group_rules）
+        self.register(Box::new(tag_rules_v121::Migration120To121));
     }
 
     /// 注册单个迁移
@@ -366,7 +369,8 @@ mod tests {
         let list = registry.list_migrations();
         // 批9a：新增 Migration118To119（isPrivate）→ 29
         // R42 阶段 2A：新增 Migration119To120（book_character_profiles）→ 30
-        assert_eq!(list.len(), 30);
+        // 批3：新增 Migration120To121（highlight_tag_rules/tag_group_rules）→ 31
+        assert_eq!(list.len(), 31);
         assert_eq!(list[0].0, 90);
         assert_eq!(list[0].1, 91);
     }
@@ -500,6 +504,9 @@ mod tests {
         // [批28] highlightRules 补 group（规则分组）、rssSources 补 enableReadRecord
         assert!(column_exists(conn, "highlightRules", "group"));
         assert!(column_exists(conn, "rssSources", "enableReadRecord"));
+        // [批3] v121 标签规则两表
+        assert!(table_exists(conn, "highlight_tag_rules").unwrap());
+        assert!(table_exists(conn, "tag_group_rules").unwrap());
     }
 
     #[test]

@@ -71,6 +71,8 @@ pub mod source_login_v1_api;
 pub mod source_login_v2_api;
 pub mod source_rate_limit;
 pub mod source_switch;
+/// [批3 | 2026-12-26] 标签规则数据层（契约 §2.57 高亮标签规则 + §2.58 标签分组规则）
+pub mod tag_rule_api;
 pub mod tts_speak_api;
 pub mod txt_search_api;
 /// [B8 | 2026-11-17] TXT 目录规则表 CRUD（契约 §2.45 同族）

@@ -305,6 +305,52 @@ mixin RustApiContentExt on RustApiDecode implements BookApi {
     final json = await bridge.ruleSubApplyUpdate(id: id);
     return _decodeMap(json, 'ruleSubApplyUpdate');
   }
+
+  // ========== 高亮标签规则（highlightTagRule FFI，契约 §2.57，批3） ==========
+
+  /// 取全部高亮标签规则（JSON 数组）
+  @override
+  Future<String> highlightTagRuleList() => bridge.highlightTagRuleList();
+
+  /// 保存高亮标签规则，返回 id
+  @override
+  Future<int> highlightTagRuleSave({required String ruleJson}) =>
+      bridge.highlightTagRuleSave(ruleJson: ruleJson);
+
+  /// 按 id 删除高亮标签规则
+  @override
+  Future<bool> highlightTagRuleDelete({required int id}) =>
+      bridge.highlightTagRuleDelete(id: id);
+
+  /// 详情页标签高亮求值（JSON 结果）
+  @override
+  Future<String> highlightTagRuleEvaluate({required String tagsJson}) =>
+      bridge.highlightTagRuleEvaluate(tagsJson: tagsJson);
+
+  // ========== 标签分组规则（tagGroupRule FFI，契约 §2.58，批3） ==========
+
+  /// 取全部标签分组规则（JSON 数组）
+  @override
+  Future<String> tagGroupRuleList() => bridge.tagGroupRuleList();
+
+  /// 保存标签分组规则，返回 id
+  @override
+  Future<int> tagGroupRuleSave({required String ruleJson}) =>
+      bridge.tagGroupRuleSave(ruleJson: ruleJson);
+
+  /// 按 id 删除标签分组规则
+  @override
+  Future<bool> tagGroupRuleDelete({required int id}) =>
+      bridge.tagGroupRuleDelete(id: id);
+
+  /// 全量归组同步，返回掩码变化书籍数
+  @override
+  Future<int> tagGroupRuleSync() => bridge.tagGroupRuleSync();
+
+  /// 单书归组，返回掩码是否变化
+  @override
+  Future<bool> tagGroupRuleApplyToBook({required String bookUrl}) =>
+      bridge.tagGroupRuleApplyToBook(bookUrl: bookUrl);
 }
 
 /// RustApi 调用异常

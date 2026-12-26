@@ -12,6 +12,7 @@ pub mod misc;
 pub mod rss_source;
 pub mod rule;
 pub(crate) mod serde_utils;
+pub mod tag_rule;
 
 pub use book::book_type;
 pub use book::{Book, ReadConfig};
@@ -35,4 +36,9 @@ pub use misc::{
     Bookmark, Cache, Cookie, DictRule, HttpTts, KeyboardAssist, ReadRecord, ReadRecordShow,
     ReplaceBook, ReplaceRule, RssArticle, RssReadRecord, RssStar, RuleSub, SearchBook,
     SearchKeyword, Server, ServerType, TxtTocRule, WebDavConfig,
+};
+
+pub use tag_rule::{
+    book_display_tag_list, compile_tag_pattern, parse_highlighted_tags, HighlightTagRule,
+    HighlightedTagGroup, TagGroupRule, TagHighlightEvaluation, TagPattern,
 };

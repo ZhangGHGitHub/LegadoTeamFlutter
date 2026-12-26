@@ -259,6 +259,22 @@ impl<'a> BookRepository<'a> {
         self.find_by_url(book_url)
     }
 
+    /// 单列更新书籍分组掩码（批3 标签归组回写用，契约 §2.58）
+    ///
+    /// 只改 `books."group"`，**不整书回写**（口径同 [`Self::set_charset`]：
+    /// 全行写会失效书架查询并覆盖 Dart 未建模的 readConfig 键）。
+    /// 返回是否命中行（bookUrl 不存在返回 `false`）。
+    pub fn update_group(&self, book_url: &str, group: i64) -> LegadoResult<bool> {
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE books SET \"group\" = ?1 WHERE bookUrl = ?2",
+                params![group, book_url],
+            )
+            .map_err(|e| LegadoError::Database(format!("更新书籍分组失败: {e}")))?;
+        Ok(affected > 0)
+    }
+
     /// 该书是否关闭了阅读记录（批35，阅读记录写路径的前置判断）
     ///
     /// 书籍不存在时返回 `false`（保持旧行为：临时书/未落库书照常写入）。

@@ -617,7 +617,10 @@ class AppStrings {
   static String get dictRulesLabelDesc =>
       _get('管理字典规则，查询词典释义', 'Manage dictionary rules and look up definitions');
   static String get highlightRulesLabel => _get('高亮标签规则', 'Highlight rules');
-  static String get highlightRulesLabelDesc => _get('自动高亮标注规则', 'Auto highlight rules');
+  // [批3 | 审核 P0-2] 入口名实修正：该入口现指向「高亮标签规则」屏（书籍详情页
+  // 标签按正则分组高亮），desc 同步改为标签规则语义（原「自动高亮标注规则」
+  // 描述的是阅读器内的文本高亮规则，名实不符）。label 中文「高亮标签规则」保留。
+  static String get highlightRulesLabelDesc => _get('书籍标签高亮规则', 'Book tag highlight rules');
   static String get runScheduledTasksLabel => _get('运行定时任务', 'Run scheduled tasks');
   static String get runScheduledTasksLabelDesc => _get(
       '重启后保留计划；Android 可能延后实际执行时间',
@@ -4002,6 +4005,53 @@ class AppStrings {
   static String get lineStyleDotted => _get('点线', 'Dotted');
   static String get lineStyleDouble => _get('双线', 'Double');
   static String get lineStyleSolid => _get('实线', 'Solid');
+
+  // ============== 批3：标签规则（审核 P0-2 整改，契约 §2.57/§2.58） ==============
+
+  // ----- 高亮标签规则管理屏（书籍详情页标签按正则分组高亮） -----
+  static String get highlightTagRulesTitle => _get('标签规则', 'Tag Rules');
+  static String get loadingHighlightTagRules =>
+      _get('加载标签规则...', 'Loading tag rules...');
+  static String get noHighlightTagRules => _get('暂无标签规则', 'No tag rules');
+  static String get noHighlightTagRulesDesc => _get(
+      '添加规则可在书籍信息页突出显示特定标签',
+      'Add rules to highlight specific tags on the book info page');
+  static String get highlightTagNewTitle => _get('新增标签规则', 'Add tag rule');
+  static String get highlightTagEditTitle => _get('编辑标签规则', 'Edit tag rule');
+  static String get highlightTagTitleOptional =>
+      _get('分组标题（可选）', 'Group title (optional)');
+  static String get highlightTagPatternRequired => _get('匹配正则 *', 'Pattern *');
+  static String get highlightTagPatternHint =>
+      _get('命中标签的正则表达式', 'Regex matching book tags');
+  static String get highlightTagEnabledLabel => _get('启用', 'Enabled');
+  static String highlightTagDeleteConfirm(String name) => _locale == 'zh'
+      ? '确定删除标签规则「$name」吗？'
+      : 'Delete the tag rule "$name"?';
+
+  // ----- 标签分组规则（分组管理内嵌，标签正则命中 → 自动加组） -----
+  static String get tagGroupRulesTitle => _get('标签分组规则', 'Tag group rules');
+  static String get tagGroupRulesEntry => _get('标签分组规则', 'Tag group rules');
+  static String get loadingTagGroupRules =>
+      _get('加载分组规则...', 'Loading group rules...');
+  static String get noTagGroupRules => _get('暂无分组规则', 'No group rules');
+  static String get noTagGroupRulesDesc => _get(
+      '添加规则后点击「应用归组」，自动为书籍分组',
+      'Add rules then tap "Apply grouping" to group books automatically');
+  static String get tagGroupAddRule => _get('添加分组规则', 'Add group rule');
+  static String get tagGroupEditRule => _get('编辑分组规则', 'Edit group rule');
+  static String get tagGroupPatternLabel => _get('匹配正则', 'Pattern');
+  static String get tagGroupPatternHint =>
+      _get('命中标签的正则表达式', 'Regex matching book tags');
+  static String get tagGroupApply => _get('应用归组', 'Apply grouping');
+  static String tagGroupApplyDone(int count) => _locale == 'zh'
+      ? '已为 $count 本书归组'
+      : 'Grouped $count books';
+  static String get tagGroupApplyNone => _get('没有需要归组的书籍', 'No books to group');
+  static String get tagGroupEmptyGroupName =>
+      _get('分组名称不能为空', 'Group name cannot be empty');
+  static String tagGroupDeleteConfirm(String name) => _locale == 'zh'
+      ? '确定删除分组规则「$name」吗？\n已创建的分组与书籍归属将保留。'
+      : 'Delete the group rule "$name"?\nCreated groups and book assignments are kept.';
 
   // ============== L10N 批 2 组 D：screens 第三批（17 个页面） ==============
 

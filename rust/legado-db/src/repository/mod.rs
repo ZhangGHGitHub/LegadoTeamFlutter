@@ -18,6 +18,7 @@ pub mod dict_rule_repository;
 pub mod download_task_repository;
 pub mod highlight_repository;
 pub mod highlight_rule_repository;
+pub mod highlight_tag_rule_repository;
 pub mod http_tts_repository;
 pub mod keyboard_assist_repository;
 pub mod read_record_repository;
@@ -31,6 +32,8 @@ pub mod rule_sub_repository;
 pub mod search_book_repository;
 pub mod search_keyword_repository;
 pub mod server_repository;
+pub mod tag_group_applier;
+pub mod tag_group_rule_repository;
 pub mod txt_toc_rule_repository;
 
 use legado_core::LegadoResult;

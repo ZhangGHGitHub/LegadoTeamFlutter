@@ -63,6 +63,7 @@ pub use repository::dict_rule_repository::{default_dict_rules, DictRule, DictRul
 pub use repository::download_task_repository::DownloadTaskRepository;
 pub use repository::highlight_repository::HighlightRepository;
 pub use repository::highlight_rule_repository::HighlightRuleRepository;
+pub use repository::highlight_tag_rule_repository::HighlightTagRuleRepository;
 pub use repository::http_tts_repository::{HttpTts, HttpTtsRepository};
 pub use repository::keyboard_assist_repository::{KeyboardAssist, KeyboardAssistRepository};
 pub use repository::read_record_repository::{
@@ -82,6 +83,10 @@ pub use repository::search_keyword_repository::SearchKeywordRepository;
 pub use repository::server_repository::{
     ServerRepository, DEFAULT_WEBDAV_SERVER_ID, DEFAULT_WEBDAV_SERVER_NAME,
 };
+pub use repository::tag_group_applier::{
+    apply_tag_group_rules_to_all, apply_tag_group_rules_to_book,
+};
+pub use repository::tag_group_rule_repository::TagGroupRuleRepository;
 pub use repository::txt_toc_rule_repository::{TxtTocRuleRecord, TxtTocRuleRepository};
 pub use rule_sub_apply::{apply_rule_subscription, RuleSubApplyOutcome};
 pub use schema::SCHEMA_VERSION;

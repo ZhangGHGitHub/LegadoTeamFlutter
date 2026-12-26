@@ -158,6 +158,10 @@ pub fn repair_legacy_columns(conn: &Connection) -> LegadoResult<()> {
     // 「user_version 已到 120 但缺表/缺索引」场景（v120 迁移同用该函数）。
     super::book_characters_v120::ensure_book_character_profiles_v120(conn)?;
 
+    // [批3] highlight_tag_rules / tag_group_rules 建表（幂等）：兜住
+    // 「user_version 已到 121 但缺表」场景（v121 迁移同用该函数）。
+    super::tag_rules_v121::ensure_tag_rules_v121(conn)?;
+
     Ok(())
 }
 

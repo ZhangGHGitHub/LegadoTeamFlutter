@@ -119,6 +119,28 @@ impl<'a> BookGroupRepository<'a> {
         Ok(group)
     }
 
+    /// 按分组名精确查询（批3 标签归组 `groupName → groupId` 解析用，
+    /// 对齐参考版 `BookGroupDao.getByName`）
+    ///
+    /// 同名多行时取 `groupId` 升序首行（存量脏数据容错，正常唯一）。
+    pub fn find_by_name(&self, name: &str) -> LegadoResult<Option<BookGroup>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT groupId, groupName, cover, \"order\", enableRefresh,
+                        show, bookSort, onlyUpdateRead, isPrivate
+                 FROM book_groups WHERE groupName = ?1
+                 ORDER BY groupId ASC LIMIT 1",
+            )
+            .map_err(|e| LegadoError::Database(format!("准备查询失败: {e}")))?;
+
+        let group = stmt
+            .query_row(params![name], row_to_book_group)
+            .optional()
+            .map_err(|e| LegadoError::Database(format!("查询失败: {e}")))?;
+        Ok(group)
+    }
+
     /// 更新分组
     pub fn update(&self, group: &BookGroup) -> LegadoResult<bool> {
         let affected = self

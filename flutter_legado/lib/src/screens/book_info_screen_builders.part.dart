@@ -1072,6 +1072,13 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     // 点击搜索/长按 JS 回调迁至 chip 手势，功能不丢）。章数不入 chips，
     // 由 ③「共 N 章」行承载（参考同源：章数只出现在共 N 章行）。
     final kinds = _buildKindLabels(book);
+    // [批3 | 审核 P0-2] 标签高亮求值结果（契约 §2.57）：highlighted 非空时
+    // chip 行只渲染 regular 标签、高亮组另成一行（对齐参考版
+    // BookInfoScreen.kt:1343-1356 两条独立 if 链）；降级为 null 时
+    // chipKinds = kinds（照旧渲染全部标签，既有行为不变）。
+    final tagEval = _tagEvaluation;
+    final hasHighlight = tagEval != null && tagEval.highlighted.isNotEmpty;
+    final chipKinds = hasHighlight ? tagEval.regular : kinds;
     // [UI-fix v2.0.6 | 2026-08-08] 移除详情页内嵌「搜索章节」框与完整章节列表，
     // 对齐原版 activity_book_info（详情页不含目录列表，目录由 tv_toc_view 跳转
     // 独立 TocActivity 查看）。详情页仅保留封面卡 + 信息面板（含目录行显示当前
@@ -1150,10 +1157,18 @@ extension _BookInfoBuilders on _BookInfoScreenState {
         // 头部两栏（封面左置 110×160 + 信息右置；[U10-U12] 版块顺序重排后
         // 头部仅保留两栏，标签行/在读最新块/聚合行按参考序独立成 sliver）
         SliverToBoxAdapter(child: _buildHeader(context, book, chapters)),
+        // [批3 | 审核 P0-2] 高亮标签行（契约 §2.57）：highlighted 非空时
+        // 在 chips 行上方额外渲染「每组标题小字 + 命中标签」行（对齐参考版
+        // HighlightTagRow.kt）；降级/无规则不渲染。
+        if (hasHighlight)
+          SliverToBoxAdapter(
+            child: _buildHighlightTagRow(context, tagEval.highlighted),
+          ),
         // [08 元信息区对齐 | 台账 0922 修订] ① chips 行：分组 chip（条件）+
         // kind chips + 字数 chip（对标参考 BookInfoHeader LazyRow/TextCard；
         // 整行无数据不渲染；章数项已去除——由 ③「共 N 章」行承载）
-        SliverToBoxAdapter(child: _buildKindChipRow(context, book, kinds)),
+        // [批3] 有高亮时 kind chips 只渲染 regular 标签（chipKinds）。
+        SliverToBoxAdapter(child: _buildKindChipRow(context, book, chipKinds)),
         // ② 操作宫格（B1：四宫格：已在书架/查看目录/书源/阅读记录；
         // 「分组」收进 ⋮ 菜单）[PARITY C1 D2] 卡片行紧随 ① 信息行
         SliverToBoxAdapter(child: _buildActionCards(context, book)),
@@ -1511,6 +1526,68 @@ extension _BookInfoBuilders on _BookInfoScreenState {
                 padding: const EdgeInsets.only(right: 8),
                 child: _MetaChip(spec: chip),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// [批3 | 审核 P0-2] 高亮标签行（契约 §2.57；对齐参考版
+  /// `ui/widget/components/card/HighlightTagRow.kt`）
+  ///
+  /// 每组：标题小字（onSurfaceVariant，title 为 null/空白时不渲染）+ 命中
+  /// 标签 ` · ` 连接（primary 主色、单行省略）；多组间细竖分隔（对齐参考
+  /// VerticalDivider）。调用方已按 `highlighted.isNotEmpty` 守卫，此处直接
+  /// 渲染。横向可滚动防窄屏溢出。
+  Widget _buildHighlightTagRow(
+    BuildContext context,
+    List<HighlightedTagGroup> groups,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final ts = Theme.of(context).textTheme;
+    Widget groupItem(HighlightedTagGroup g) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (g.title != null && g.title!.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Text(
+              g.title!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: ts.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+            ),
+          ),
+        Text(
+          g.labels.join(' · '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: ts.titleMedium?.copyWith(
+            color: cs.primary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            for (var i = 0; i < groups.length; i++) ...[
+              if (i > 0)
+                Container(
+                  width: 0.5,
+                  height: 24,
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  color: cs.outlineVariant,
+                ),
+              groupItem(groups[i]),
+            ],
           ],
         ),
       ),
