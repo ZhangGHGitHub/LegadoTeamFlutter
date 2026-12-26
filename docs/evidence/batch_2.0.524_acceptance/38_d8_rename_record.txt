@@ -1,0 +1,90 @@
+# D-8 详情页改书名保存 → 回书架显示新书名：完整验证记录（含既有设计冲突观察项）
+# 设备：MuMu Test测试（192.168.100.62:5555），应用 io.legado.flutter_legado 2.0.524 (525) debug
+# 日期：2026-12-27（设备本地时间 04:29 前后）
+
+== 一、操作步骤与时间线（全部实测） ==
+前置：书架有两本（QA测试书一@qa524A、QA测试书二@qa524B 置顶 order=-1）。
+书二曾于 04:25:28 经自动阅读器打开第1章 → 章节已落库（chapters 表 1 行，durChapterTitle=「第1章 QA正文标记三」）。
+
+1. 04:29:05 长按书架「QA测试书二」→ 详情页（不带自动阅读器；站点日志此刻有
+   [04:29:05] GET /book/2.html 200 —— 该次拉页的 HTML 进入 Rust 侧 PageBodyCache，TTL=45s）。
+2. 点顶栏「编辑书籍信息」(780,156) → 编辑页（书名 EditText 中心 (540,955)）。
+3. 04:29:31.8 点书名框（logcat ImeTracker onRequestShow/onShown 04:29:31.8-31.9）→
+   keyevent 123(MOVE_END) + DEL×15 清空 → input text 'QA524-RENAMED-BOOK2' →
+   keyevent 4 收起键盘（强制 IME 提交）→ dump 复核字段 text='QA524-RENAMED-BOOK2'
+   （证据 38c_d8_rename_field_dump.txt，bounds [96,858][984,1052]）。
+4. 04:29:38.5 点「保存」(882,156)。
+5. logcat（证据摘录，flutter tag 全量仅 3 行）：
+   04:29:38.647 ImeTracker onRequestHide（编辑页 pop、键盘收起）
+   04:29:38.648 I/flutter [BookInfo] 首屏就绪 1ms name=QA524-RENAMED-BOOK2 chapters=1 tocLoading=false
+   04:29:38.651 I/flutter [BookInfo] U7 后台 info 刷新 3ms
+   04:29:38.653 I/flutter [BookInfo] 全量完成 7ms
+   → 「首屏就绪 name=QA524-RENAMED-BOOK2」证明：保存已把新书名写入 DB，且 pop(true) 后
+     详情页 _reload() 首屏从 DB 读到了新书名。
+6. 保存后 +0.4s 与 +4s 两次 DB 只读查询（run-as sqlite3）：
+   SELECT name FROM books; → QA测试书一 / QA测试书二（旧名！）
+   → 新书名在保存后 ~1s 内被覆盖回书源规则值。
+7. 返回书架 dump（证据 38b_d8_bookshelf_stale_dump.txt）：
+   [24,1047][352,1167] click=true desc='QA524-RENAMED-BOOK2'   ← 书架 UI 仍显示新书名
+   [376,1047][704,1167] click=true desc='QA测试书一'
+   → 书架 UI（新名）与 DB（旧名）不一致。
+
+== 二、机制认定（只读代码核查，全部有代码出处） ==
+① 保存路径（524 修复③，工作正常）：
+   edit_book_info_screen.dart _save()：validate → updateBook(新书名) →
+   bookshelfNotifierProvider.notifier.refresh()（书架即时刷新，本次实证生效）→
+   SnackBar「书籍信息已保存」→ Navigator.pop(context, true)。
+   （未改表单直接保存的对照实验 04:27:47 已实证成功路径：SnackBar 出现 + pop 回详情页。）
+② 详情页自动重载：book_info_screen.dart:359-378 / book_info_screen_builders.part.dart:505-520
+   「编辑保存成功 reload」：saved==true → _reload() → _loadData 重跑。
+③ U7 后台刷新覆盖（既有设计，0917 批二）：book_info_screen_load.part.dart:350-383
+   条件 book!=null && chapters.isNotEmpty && 在线书 && source!=null —— 书二章节已缓存 → 命中。
+   webbookInfo 重取详情 → mergeWebInfo(b, infoJson, refresh:true) 用书源规则值覆盖
+   name/author（「更新式合并——刷新非空值覆盖陈旧字段」）→ inShelf →
+   _recordRenameAlias(book,b)（登记旧名别名，代码注释 [审查 P2-3]「详情刷新可能按书源
+   元数据改写书名/作者（隐式改名）」——应用明确知晓此覆盖语义）→ api.updateBook(b) 回写 DB。
+④ U7 仅耗时 3ms 且站点日志无 04:29:38 请求的解释：
+   rust/legado-fetcher/src/web_book.rs:160-216 PageBodyCache ——「详情/目录短时 HTML 缓存
+   （对齐原版 Book.infoHtml / Book.tocHtml 进程内复用）」，URL 键、TTL=45s、上限 32 条。
+   04:29:05 进入详情时 /book/2.html 的 HTML 已入缓存；04:29:38（33s 后 < 45s TTL）U7 的
+   webbookInfo 缓存命中 → 无网络请求（站点日志逐行 flush，确认无该时刻条目）→ 3ms 完成 →
+   规则对缓存 HTML 重执行 → 书名=QA测试书二 → 覆盖回写。
+⑤ 书架不二次同步：U7 回写只调 api.updateBook，不通知 BookshelfNotifier →
+   书架内存态停留在保存时的新书名，与 DB 旧名不一致，直至书架重载（如应用重启）。
+
+== 三、结论 ==
+- 524 修复③目标（编辑保存后书架即时刷新显示新书名）：**达成**（dump 实证书架立即显示
+  QA524-RENAMED-BOOK2，无需手动刷新）——修复本身有效。
+- 但发现**既有设计冲突（观察项，非 524 回归）**：书名修改不持久——保存后详情页
+  _reload() 触发的 U7 后台刷新在 ~1s 内用书源规则值覆盖书名并回写 DB；书架 UI 因不
+  二次同步而显示与 DB 不一致的新书名，书架重载（或重启应用）后恢复旧名。
+  该 U7 覆盖语义自 0917 批二即存在（P2-3 审查注释明示「隐式改名」并登记别名）；
+  523 版本同样会发生覆盖（当时书架不刷新、显示旧名，覆盖不可见）。524 修复让书架
+  即时刷新后，该冲突以「UI/DB 不一致」形式显性化。
+- 按任务约束「结果与预期不符时详细记录现象和复现步骤，不要尝试修复」：上文即完整
+  现象与复现步骤；未修改任何源码。
+- 复现步骤（简）：①书架放一本在线书并打开一次正文使章节落库；②长按该书进详情→
+  顶栏「编辑书籍信息」→改书名→保存（SnackBar「书籍信息已保存」）；③回书架看到新
+  书名；④数秒后查 DB（或重启应用/重载书架）→ 书名恢复为书源规则值，书架 UI 与 DB
+  短暂不一致。
+
+== 三点五、站点日志完整性终证（清理阶段补充） ==
+测试网站进程停止后（stdout 缓冲全部落盘），site_524.log 终态 91 行、最后条目
+04:35:39；04:29:05（进入详情拉页）与 04:33:38（E 项搜索）之间**无任何条目**——
+04:29:38 的 U7 webbookInfo（3ms）确未发出网络请求，PageBodyCache（TTL=45s）命中
+判定由「依据 flush 机制的推断」升级为「日志完整性确证」。完整日志已存档
+43b_site_log_full.txt。
+
+== 四、附带观察 ==
+- 前两次改名尝试（04:26:51 / 04:27:11）「不持久」的当时判断为「输入未提交到
+  TextEditingController」——本次完整实验（keyevent 4 强制提交 + 全量 dump/logcat/DB
+  三方对照）推翻该假设：输入提交正常、保存写入正常，真因是上述 U7 覆盖回写。
+- 站点日志逐行 flush（test_site_server.py:380-388 log_message + sys.stdout.flush），
+  「无 04:29:38 条目」可作为「U7 未发网络请求」的可靠依据。
+== 五、重启对照（补强证据，D-8 完成后立即执行） ==
+操作：am force-stop → monkey 重启 → 8s 后书架 dump（证据 38d_d8_bookshelf_after_restart_dump.txt）：
+  [24,1047][352,1167] click=true desc='QA测试书二'   ← 重启后书架恢复 DB 旧名
+  [376,1047][704,1167] click=true desc='QA测试书一'
+  Tab 结构不变：全部/qa524B/qa524A。
+判定：重启前书架显示的 QA524-RENAMED-BOOK2 确为内存旧态；书名修改未持久化（DB 被
+U7 覆盖回写），UI/DB 不一致在书架重载后消失（回到旧名）。应用重启后运行正常。

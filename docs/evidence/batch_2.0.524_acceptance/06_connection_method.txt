@@ -1,0 +1,23 @@
+# 连接方式记录（2.0.524 验证，最终采用：adb reverse 端口转发）
+# 与 2.0.523 验证相同做法；局域网地址方案未启用（电脑防火墙未触发拦截）。
+
+1. 测试网站（宿主机）：
+   python -X utf8 scripts/booksource_test_site/test_site_server.py --port 18931
+   （后台任务 exec_f82043ba-173c-44fe-a832-ebd7cb8b4afc；日志 C:\Users\admin\AppData\Local\Temp\qa_helper\site_524.log）
+   启动输出：「QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）」
+   宿主机自测：curl http://127.0.0.1:18931/ → 200
+
+2. adb reverse 注册：
+   $ D:/Android/platform-tools/adb.exe -s 192.168.100.62:5555 reverse tcp:18931 tcp:18931
+   $ ... reverse --list → host-12 tcp:18931 tcp:18931
+
+3. guest 侧连通性验证（经 reverse 隧道）：
+   $ adb shell "(printf 'GET / HTTP/1.0\r\nHost: 127.0.0.1:18931\r\n\r\n'; sleep 2) | toybox nc 127.0.0.1 18931 | head -4"
+   → HTTP/1.1 200 OK / Server: QATestSite/1.0 Python/3.11.9
+   网站日志同步记录：[04:08:02] 127.0.0.1 "GET / HTTP/1.0" 200 -
+
+4. 书源地址主机：127.0.0.1（/sources.json 按请求 Host 动态替换占位符）。
+   宿主机核验 curl -H "Host: 127.0.0.1:18931" http://127.0.0.1:18931/sources.json：
+   - 共 11 个书源（QA网络-*），enabled 全部为 true；
+   - 「bodyJs加工」searchUrl 选项为全局替换 result.replace(/QA-BODY-MARK/g,'QA-BODYJS-OK')（fc8d01edc0 修正生效）；
+   - 「脚本请求一致性」ruleBookInfo.name/author 末尾引号已闭合（…+ ']'</js>，修正生效）。

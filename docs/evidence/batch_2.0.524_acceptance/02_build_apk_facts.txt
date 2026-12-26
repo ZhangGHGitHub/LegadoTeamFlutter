@@ -1,0 +1,9 @@
+# 构建事实记录（2.0.524 debug 构建，2026-12-27）
+- 构建窗口：BUILD_START=04:02:02 → BUILD_END=04:02:16（Gradle assembleDebug 10.1s，缓存命中），BUILD_EXIT=0，一次成功无超时重跑
+- 命令：flutter_legado/ 内 CARGO_BUILD_JOBS=4 flutter build apk --debug（前台单条，超时上限 600s）
+- 构建前 MuMu 实例 1（Test测试）已处于关闭状态（info 实测 is_process_started=false，无需执行 shutdown，如实记录）
+- Rust 未重编：构建日志 cargo/rustc 匹配 0 次（python 逐行计数）
+- 产物：flutter_legado/build/app/outputs/flutter-apk/app-debug.apk，335,705,444 字节，mtime 2026-12-27 04:02（晚于构建开始）
+- aapt badging（build-tools/36.1.0）：package: name='io.legado.flutter_legado' versionCode='525' versionName='2.0.524'，minSdk 24 / targetSdk 36 / compileSdk 36
+- GradleDaemon 清理：构建后检出 1 个命令行含 GradleDaemon 的 java 进程（PID 126968，完整命令行含 org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.14，核实后仅结束该进程）；结束后 java 进程计数 0，随后才启动模拟器（04:02:29 launch，errcode 0）
+- 证据：01_flutter_build.log（完整构建日志）

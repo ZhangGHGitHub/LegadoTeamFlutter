@@ -1,0 +1,4 @@
+[1014,156] click=True desc='搜索结果过滤' text='' cls=Button
+[540,646] click=False desc='结果 2 · 进度 1/1' text='' cls=View
+[540,1065] click=True desc='QA-BODYJS-OK测试书一&#10;1&#10;QA作者甲' text='' cls=ImageView
+[540,1428] click=True desc='QA-BODYJS-OK测试书二&#10;1&#10;QA作者乙' text='' cls=ImageView

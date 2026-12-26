@@ -1,0 +1,43 @@
+# A 项：「QA网络-WebView脚本页」书源搜索 QA ×3 次（2.0.524，修复项「应用内浏览器加载页面取不到内容」验证）
+# 入口：书源管理 → WebView脚本页 行（y=963）→ 更多菜单(972,963) → 搜索(540,1452)（搜索范围自动限定本源）
+# 搜索方式：点输入框(570,468) → input text QA → keyevent 66（IME 回车）提交
+# 重搜方式：点输入框清除按钮(912,468) → 重新输入 QA → 回车
+#   （注：输入框无焦点时直接按回车不触发新搜索——run2 首次尝试未产生新站点请求，
+#     改用清除重输后成功；属应用正常交互行为，非缺陷，如实记录。）
+
+== Run 1 ==
+提交：04:09:22（SUBMIT_AT）
+首轮轮询 04:09:26（~4s）：「结果 2 · 进度 1/1」
+  WebView渲染书一·QA / QA作者甲；WebView渲染书二·QA / QA作者乙
+站点日志：[04:09:23] GET /webjs/search?q=QA HTTP/1.1 200 + [04:09:23] GET /favicon.ico 404
+  （favicon 404 为 WebView/Chromium 加载页面特征 → 页面确以应用内浏览器加载）
+截图：07_webview_search1_result.png
+
+== Run 2 ==
+提交：04:10:24（清除→重输→回车；首次无焦点回车未触发，站点请求数未变）
+轮询 04:10:28：站点请求数 1→2（新 GET /webjs/search?q=QA 200 + favicon 404）；「结果 2 · 进度 1/1」同 Run 1
+截图：08_webview_search2_result.png
+
+== Run 3 ==
+提交：04:10:31
+轮询 04:10:35：站点请求数 2→3（新 GET /webjs/search?q=QA 200 + favicon 404）；「结果 2 · 进度 1/1」同 Run 1
+截图：09_webview_search3_result.png
+
+== 站点日志 webjs 全量行 ==
+[04:09:23] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[04:10:24] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[04:10:31] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+
+== 判定 ==
+3/3 次均返回 README 预期的「WebView渲染书一/二·QA」两本（普通 HTTP 直接请求该页拿不到内容，
+结果出现即证明 WebView+webJs 路径生效）。对照 2.0.523：两次搜索均 0 结果、调试日志停在
+「开始解析搜索页」35s+（当时判 FAIL）→ 本版修复生效。**A 项 PASS**。
+
+== 附加探针：详情级（README 本源完整预期「书二详情显示脚本渲染的书名/作者/简介，目录可进」）==
+点结果「WebView渲染书二·QA」(540,1428) → 5s 后 dump（12_webview_book2_detail_dump.txt）：
+  书名「WebView渲染书二·QA」、作者「QA作者乙」、来源「QA网络-WebView脚本页」、
+  简介「本页书名/作者/简介由脚本渲染，须经 WebView 与 webJs 才能取到。」（脚本渲染内容）、共 1 章
+站点日志：[04:10:43] GET /webjs/book1 200 + favicon 404（详情页经 WebView 加载）；
+          [04:10:45] GET /toc/2.html 200（目录抓取正常，「目录可进」达成）
+书二 href 内嵌 URL 选项（单引号属性包裹 JSON，README 已知边界 2）在详情路径解析正确。
+截图：11_webview_book2_detail_probe.png

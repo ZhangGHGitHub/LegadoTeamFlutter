@@ -1,0 +1,16 @@
+[900,168] click=False desc='搜索' text='' cls=View
+[900,168] click=True desc='' text='' cls=Button
+[1020,168] click=True desc='更多' text='' cls=Button
+[102,492] click=True desc='全部&#10;Tab 1 of 3' text='' cls=View
+[218,492] click=True desc='qa524B&#10;Tab 2 of 3' text='' cls=View
+[365,492] click=True desc='qa524A&#10;Tab 3 of 3' text='' cls=View
+[132,340] click=False desc='书架' text='' cls=View
+[188,817] click=True desc='1' text='' cls=ImageView
+[188,1107] click=True desc='QA测试书一' text='' cls=View
+[540,817] click=True desc='' text='' cls=ImageView
+[540,1107] click=True desc='QA测试书二' text='' cls=View
+[108,1800] click=True desc='首页&#10;Tab 1 of 5' text='' cls=Button
+[324,1800] click=True desc='书架&#10;Tab 2 of 5' text='' cls=Button
+[540,1800] click=True desc='发现&#10;Tab 3 of 5' text='' cls=Button
+[756,1800] click=True desc='订阅&#10;Tab 4 of 5' text='' cls=Button
+[972,1800] click=True desc='我的&#10;Tab 5 of 5' text='' cls=Button

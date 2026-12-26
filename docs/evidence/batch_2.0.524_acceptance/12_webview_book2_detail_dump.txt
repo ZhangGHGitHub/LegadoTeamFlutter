@@ -1,0 +1,18 @@
+[84,156] click=True desc='Back' text='' cls=Button
+[900,156] click=True desc='分享' text='' cls=Button
+[1020,156] click=True desc='更多' text='' cls=Button
+[204,744] click=True desc='' text='' cls=ImageView
+[730,660] click=True desc='WebView渲染书二·QA' text='' cls=View
+[555,819] click=True desc='QA作者乙' text='' cls=View
+[685,900] click=True desc='来源：QA网络-WebView脚本页' text='' cls=View
+[935,900] click=True desc='换源' text='' cls=View
+[153,1135] click=True desc='加书架' text='' cls=View
+[411,1135] click=True desc='查看目录' text='' cls=View
+[669,1135] click=True desc='书源' text='' cls=View
+[927,1135] click=True desc='阅读记录' text='' cls=View
+[339,1293] click=False desc='在读 · 第1章 QA正文标记三' text='' cls=View
+[96,1392] click=False desc='共 1 章' text='' cls=View
+[182,1392] click=False desc='|' text='' cls=View
+[247,1392] click=False desc='未读' text='' cls=View
+[540,1551] click=False desc='本页书名/作者/简介由脚本渲染，须经 WebView 与 webJs 才能取到。' text='' cls=View
+[887,1788] click=True desc='阅读' text='' cls=Button

@@ -1,0 +1,14 @@
+[84,156] click=True desc='Back' text='' cls=Button
+[900,156] click=True desc='分享' text='' cls=Button
+[1020,156] click=True desc='更多' text='' cls=Button
+[204,744] click=True desc='' text='' cls=ImageView
+[643,660] click=True desc='QA测试书一' text='' cls=View
+[555,767] click=True desc='QA作者甲' text='' cls=View
+[685,848] click=True desc='来源：QA网络-dnsIp自定义解析' text='' cls=View
+[935,848] click=True desc='换源' text='' cls=View
+[153,1135] click=True desc='加书架' text='' cls=View
+[411,1135] click=True desc='查看目录' text='' cls=View
+[669,1135] click=True desc='书源' text='' cls=View
+[927,1135] click=True desc='阅读记录' text='' cls=View
+[142,1311] click=False desc='暂无章节' text='' cls=View
+[887,1788] click=True desc='阅读' text='' cls=Button

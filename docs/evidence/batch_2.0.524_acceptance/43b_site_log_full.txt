@@ -1,0 +1,97 @@
+# 测试网站完整日志存档（2.0.524 验收全程，宿主机时钟）
+# 来源：C:\Users\admin\AppData\Local\Temp\qa_helper\site_524.log（进程已停止，缓冲全部落盘）
+# 服务：python scripts/booksource_test_site/test_site_server.py --port 18931（04:08 启动，清理阶段停止）
+# 说明：本日志为 A/B/C/D/E 各项「站点日志关键行」引用的原始出处；
+#       04:29:05 与 04:33:38 之间无条目 = D-8 的 U7(04:29:38, 3ms) 未发网络请求的确证（见证据 38 三点五节）。
+
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[04:07:59] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[04:08:02] 127.0.0.1 "GET / HTTP/1.0" 200 -
+[QA-SITE 04:08:04] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[04:08:04] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[QA-SITE 04:08:35] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[04:08:35] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[04:09:23] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[04:09:23] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[04:10:24] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[04:10:24] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[04:10:31] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[04:10:31] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[04:10:43] 127.0.0.1 "GET /webjs/book1 HTTP/1.1" 200 -
+[04:10:44] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[04:10:45] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:11:52] 127.0.0.1 "GET /search/bodyjs?q=QA HTTP/1.1" 200 -
+[04:12:06] 127.0.0.1 "GET /flaky/reset HTTP/1.1" 200 -
+[04:12:17] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:12:25] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:12:25] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[QA-SITE 04:12:25] FLAKY /jsapi/flaky-text 第 1 次请求 -> 503
+[04:12:25] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 503 -
+[04:12:26] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[04:12:26] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:12:26] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:12:26] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:13:15] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[04:13:17] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[04:16:00] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /jsapi/gbk-text HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /jsapi/flaky-text HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /jsapi/echo HTTP/1.1" 200 -
+[04:16:07] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:16:48] 127.0.0.1 "GET /flaky/reset HTTP/1.1" 200 -
+[QA-SITE 04:17:00] FLAKY /flaky/search/2 第 1 次请求 -> 503
+[04:17:00] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[QA-SITE 04:17:00] FLAKY /flaky/search/2 第 2 次请求 -> 503
+[04:17:00] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[QA-SITE 04:17:00] FLAKY /flaky/search/2 请求 -> 200（失败次数已用尽）
+[04:17:00] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 200 -
+[04:17:55] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[04:18:08] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[04:18:28] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[QA-SITE 04:19:22] PROXY-MODE method=GET target=http://qa-proxy-target.invalid:18931/echo/headers?q=QA
+[QA-SITE 04:19:22] PROXY-MODE loopback -> 本站: /echo/headers?q=QA
+[04:19:22] 127.0.0.1 "GET http://qa-proxy-target.invalid:18931/echo/headers?q=QA HTTP/1.1" 200 -
+[QA-SITE 04:19:44] SLOW /slow/6 等待 6.0 秒后响应
+[04:19:50] 127.0.0.1 "GET /slow/6?q=QA HTTP/1.1" 200 -
+[04:20:14] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:20:33] 127.0.0.1 "GET /search/gbk?q=QA HTTP/1.1" 200 -
+[04:20:51] 127.0.0.1 "GET /search/gbk-bare?q=QA HTTP/1.1" 200 -
+[04:21:32] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:21:38] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:21:38] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:22:05] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:22:05] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:25:28] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:25:28] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:25:28] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:25:28] 127.0.0.1 "GET /chapter/3.html HTTP/1.1" 200 -
+[04:26:10] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:26:33] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:26:50] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:27:11] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:27:47] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:29:05] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:33:38] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:33:45] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:33:45] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:33:51] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:33:57] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:33:57] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[04:33:57] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[04:35:06] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:35:06] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:35:30] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:35:39] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:35:39] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
