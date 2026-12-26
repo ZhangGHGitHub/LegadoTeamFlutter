@@ -107,19 +107,31 @@ extension _BookInfoLoad on _BookInfoScreenState {
       final dbBook = url.isEmpty ? null : await api.getBook(url);
       // [幽灵书修复 | 20261227] 书已删除但路由仍带旧 Book 对象进详情页
       // （如管理页删除后点按书架残留入口，验收 523 报告九-1）：DB 已无
-      // 记录而书架内存态仍列着这本书 → 判定为已删除。不得继续走下方
+      // 记录而书架内存态仍列着这本书 → 疑似已删除。不得继续走下方
       // 「回退路由旧对象」渲染删除前数据（旧书名/简介 + 「加书架」按钮
       // 会误导用户把已删书重新插回），提示「书籍不存在」并返回上一页。
       // 两类「未在架」不命中本分支：① 搜索/发现入口的在线书（不在书架
       // 列表，保持既有兜底渲染）；② 经本页「移出书架」移除的书（书架
       // 状态已同步移除，停留详情页显示「加书架」为既有行为）。
+      //
+      // [误判修复 | 20261227] getBook 返回空也可能另有原因（接口异常
+      // 等），不得立即判定已删除（CI main_detail_pane_test 宽屏详情
+      // pane 曾被误判关闭）：先刷新书架数据源一次再复核——刷新后书架
+      // 已无此书才判定为已删除；仍列着则按修改前方式用路由对象兜底
+      // 渲染，不提示、不返回。
       if (dbBook == null && widget.book != null) {
         final stillListedOnShelf = ref
             .read(bookshelfNotifierProvider)
             .books
             .any((b) => b.bookUrl == url);
         if (stillListedOnShelf) {
-          if (mounted) {
+          await ref.read(bookshelfNotifierProvider.notifier).refresh();
+          if (!mounted) return;
+          final deleted = !ref
+              .read(bookshelfNotifierProvider)
+              .books
+              .any((b) => b.bookUrl == url);
+          if (deleted) {
             // [同步修复 | 20261227] 先置终端错误态（沿用上方
             // missingBookParams 的 ErrorView 做法），再提示并返回：
             // 即使 maybePop 未成功（如本页是栈中唯一页面），页面也不会
@@ -133,8 +145,10 @@ extension _BookInfoLoad on _BookInfoScreenState {
               SnackBar(content: Text(AppStrings.bookNotExist)),
             );
             Navigator.maybePop(context);
+            return;
           }
-          return;
+          // 刷新后书架仍列着此书：getBook 返回空另有原因，不按已删除
+          // 处理，落到下方「回退路由旧对象」继续渲染。
         }
       }
       // [同步修复 | 20261227] 纯 url 深链入口（路由 String 参数兼容分支，
