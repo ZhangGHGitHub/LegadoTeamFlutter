@@ -523,11 +523,22 @@ class BookOpenUtils {
   /// - refresh=true（U7 进入刷新）：更新式合并——刷新非空值覆盖现有字段
   ///   （对齐原版 analyzeBookInfo 覆盖语义，刷新 kind 评分/分类/完结态、字数、
   ///   最新章等陈旧值）；刷新值为空时保留现有值（不用空覆盖）。
+  ///   **例外：书名/作者受 canReName 门控保护**（见 [source] 参数说明）。
   /// - [换源后刷新守卫 | 2026-09-18 | 台账 P2-8] 根因修复后（进入刷新取址已
   ///   走 [bookFetchUrl]，即当前书源详情页），守卫降级为纵深防御：正常书籍页
   ///   解析必得书名（ruleBookInfo.name）；name 缺失即视为「未解析到书籍页」，
   ///   本次刷新整体跳过——宁可保留旧值，也不用错页结果覆盖。
-  static Book mergeWebInfo(Book book, String infoJson, {bool refresh = false}) {
+  ///
+  /// [source] 当前书源（refresh=true 时传入）：提供书籍详情规则
+  /// `ruleBookInfo.canReName` 供书名/作者覆盖门控判定（对齐原版
+  /// `BookInfo.kt` 的 `mCanReName` 语义，见 refresh 分支内注释）。
+  /// refresh=false 分支不读该规则（首屏补全本就不覆盖非空本地值）。
+  static Book mergeWebInfo(
+    Book book,
+    String infoJson, {
+    bool refresh = false,
+    BookSource? source,
+  }) {
     final decoded = jsonDecode(infoJson);
     if (decoded is! Map) return book;
     String? pick(String key) {
@@ -538,6 +549,19 @@ class BookOpenUtils {
     if (refresh) {
       final freshName = pick('name');
       if (freshName == null) return book;
+      // [fix 20261227 | 对齐原版 BookInfo.kt canReName 门控] 书名/作者不再
+      // 无条件用书源解析值覆盖（否则用户手动改的书名/作者会被后台刷新
+      // 改回）。原版语义（BookInfo.kt L65-79）：
+      //   mCanReName = 调用方允许改名 && 书源规则 canReName 已配置；
+      //   书名/作者仅当「解析值非空 && (mCanReName || 本地值为空)」才覆盖。
+      // 本路径（webbookInfo）在 Rust 侧恒按「调用方允许」处理，故此处只查
+      // 书源规则：`ruleBookInfo.canReName` 与原版一致**只查是否配置（非
+      // 空白），不求值**——配置了即允许覆盖；未配置时本地已有值保留
+      // （保护手动修改），本地为空才补全。source 为 null（书源未找到）按
+      // 未配置保守处理。其余字段（封面/简介/字数/最新章/分类/tocUrl 等）
+      // 维持原版「解析值非空即覆盖」语义，不受门控影响。
+      final ruleCanReName = source?.ruleBookInfo?.canReName;
+      final canReName = ruleCanReName != null && ruleCanReName.trim().isNotEmpty;
       final freshCover = pick('cover_url');
       final freshIntro = pick('intro');
       final freshWord = pick('word_count');
@@ -560,8 +584,10 @@ class BookOpenUtils {
         wordCount: freshWord ?? book.wordCount,
         latestChapterTitle: freshLast ?? book.latestChapterTitle,
         kind: freshKind ?? book.kind,
-        name: freshName,
-        author: freshAuthor ?? book.author,
+        name: (canReName || book.name.isEmpty) ? freshName : book.name,
+        author: (canReName || book.author.isEmpty)
+            ? (freshAuthor ?? book.author)
+            : book.author,
         bookType: mergeBookType(book.bookType, freshType),
         downloadUrls: freshUrls != null
             ? jsonEncode(freshUrls)

@@ -29,9 +29,11 @@ extension _BookInfoLoad on _BookInfoScreenState {
 
   /// [审查 P2-3] 详情刷新隐式改名时登记旧名别名
   ///
-  /// `mergeWebInfo(refresh: true)` 会用书源元数据覆盖 `name/author`；这类
-  /// 非用户显式改名同样会让 readRecord/bookmarks 的「书名+作者」反查失配。
-  /// 更新前登记「旧书名+旧作者 → bookUrl」，返回是否发生改名。
+  /// `mergeWebInfo(refresh: true)` 可能按书源 `ruleBookInfo.canReName` 规则
+  /// 覆盖 `name/author`（规则已配置即允许覆盖；本地值为空也会补全，见
+  /// [fix 20261227] 门控注释）；这类非用户显式改名同样会让
+  /// readRecord/bookmarks 的「书名+作者」反查失配。更新前登记「旧书名+
+  /// 旧作者 → bookUrl」，返回是否发生改名。
   Future<bool> _recordRenameAlias(Book before, Book after) async {
     if (before.name == after.name && before.author == after.author) {
       return false;
@@ -50,6 +52,20 @@ extension _BookInfoLoad on _BookInfoScreenState {
       await ref.read(privacyContentProvider.notifier).refresh();
     } catch (e) {
       debugPrint('[隐私] 详情改名后刷新隐私快照失败（下次加载生效）：$e');
+    }
+  }
+
+  /// [fix 20261227] 详情后台刷新/补全回写 DB 后通知书架通知器刷新
+  /// （沿用编辑页 `_save` 与书架管理页的既有做法）。否则回写的
+  /// 字数/最新章/分类等变更不会反映到书架 UI，书架与 DB 短暂不一致
+  /// （重启后才对齐）。通知失败只记日志（不阻断落库主流程）；页面已
+  /// 卸载时跳过（ConsumerState 的 ref 卸载后不可用）。
+  Future<void> _notifyBookshelfAfterUpdate() async {
+    if (!mounted) return;
+    try {
+      await ref.read(bookshelfNotifierProvider.notifier).refresh();
+    } catch (e) {
+      debugPrint('[BookInfo] 详情回写后刷新书架失败（书架下次刷新生效）：$e');
     }
   }
 
@@ -332,6 +348,9 @@ extension _BookInfoLoad on _BookInfoScreenState {
               final renamed = await _recordRenameAlias(book, b);
               await api.updateBook(b);
               if (renamed) await _refreshPrivacyAfterRename();
+              // [fix 20261227] 回写 DB 后通知书架刷新，避免书架 UI 与
+              // DB 短暂不一致（沿用编辑页 _save 的既有做法）。
+              await _notifyBookshelfAfterUpdate();
             } catch (e) {
               debugPrint('更新书籍元数据失败: $e');
             }
@@ -356,6 +375,10 @@ extension _BookInfoLoad on _BookInfoScreenState {
         // 时保留原值（不用空覆盖）；不阻塞首屏（DB 缓存已上屏），刷新回写后
         // 聚合行「评分 · 分类 · N章 · 字数 · 完结态」完整渲染（缺项由聚合行省略）；
         // 失败则保留现有字段，不影响已上屏内容。
+        // [fix 20261227 | 对齐原版 BookInfo.kt canReName 门控] 书名/作者例外：
+        // 仅书源规则 ruleBookInfo.canReName 已配置（只查非空、不求值）或本地
+        // 值为空时才用书源解析值覆盖，否则保留本地值——保护用户手动修改的
+        // 书名/作者不被后台刷新改回（门控实现在 mergeWebInfo 内，source 传入）。
         var b = book;
         final sourceJson = jsonEncode(source.toJson());
         if (mounted) setState(() => _networkLoading = true);
@@ -369,7 +392,12 @@ extension _BookInfoLoad on _BookInfoScreenState {
             BookOpenUtils.bookFetchUrl(b),
           );
           debugPrint('[BookInfo] U7 后台 info 刷新 ${tInfo.elapsedMilliseconds}ms');
-          b = BookOpenUtils.mergeWebInfo(b, infoJson, refresh: true);
+          b = BookOpenUtils.mergeWebInfo(
+            b,
+            infoJson,
+            refresh: true,
+            source: source,
+          );
           // 已入库书：刷新字段回写 DB（对标原版 bookDao.replace / inBookshelf
           // update）；未入库仅展示不落库（对齐原版 loadChapter !inBookshelf）
           if (inShelf) {
@@ -377,6 +405,9 @@ extension _BookInfoLoad on _BookInfoScreenState {
               final renamed = await _recordRenameAlias(book, b);
               await api.updateBook(b);
               if (renamed) await _refreshPrivacyAfterRename();
+              // [fix 20261227] 回写 DB 后通知书架刷新，避免书架 UI 与
+              // DB 短暂不一致（沿用编辑页 _save 的既有做法）。
+              await _notifyBookshelfAfterUpdate();
             } catch (e) {
               debugPrint('U7 刷新落库失败: $e');
             }

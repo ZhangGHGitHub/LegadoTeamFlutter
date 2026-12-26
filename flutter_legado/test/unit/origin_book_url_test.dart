@@ -42,6 +42,14 @@ void main() {
     );
   }
 
+  /// [fix 20261227] 配置了「允许改名」规则的书源（ruleBookInfo.canReName
+  /// 非空）：mergeWebInfo refresh=true 门控放行书名/作者覆盖
+  final renameAllowedSource = BookSource(
+    bookSourceUrl: 'https://old.example.com',
+    bookSourceName: '测试书源',
+    ruleBookInfo: const BookInfoRule(canReName: '@js\nname'),
+  );
+
   /// WebBookInfo 的 FFI 返回为 snake_case（name/author/cover_url/intro/
   /// word_count/last_chapter/toc_url/kind）
   String webInfoJson({
@@ -105,10 +113,14 @@ void main() {
         tocUrl: 'https://old.example.com/book/1/toc', // 旧值（换源前残留）
         intro: '旧简介',
       );
+      // [fix 20261227] 书名/作者受 canReName 门控：本用例聚焦换源取址与
+      // 陈旧字段覆盖，传入配置了「允许改名」规则的书源保持原断言语义
+      // （门控本身的用例见 book_info_rename_guard_test.dart）。
       final merged = BookOpenUtils.mergeWebInfo(
         book,
         webInfoJson(),
         refresh: true,
+        source: renameAllowedSource,
       );
       // 覆盖式合并：新值覆盖全部字段，含把换源前残留的 tocUrl 刷正
       expect(merged.name, '新书名');
