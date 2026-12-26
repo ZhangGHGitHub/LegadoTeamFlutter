@@ -7,15 +7,30 @@ part of 'mock_book_api.dart';
 mixin MockBookApiSearchRss on MockBookApiStore implements BookApi {
   // ========== 搜索操作 ==========
 
+  /// 解析本次搜索参与的书源集合（对齐 Rust `load_search_sources`）
+  ///
+  /// 仅在**已启用**书源中选取：`sourceUrls` 为 null/空 → 全部启用源；
+  /// 非空 → 取与列表交集（禁用源 / 不存在源不参与，对齐 Rust 先
+  /// `list_enabled_sources` 再过滤的口径）。
+  List<BookSource> _selectMockSearchSources(List<String>? sourceUrls) {
+    final enabled = _sources.where((s) => s.enabled).toList();
+    if (sourceUrls == null || sourceUrls.isEmpty) return enabled;
+    final wanted = sourceUrls.toSet();
+    return enabled.where((s) => wanted.contains(s.bookSourceUrl)).toList();
+  }
+
   @override
   Future<List<SearchResult>> searchBooks(
     String keyword, {
     List<String>? sourceUrls,
   }) async {
-    // 固定返回 5 条结果（模拟多源聚合搜索）
-    const mockSourceNames = ['消消乐听书', '笔趣阁', '起点中文网'];
+    // 对齐 Rust `search_books`：无可用书源（含 sourceUrls 均无效/被禁用）
+    // 返回空列表（不抛错）；结果按选中书源轮转生成 5 条。
+    final selected = _selectMockSearchSources(sourceUrls);
+    if (selected.isEmpty) return const <SearchResult>[];
     return List.generate(5, (i) {
-      final srcName = mockSourceNames[i % mockSourceNames.length];
+      final source = selected[i % selected.length];
+      final srcName = source.bookSourceName;
       return SearchResult(
         sourceName: srcName,
         book: Book(
@@ -26,7 +41,7 @@ mixin MockBookApiSearchRss on MockBookApiStore implements BookApi {
               'https://www.biquge.com.cn/files/article/image/${i + 1}.jpg',
           intro: '这是搜索"$keyword"的第${i + 1}条结果简介。',
           latestChapterTitle: '最新章节',
-          origin: 'https://www.kaixin7days.com',
+          origin: source.bookSourceUrl,
           originName: srcName,
         ),
       );
@@ -64,49 +79,60 @@ mixin MockBookApiSearchRss on MockBookApiStore implements BookApi {
     );
   }
 
+  /// Mock 搜索分页夹具：第 1/2 页有结果，第 3 页起为空（用于验证末页
+  /// `has_more=false`；Rust 侧 `has_more` 为「本页任一已推送批次非空」的
+  /// 累积值，见 `search.rs::run_multi_stream` 与契约 §2.4）。
+  static const int _mockSearchMaxPage = 2;
+
   @override
   Stream<Map<String, dynamic>> searchMultiStream(
     String query, {
     List<String>? sourceUrls,
     int page = 1,
   }) async* {
-    const srcNames = ['消消乐听书', '笔趣阁', '起点中文网'];
-    const srcUrls = [
-      'https://www.kaixin7days.com',
-      'https://www.biquge.com.cn',
-      'https://www.qidian.com',
-    ];
-    final total = srcNames.length;
+    // 对齐 Rust `run_multi_stream`：书源加载为空时流直接结束（不推批次）；
+    // sourceUrls 仅在启用书源内过滤（load_search_sources 语义）。
+    final selected = _selectMockSearchSources(sourceUrls);
+    if (selected.isEmpty) return;
+    final pageNo = page < 1 ? 1 : page;
+    final hasResults = pageNo <= _mockSearchMaxPage;
+    final total = selected.length;
+    var hasMoreAcc = false;
     for (var i = 0; i < total; i++) {
       // 模拟逐源完成的渐进推送
       await Future<void>.delayed(const Duration(milliseconds: 120));
+      final source = selected[i];
+      final books = hasResults
+          ? List.generate(
+              2,
+              (j) => {
+                'origin': source.bookSourceUrl,
+                'originName': source.bookSourceName,
+                // 源级 BookType（对齐原版 getBookType：text=8/audio=32）
+                'type': source.bookSourceType == 1 ? 32 : 8,
+                'name': '$query 相关书籍${i * 2 + j + 1}',
+                'author': '作者${i * 2 + j + 1}',
+                'bookUrl': 'mock://search/$query/${i}_$j',
+                'kind': source.bookSourceType == 1 ? '都市,轻松' : '玄幻,热血',
+                'wordCount': '${(i * 2 + j + 1) * 12}万字',
+                'latestChapterTitle': '最新章节',
+                'intro': '渐进搜索“$query”的结果。',
+                'coverUrl': null,
+              },
+            )
+          : const <Map<String, dynamic>>[];
+      // has_more 累积语义：任一已推送批次非空即 true（空页/全空批次恒 false）
+      if (books.isNotEmpty) hasMoreAcc = true;
       yield {
         'source_index': i,
-        'source_url': srcUrls[i],
-        'source_name': srcNames[i],
-        'books': List.generate(
-          2,
-          (j) => {
-            'origin': srcUrls[i],
-            'originName': srcNames[i],
-            // 源级 BookType（对齐原版 getBookType：text=8/audio=32）
-            'type': i == 0 ? 32 : 8,
-            'name': '$query 相关书籍${i * 2 + j + 1}',
-            'author': '作者${i * 2 + j + 1}',
-            'bookUrl': 'mock://search/$query/${i}_$j',
-            'kind': i == 0 ? '都市,轻松' : '玄幻,热血',
-            'wordCount': '${(i * 2 + j + 1) * 12}万字',
-            'latestChapterTitle': '最新章节',
-            'intro': '渐进搜索“$query”的结果。',
-            'coverUrl': null,
-          },
-        ),
+        'source_url': source.bookSourceUrl,
+        'source_name': source.bookSourceName,
+        'books': books,
         'error': null,
         'finished_count': i + 1,
         'total_count': total,
         'is_last': i == total - 1,
-        // 批次B G-B-02：Mock 批次恒有下一页（非末批语义），与 Rust has_more 累积值对齐
-        'has_more': true,
+        'has_more': hasMoreAcc,
       };
     }
   }

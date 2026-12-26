@@ -169,49 +169,284 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
 
   // ========== 阅读器操作 ==========
 
-  @override
-  Future<List<BookChapter>> getChapters(String bookUrl) async =>
-      (await getChaptersWithMeta(bookUrl)).chapters;
+  static const List<String> _localBookExtensions = [
+    '.epub',
+    '.txt',
+    '.text',
+    '.mobi',
+    '.azw',
+    '.azw3',
+    '.pdf',
+    '.cbz',
+  ];
 
-  /// 获取章节列表 + 规则使用情况（Mock 形状对齐 Rust，批43b P2-1）
-  ///
-  /// Mock 无真实解析引擎：以「有章节 + 书行 `tocUrl` 非空白」近似
-  /// `usedCustomRule=true`；「规则未命中回退」由调用方/测试注入
-  /// [TocRuleReloadResult] 覆盖，不在此模拟。
-  @override
-  Future<ChapterListMeta> getChaptersWithMeta(String bookUrl) async {
-    await _ensureBooksLoaded();
-    final chapters = _chaptersCache[bookUrl] ?? <BookChapter>[];
-    Book? book;
+  /// 是否本地书 URL（对齐 Rust `reader::is_local_book` 的后缀白名单）
+  bool _isLocalBookUrl(String bookUrl) {
+    final lower = bookUrl.toLowerCase();
+    return _localBookExtensions.any(lower.endsWith);
+  }
+
+  bool _isLocalTxtUrl(String bookUrl) {
+    final lower = bookUrl.toLowerCase();
+    return lower.endsWith('.txt') || lower.endsWith('.text');
+  }
+
+  /// `file://` URL 还原为本地路径（其它形态原样返回）
+  String _localPathOf(String bookUrl) {
+    if (!bookUrl.startsWith('file://')) return bookUrl;
+    try {
+      return Uri.parse(bookUrl).toFilePath();
+    } catch (_) {
+      return bookUrl.substring('file://'.length);
+    }
+  }
+
+  Book? _findMockBook(String bookUrl) {
     for (final candidate in _books) {
-      if (candidate.bookUrl == bookUrl) {
-        book = candidate;
-        break;
+      if (candidate.bookUrl == bookUrl) return candidate;
+    }
+    return null;
+  }
+
+  /// 本地 TXT 目录规则是否「可用」（语法可编译）
+  bool _hasValidCustomTocRule(Book book) {
+    final rule = txtTocRuleRuleOf(book.tocUrl);
+    if (rule == null) return false;
+    try {
+      RegExp(rule, multiLine: true);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// 按书籍章节数生成懒解析目录（Mock 无真实文件时的确定性兜底）
+  List<BookChapter> _generateLazyChapters(Book book) {
+    final total = book.totalChapterNum;
+    final count = total <= 0 ? 10 : (total > 10 ? 10 : total);
+    return List.generate(
+      count,
+      (i) => BookChapter(
+        title: '第${i + 1}章',
+        bookUrl: book.bookUrl,
+        url: 'mock://chapter/${book.bookUrl}/$i',
+        index: i,
+        start: i * 2000,
+        end: (i + 1) * 2000,
+      ),
+    );
+  }
+
+  /// 为懒解析目录补全 Mock 正文（仅在缺失时生成，不覆盖已保存正文）
+  void _fillMockContentForChapters(Book book, List<BookChapter> chapters) {
+    final contents = _contentCache.putIfAbsent(
+      book.bookUrl,
+      () => <int, String>{},
+    );
+    for (final chapter in chapters) {
+      contents.putIfAbsent(
+        chapter.index,
+        () => _generateMockContent(book, chapter.index),
+      );
+    }
+  }
+
+  /// 解析真实本地 TXT 文件内容为目录（支持显式目录规则 + 内置默认正则 +
+  /// 长度分章兜底），返回目录与本次是否命中显式规则
+  ({List<BookChapter> chapters, bool usedCustomRule}) _parseLocalTxtFile(
+    Book book,
+    String content,
+  ) {
+    final ruleText = txtTocRuleRuleOf(book.tocUrl);
+    final matches = <RegExpMatch>[];
+    var usedCustomRule = false;
+    if (ruleText != null) {
+      try {
+        final regex = RegExp(ruleText, multiLine: true);
+        final found = regex
+            .allMatches(content)
+            .where((m) => m.start != m.end)
+            .toList();
+        if (found.isNotEmpty) {
+          matches.addAll(found);
+          usedCustomRule = true;
+        }
+      } on FormatException {
+        // 非法规则回退内置默认（usedCustomRule=false）
       }
     }
-    final usedCustomRule =
-        chapters.isNotEmpty && (book?.tocUrl.trim().isNotEmpty ?? false);
+    if (matches.isEmpty) {
+      final defaultRegex = RegExp(
+        r'^[ \t]*第[0-9零一二三四五六七八九十百千万两]+[章节回卷].*$',
+        multiLine: true,
+      );
+      matches.addAll(
+        defaultRegex.allMatches(content).where((m) => m.start != m.end),
+      );
+    }
+    final chapters = <BookChapter>[];
+    final contents = <int, String>{};
+    if (matches.isNotEmpty) {
+      for (var i = 0; i < matches.length; i++) {
+        final start = matches[i].start;
+        final end = i + 1 < matches.length
+            ? matches[i + 1].start
+            : content.length;
+        final title = matches[i].group(0)?.trim() ?? '';
+        chapters.add(
+          BookChapter(
+            title: title.isEmpty ? '第${i + 1}章' : title,
+            bookUrl: book.bookUrl,
+            url: 'mock://chapter/${book.bookUrl}/$i',
+            index: i,
+            start: start,
+            end: end,
+          ),
+        );
+        contents[i] = content.substring(start, end);
+      }
+    } else if (content.trim().isNotEmpty) {
+      // 长度分章兜底（默认 3000 字，与 Rust 缺省档位一致）
+      const maxLength = 3000;
+      var index = 0;
+      for (var offset = 0; offset < content.length; offset += maxLength) {
+        final end = offset + maxLength < content.length
+            ? offset + maxLength
+            : content.length;
+        chapters.add(
+          BookChapter(
+            title: '第${index + 1}章',
+            bookUrl: book.bookUrl,
+            url: 'mock://chapter/${book.bookUrl}/$index',
+            index: index,
+            start: offset,
+            end: end,
+          ),
+        );
+        contents[index] = content.substring(offset, end);
+        index++;
+      }
+    }
+    _contentCache
+        .putIfAbsent(book.bookUrl, () => <int, String>{})
+        .addAll(contents);
     return (chapters: chapters, usedCustomRule: usedCustomRule);
   }
 
   @override
-  Future<String> getChapterContent(String bookUrl, int chapterIndex) async {
+  Future<List<BookChapter>> getChapters(String bookUrl) async =>
+      (await getChaptersWithMeta(bookUrl)).chapters;
+
+  /// 获取章节列表 + 规则使用情况（批5 对齐 Rust `reader::get_chapters`）
+  ///
+  /// - 缓存命中（`_chaptersCache` 已有目录）直接返回，`usedCustomRule=false`
+  ///   （对齐 Rust「目录缓存命中恒 false」）；
+  /// - 缓存未命中且为本地书（后缀白名单）：首次触发懒解析并生成/缓存目录；
+  ///   TXT 优先读真实文件（支持显式规则 / 默认正则 / 长度分章），无真实文件
+  ///   时生成确定性 Mock 目录（见文件头已知偏差清单）；
+  /// - 在线书无目录缓存返回空列表、`usedCustomRule=false`（不抛错，对齐 Rust）。
+  @override
+  Future<ChapterListMeta> getChaptersWithMeta(String bookUrl) async {
     await _ensureBooksLoaded();
-    return _contentCache[bookUrl]?[chapterIndex] ?? '（暂无内容）';
+    final cached = _chaptersCache[bookUrl];
+    if (cached != null) {
+      return (chapters: cached, usedCustomRule: false);
+    }
+    final book = _findMockBook(bookUrl);
+    if (book == null || !_isLocalBookUrl(bookUrl)) {
+      return (chapters: const <BookChapter>[], usedCustomRule: false);
+    }
+    List<BookChapter> chapters;
+    var usedCustomRule = false;
+    if (_isLocalTxtUrl(bookUrl)) {
+      final file = File(_localPathOf(bookUrl));
+      if (await file.exists()) {
+        final bytes = await file.readAsBytes();
+        final text = utf8.decode(bytes, allowMalformed: true);
+        final parsed = _parseLocalTxtFile(book, text);
+        chapters = parsed.chapters;
+        usedCustomRule = parsed.usedCustomRule;
+      } else {
+        chapters = _generateLazyChapters(book);
+        usedCustomRule = _hasValidCustomTocRule(book);
+        _fillMockContentForChapters(book, chapters);
+      }
+    } else {
+      chapters = _generateLazyChapters(book);
+      _fillMockContentForChapters(book, chapters);
+    }
+    _chaptersCache[bookUrl] = chapters;
+    return (chapters: chapters, usedCustomRule: usedCustomRule);
+  }
+
+  /// 读取章节原始正文；章节不存在按 Rust `get_chapter_content_inner` 抛错
+  Future<String> _loadChapterRaw(String bookUrl, int chapterIndex) async {
+    await _ensureBooksLoaded();
+    final meta = await getChaptersWithMeta(bookUrl);
+    final exists = meta.chapters.any((c) => c.index == chapterIndex);
+    if (!exists) {
+      throw StateError('章节 $chapterIndex 不存在');
+    }
+    final cached = _contentCache[bookUrl]?[chapterIndex];
+    if (cached != null) return cached;
+    final book = _findMockBook(bookUrl);
+    final raw = book == null ? '' : _generateMockContent(book, chapterIndex);
+    _contentCache.putIfAbsent(bookUrl, () => <int, String>{})[chapterIndex] =
+        raw;
+    return raw;
+  }
+
+  /// 对原始正文应用启用中的替换规则（仅 `scopeContent` 规则；非法正则跳过）
+  ///
+  /// Mock 不执行 `@js:` 脚本替换，仅做字面量 / 正则替换（见文件头已知偏差
+  /// 清单）；用于区分 `getChapterContent`（净化）与 `getChapterContentRaw`。
+  String _applyMockReplaceRules(String raw) {
+    var out = raw;
+    final rules = List<ReplaceRule>.from(_replaceRules)
+      ..sort((a, b) {
+        final byOrder = a.order.compareTo(b.order);
+        return byOrder != 0 ? byOrder : a.id.compareTo(b.id);
+      });
+    for (final rule in rules) {
+      if (!rule.isEnabled || !rule.scopeContent) continue;
+      final pattern = rule.pattern;
+      if (pattern.isEmpty) continue;
+      final replacement = rule.replacement;
+      if (rule.isRegex) {
+        try {
+          final regex = RegExp(pattern, multiLine: true);
+          out = out.replaceAllMapped(regex, (match) {
+            var text = replacement;
+            for (var i = 1; i <= match.groupCount; i++) {
+              text = text.replaceAll('\$$i', match.group(i) ?? '');
+            }
+            return text;
+          });
+        } on FormatException {
+          continue;
+        }
+      } else {
+        out = out.replaceAll(pattern, replacement);
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<String> getChapterContent(String bookUrl, int chapterIndex) async {
+    final raw = await _loadChapterRaw(bookUrl, chapterIndex);
+    return _applyMockReplaceRules(raw);
   }
 
   @override
   Future<String> getChapterContentRaw(String bookUrl, int chapterIndex) async {
-    await _ensureBooksLoaded();
-    // Mock 层不区分净化/raw，返回同一份缓存内容
-    return _contentCache[bookUrl]?[chapterIndex] ?? '（暂无内容）';
+    return _loadChapterRaw(bookUrl, chapterIndex);
   }
 
   @override
   Future<String> getChapterContentFull(String bookUrl, int chapterIndex) async {
-    await _ensureBooksLoaded();
-    // Mock 层不区分本地/在线，统一返回缓存内容
-    return _contentCache[bookUrl]?[chapterIndex] ?? '（Mock 模式：章节内容）';
+    final raw = await _loadChapterRaw(bookUrl, chapterIndex);
+    return _applyMockReplaceRules(raw);
   }
 
   @override
@@ -225,6 +460,11 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
 
   // [Service-fix v2.0.3 | 2026-08-08] 写入/覆盖单章缓存正文（Mock：
   // 回写 _contentCache，后续 getChapterContent* 读到新内容） — QoderCN
+  /// 写入/覆盖单章缓存正文（批5 对齐 Rust `cache_api::save_chapter_content`）
+  ///
+  /// - 空/纯空白正文返回 `false`（不写入，对齐 Rust B-1）；
+  /// - 章节不存在抛错（Rust 章节表查询失败语义）；
+  /// - 成功写入 `_contentCache` 返回 `true`。
   @override
   Future<bool> saveChapterContent({
     required String bookUrl,
@@ -233,6 +473,12 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
     required String content,
   }) async {
     await _ensureBooksLoaded();
+    if (content.trim().isEmpty) return false;
+    final meta = await getChaptersWithMeta(bookUrl);
+    final exists = meta.chapters.any((c) => c.index == chapterIndex);
+    if (!exists) {
+      throw StateError('章节 $chapterIndex 不存在: $bookUrl');
+    }
     _contentCache.putIfAbsent(bookUrl, () => <int, String>{})[chapterIndex] =
         content;
     return true;
@@ -719,25 +965,288 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
 
   // ========== 备份操作 ==========
 
-  @override
-  Future<String> backup(String dirPath, {String? password}) async {
-    return '$dirPath/legado_backup_mock.json';
+  static const List<int> _zipLocalMagic = [0x50, 0x4B, 0x03, 0x04];
+  static const List<int> _zipEmptyMagic = [0x50, 0x4B, 0x05, 0x06];
+
+  bool _isZipBackupBytes(List<int> bytes) {
+    if (bytes.length < 4) return false;
+    bool match(List<int> magic) =>
+        bytes[0] == magic[0] &&
+        bytes[1] == magic[1] &&
+        bytes[2] == magic[2] &&
+        bytes[3] == magic[3];
+    return match(_zipLocalMagic) || match(_zipEmptyMagic);
   }
 
-  /// Mock 恢复：返回可注入的 [mockRestoreSummary]（默认无跳过配置）
+  /// 读取备份文件字节；不存在按 RustApi `restore`/`backupInspect` 同口径抛错
+  Future<List<int>> _readBackupBytes(String backupPath) async {
+    final file = File(backupPath);
+    if (!await file.exists()) {
+      throw Exception('Backup file not found: $backupPath');
+    }
+    return file.readAsBytes();
+  }
+
+  /// UTF-8 解码并剥除 BOM（非法 UTF-8 抛 FormatException）
+  String _decodeBackupText(List<int> bytes) {
+    final text = utf8.decode(bytes);
+    return text.startsWith('\uFEFF') ? text.substring(1) : text;
+  }
+
+  /// 解析 JSON 备份对象：非 `{` 开头 / 非法 JSON / 非对象均抛 FormatException
+  Map<String, dynamic> _parseJsonBackup(List<int> bytes) {
+    final text = _decodeBackupText(bytes);
+    final trimmed = text.trimLeft();
+    if (!trimmed.startsWith('{')) {
+      throw const FormatException(
+        '不支持的备份格式：文件既不是原版 zip 备份，也不是本应用的 JSON 备份',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } on FormatException catch (e) {
+      throw FormatException('备份文件解析失败: ${e.message}');
+    }
+    if (decoded is! Map) {
+      throw const FormatException('备份文件解析失败: 顶层须为 JSON 对象');
+    }
+    return Map<String, dynamic>.from(decoded);
+  }
+
+  /// 构造 Mock 单文件 JSON 备份内容（字段名对齐 Rust `BackupData`）
+  String _buildMockBackupJson() {
+    return jsonEncode({
+      'version': 1,
+      'backupTime': DateTime.now().millisecondsSinceEpoch,
+      'books': _books.map((b) => b.toJson()).toList(),
+      'bookSources': _sources.map((s) => s.toJson()).toList(),
+      'rssSources': _rssSources.map((s) => s.toJson()).toList(),
+      'replaceRules': _replaceRules.map((r) => r.toJson()).toList(),
+      'bookGroups': _bookGroups.map((g) => g.toJson()).toList(),
+      'bookmarks': _bookmarks.map((b) => b.toJson()).toList(),
+      'readRecords': _readRecords.map((r) => r.toJson()).toList(),
+    });
+  }
+
+  /// 将备份 JSON 数据回放进内存态（按主键 upsert，对齐 Rust 恢复写库口径）
+  void _applyMockBackupPayload(Map<String, dynamic> map) {
+    final books = map['books'];
+    if (books is List) {
+      for (final item in books) {
+        if (item is! Map) continue;
+        final book = Book.fromJson(Map<String, dynamic>.from(item));
+        final idx = _books.indexWhere((b) => b.bookUrl == book.bookUrl);
+        if (idx >= 0) {
+          _books[idx] = book;
+        } else {
+          _books.add(book);
+        }
+      }
+    }
+    final sources = map['bookSources'];
+    if (sources is List) {
+      for (final item in sources) {
+        if (item is! Map) continue;
+        final source = BookSource.fromJson(Map<String, dynamic>.from(item));
+        final idx = _sources.indexWhere(
+          (s) => s.bookSourceUrl == source.bookSourceUrl,
+        );
+        if (idx >= 0) {
+          _sources[idx] = source;
+        } else {
+          _sources.add(source);
+        }
+      }
+    }
+    final rssSources = map['rssSources'];
+    if (rssSources is List) {
+      for (final item in rssSources) {
+        if (item is! Map) continue;
+        final source = RssSource.fromJson(Map<String, dynamic>.from(item));
+        final idx = _rssSources.indexWhere(
+          (s) => s.sourceUrl == source.sourceUrl,
+        );
+        if (idx >= 0) {
+          _rssSources[idx] = source;
+        } else {
+          _rssSources.add(source);
+        }
+      }
+    }
+    final replaceRules = map['replaceRules'];
+    if (replaceRules is List) {
+      for (final item in replaceRules) {
+        if (item is! Map) continue;
+        final rule = ReplaceRule.fromJson(Map<String, dynamic>.from(item));
+        final idx = _replaceRules.indexWhere((r) => r.id == rule.id);
+        if (idx >= 0) {
+          _replaceRules[idx] = rule;
+        } else {
+          _replaceRules.add(rule);
+        }
+      }
+    }
+    final bookGroups = map['bookGroups'];
+    if (bookGroups is List) {
+      for (final item in bookGroups) {
+        if (item is! Map) continue;
+        final group = BookGroup.fromJson(Map<String, dynamic>.from(item));
+        final idx = _bookGroups.indexWhere((g) => g.groupId == group.groupId);
+        if (idx >= 0) {
+          _bookGroups[idx] = group;
+        } else {
+          _bookGroups.add(group);
+        }
+      }
+    }
+    final bookmarks = map['bookmarks'];
+    if (bookmarks is List) {
+      for (final item in bookmarks) {
+        if (item is! Map) continue;
+        final bookmark = Bookmark.fromJson(Map<String, dynamic>.from(item));
+        final idx = _bookmarks.indexWhere((b) => b.id == bookmark.id);
+        if (idx >= 0) {
+          _bookmarks[idx] = bookmark;
+        } else {
+          _bookmarks.add(bookmark);
+        }
+      }
+    }
+    final readRecords = map['readRecords'];
+    if (readRecords is List) {
+      for (final item in readRecords) {
+        if (item is! Map) continue;
+        final record = ReadRecord.fromJson(Map<String, dynamic>.from(item));
+        _readRecords.removeWhere(
+          (r) => r.bookName == record.bookName && r.author == record.author,
+        );
+        _readRecords.add(record);
+      }
+    }
+  }
+
+  /// 无密码时统计因带 `ENC:` 前缀而未解密的 servers 配置条数
+  /// （对齐 Rust `skippedServerConfigs` 提示口径；Mock 不做真实解密）
+  int _countSkippedServerConfigs(Map<String, dynamic> map, String? password) {
+    if (password != null && password.isNotEmpty) return 0;
+    final servers = map['servers'];
+    if (servers is! List) return 0;
+    var skipped = 0;
+    for (final item in servers) {
+      if (item is! Map) continue;
+      final config = item['config'];
+      if (config is String && config.startsWith('ENC:')) skipped++;
+    }
+    return skipped;
+  }
+
+  /// 备份数据（批5 对齐 RustApi `backup`）
+  ///
+  /// 创建目录并写出时间戳命名的单文件 JSON 备份，返回实际文件路径。
+  /// Mock 不实现字段级 AES 加密（见文件头已知偏差清单）。
+  @override
+  Future<String> backup(String dirPath, {String? password}) async {
+    await _ensureBooksLoaded();
+    if (dirPath.trim().isEmpty) {
+      throw ArgumentError.value(dirPath, 'dirPath', '备份目录不能为空');
+    }
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final fileName =
+        'legado_backup_${DateTime.now().millisecondsSinceEpoch}.json';
+    final filePath = '$dirPath${Platform.pathSeparator}$fileName';
+    await File(filePath).writeAsString(_buildMockBackupJson(), flush: true);
+    return filePath;
+  }
+
+  /// 恢复数据（批5 对齐 RustApi `restore`）
+  ///
+  /// 先校验文件存在性与 JSON 基本格式（缺失抛 `Backup file not found`、
+  /// 非 `{` 开头/坏 JSON 抛 `FormatException`），通过后回放数据到内存态；
+  /// 返回 `mockRestoreSummary` 显式注入值或按 `ENC:` 配置计算的跳过计数。
+  /// Mock 不支持原版 zip 备份恢复（见文件头已知偏差清单）。
   @override
   Future<RestoreSummary> restore(
     String backupPath, {
     String? password,
-  }) async => mockRestoreSummary;
+  }) async {
+    final bytes = await _readBackupBytes(backupPath);
+    if (_isZipBackupBytes(bytes)) {
+      throw UnsupportedError(
+        'Mock 不支持原版 zip 备份恢复（仅支持本应用单文件 JSON 备份）',
+      );
+    }
+    final map = _parseJsonBackup(bytes);
+    await _ensureBooksLoaded();
+    _applyMockBackupPayload(map);
+    if (_mockRestoreSummaryInjected) return _mockRestoreSummary;
+    return RestoreSummary(
+      skippedServerConfigs: _countSkippedServerConfigs(map, password),
+    );
+  }
 
-  /// Mock 探测：返回可注入的 [mockBackupInspect]（默认 JSON / 无需密码）
+  /// 探测备份（批5 对齐 RustApi `backupInspect`）
+  ///
+  /// 先校验文件存在与基本格式：缺失抛 `Backup file not found`；非 zip 且
+  /// 非 `{` 开头 / 坏 JSON 抛 `FormatException`。zip 返回无需密码（无法
+  /// 解包候选条目，见文件头已知偏差清单）；JSON 顶层 `encryption` 非空时
+  /// 返回 `passwordRequired=true` 与固定受保护字段清单。
   @override
-  Future<BackupInspectInfo> backupInspect(String backupPath) async =>
-      mockBackupInspect;
+  Future<BackupInspectInfo> backupInspect(String backupPath) async {
+    final bytes = await _readBackupBytes(backupPath);
+    final BackupInspectInfo computed;
+    if (_isZipBackupBytes(bytes)) {
+      computed = const BackupInspectInfo(
+        format: BackupFormat.zip,
+        passwordRequired: false,
+        passwordProtectedFiles: [],
+      );
+    } else {
+      final map = _parseJsonBackup(bytes);
+      final encryption = map['encryption'];
+      final hasEncryption =
+          encryption is String && encryption.trim().isNotEmpty;
+      computed = BackupInspectInfo(
+        format: BackupFormat.json,
+        passwordRequired: hasEncryption,
+        passwordProtectedFiles: hasEncryption
+            ? const ['servers.json', 'directLinkUploadRule.json']
+            : const [],
+        encryption: hasEncryption ? encryption : null,
+      );
+    }
+    return _mockBackupInspectInjected ? _mockBackupInspect : computed;
+  }
 
+  /// 列出目录下 `.json` 备份文件（批5 对齐 Rust `backup_list` + RustApi
+  /// 包装的字符串化结果形态；目录不存在返回空列表，不抛错）
   @override
-  Future<List<String>> backupList(String dir) async => [];
+  Future<List<String>> backupList(String dir) async {
+    final directory = Directory(dir);
+    if (!await directory.exists()) return const <String>[];
+    final rows = <Map<String, dynamic>>[];
+    await for (final entity in directory.list()) {
+      if (entity is! File) continue;
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (!name.endsWith('.json')) continue;
+      try {
+        final stat = await entity.stat();
+        rows.add({
+          'name': name,
+          'path': entity.path,
+          'size': stat.size,
+          'modified': stat.modified.millisecondsSinceEpoch,
+        });
+      } on FileSystemException {
+        continue;
+      }
+    }
+    rows.sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
+    return rows.map((row) => row.toString()).toList();
+  }
 
   @override
   Future<String> importOldData(String dirPath) async {

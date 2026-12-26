@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1098,6 +1099,426 @@ void main() {
       );
 
       await api.deleteReadRecord(name);
+    });
+  });
+
+  // ===== [批5] Mock 语义收敛（6 类高风险分叉对齐） =====
+  group('批5：Mock 语义收敛', () {
+    test('importBooks 真实写入书架并按 bookUrl upsert（保留进度列）', () async {
+      final count = await api.importBooks(
+        jsonEncode([
+          {
+            'bookUrl': 'mock://import/1',
+            'name': '导入书1',
+            'author': '作者',
+            'origin': 'https://www.biquge.com.cn',
+            'originName': '笔趣阁',
+            'totalChapterNum': 3,
+            'durChapterIndex': 2,
+            'durChapterPos': 50,
+            'readConfig': '{"reverseToc":true}',
+          },
+          {
+            'bookUrl': 'mock://import/2',
+            'name': '导入书2',
+            'author': '作者2',
+          },
+        ]),
+      );
+      expect(count, 2);
+      final imported = (await api.getBook('mock://import/1'))!;
+      expect(imported.name, '导入书1');
+      expect(imported.readConfig?.reverseToc, isTrue, reason: 'readConfig 双形态归一');
+      expect((await api.getBooks()).length, 12);
+
+      // 重复导入同 bookUrl：更新字段但保留阅读进度（Rust update 排除进度列）
+      final again = await api.importBooks(
+        jsonEncode([
+          {
+            'bookUrl': 'mock://import/1',
+            'name': '导入书1-改',
+            'author': '作者',
+            'durChapterIndex': 0,
+            'durChapterPos': 0,
+          },
+        ]),
+      );
+      expect(again, 1);
+      final updated = (await api.getBook('mock://import/1'))!;
+      expect(updated.name, '导入书1-改');
+      expect(updated.durChapterIndex, 2);
+      expect(updated.durChapterPos, 50);
+
+      // 非法条目（非对象）抛错，对齐 Rust 解析失败
+      await expectLater(
+        api.importBooks('[1]'),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('updateBook 保护列合并：陈旧快照不覆盖源/目录/派生/进度', () async {
+      const url = 'mock://protected';
+      await api.addBook(
+        const Book(
+          bookUrl: url,
+          name: '原书',
+          author: '作者',
+          origin: 'https://source-a.example',
+          originName: '源A',
+          originBookUrl: 'https://source-a.example/detail',
+          tocUrl: 'https://toc.example/list',
+          totalChapterNum: 100,
+          latestChapterTitle: '第100章',
+          latestChapterTime: 12345,
+          durChapterIndex: 5,
+          durChapterPos: 88,
+          durChapterTitle: '第5章',
+          durChapterTime: 999,
+          disableReadRecord: true,
+        ),
+      );
+      await api.updateBook(
+        const Book(
+          bookUrl: url,
+          name: '改名后',
+          author: '作者',
+          origin: 'https://source-b.example',
+          originName: '源B',
+          originBookUrl: 'https://other.example',
+          tocUrl: 'https://new-toc.example',
+          totalChapterNum: 0,
+          latestChapterTime: 0,
+          durChapterIndex: 0,
+          durChapterPos: 0,
+          durChapterTime: 0,
+          disableReadRecord: false,
+        ),
+      );
+      final stored = (await api.getBook(url))!;
+      expect(stored.name, '改名后', reason: '非保护列按入参更新');
+      expect(stored.origin, 'https://source-a.example');
+      expect(stored.originName, '源A');
+      expect(stored.originBookUrl, 'https://source-a.example/detail');
+      expect(stored.tocUrl, 'https://toc.example/list');
+      expect(stored.totalChapterNum, 100);
+      expect(stored.latestChapterTitle, '第100章');
+      expect(stored.latestChapterTime, 12345);
+      expect(stored.durChapterIndex, 5);
+      expect(stored.durChapterPos, 88);
+      expect(stored.durChapterTitle, '第5章');
+      expect(stored.durChapterTime, 999);
+      expect(stored.disableReadRecord, isTrue, reason: 'Dart 缺键近似保留库内值');
+
+      // 本地 TXT 的 tocUrl 库内值（含空串）优先，整书更新不写该列
+      await api.addBook(
+        const Book(
+          bookUrl: 'books/protected.txt',
+          name: '本地TXT',
+          author: '作者',
+          origin: BookType.localTag,
+          originName: 'protected.txt',
+        ),
+      );
+      await api.updateBook(
+        const Book(
+          bookUrl: 'books/protected.txt',
+          name: '本地TXT',
+          author: '作者',
+          origin: BookType.localTag,
+          originName: 'protected.txt',
+          tocUrl: '^第.+章\$',
+        ),
+      );
+      expect((await api.getBook('books/protected.txt'))!.tocUrl, isEmpty);
+
+      // 库中不存在时按 Rust update upsert 语义插入
+      await api.updateBook(
+        const Book(bookUrl: 'mock://new-update', name: '新书', author: 'a'),
+      );
+      expect((await api.getBook('mock://new-update'))!.name, '新书');
+    });
+
+    test('backup/restore/backupInspect/backupList 校验存在性与基本格式', () async {
+      final dir = Directory.systemTemp.createTempSync('legado_mock_backup_');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final path = await api.backup(dir.path);
+      expect(File(path).existsSync(), isTrue);
+      expect(
+        path.split(Platform.pathSeparator).last,
+        startsWith('legado_backup_'),
+      );
+
+      final inspect = await api.backupInspect(path);
+      expect(inspect.format, BackupFormat.json);
+      expect(inspect.passwordRequired, isFalse);
+
+      final list = await api.backupList(dir.path);
+      expect(list, hasLength(1));
+      expect(list.single, contains(path));
+
+      // 删除后经 restore 回放 books 段
+      await api.deleteBook('mock://book/1');
+      final summary = await api.restore(path);
+      expect(summary.skippedServerConfigs, 0);
+      expect(await api.getBook('mock://book/1'), isNotNull);
+
+      // 缺失文件按 RustApi 同口径抛错
+      final missing = '${dir.path}${Platform.pathSeparator}missing.json';
+      await expectLater(api.restore(missing), throwsA(isA<Exception>()));
+      await expectLater(api.backupInspect(missing), throwsA(isA<Exception>()));
+
+      // 基本格式非法抛 FormatException
+      final bad = File('${dir.path}${Platform.pathSeparator}bad.json')
+        ..writeAsStringSync('not json');
+      await expectLater(api.restore(bad.path), throwsA(isA<FormatException>()));
+      await expectLater(
+        api.backupInspect(bad.path),
+        throwsA(isA<FormatException>()),
+      );
+
+      // JSON 顶层 encryption 标记 → passwordRequired + 受保护字段清单
+      final encrypted = File('${dir.path}${Platform.pathSeparator}enc.json')
+        ..writeAsStringSync(
+          jsonEncode({
+            'encryption': 'aes-ecb-md5',
+            'servers': [
+              {'id': 1, 'config': 'ENC:abc'},
+            ],
+          }),
+        );
+      final encInfo = await api.backupInspect(encrypted.path);
+      expect(encInfo.passwordRequired, isTrue);
+      expect(encInfo.encryption, 'aes-ecb-md5');
+      expect(encInfo.passwordProtectedFiles, contains('servers.json'));
+      final encSummary = await api.restore(encrypted.path);
+      expect(encSummary.skippedServerConfigs, 1);
+
+      // zip 容器：探测按格式返回；恢复明确不支持
+      final zip = File('${dir.path}${Platform.pathSeparator}a.zip')
+        ..writeAsBytesSync([0x50, 0x4B, 0x03, 0x04]);
+      final zipInfo = await api.backupInspect(zip.path);
+      expect(zipInfo.format, BackupFormat.zip);
+      await expectLater(
+        api.restore(zip.path),
+        throwsA(isA<UnsupportedError>()),
+      );
+
+      // 目录不存在 backupList 返回空列表（不抛错）
+      expect(
+        await api.backupList('${dir.path}${Platform.pathSeparator}none'),
+        isEmpty,
+      );
+    });
+
+    test('getChapterContent* 缺章抛错、raw 与净化按替换规则区分', () async {
+      await expectLater(
+        api.getChapterContent('mock://book/1', 99),
+        throwsA(isA<StateError>()),
+      );
+      await expectLater(
+        api.getChapterContentRaw('mock://book/1', 99),
+        throwsA(isA<StateError>()),
+      );
+      await expectLater(
+        api.getChapterContentFull('mock://book/1', 99),
+        throwsA(isA<StateError>()),
+      );
+
+      final raw = await api.getChapterContentRaw('mock://book/1', 0);
+      expect(raw, contains('示例书籍 01'));
+      await api.addReplaceRule(
+        const ReplaceRule(
+          name: '替换书名',
+          pattern: '示例书籍',
+          replacement: '测试书',
+          isRegex: false,
+        ),
+      );
+      final cleaned = await api.getChapterContent('mock://book/1', 0);
+      expect(cleaned, contains('测试书'));
+      expect(cleaned, isNot(contains('示例书籍')));
+      expect(
+        await api.getChapterContentRaw('mock://book/1', 0),
+        contains('示例书籍'),
+        reason: 'raw 不应用替换规则',
+      );
+      expect(
+        await api.getChapterContentFull('mock://book/1', 0),
+        contains('测试书'),
+      );
+
+      // saveChapterContent：空内容 false、缺章抛错、写入后可读回
+      expect(
+        await api.saveChapterContent(
+          bookUrl: 'mock://book/1',
+          chapterIndex: 0,
+          title: 'x',
+          content: '   ',
+        ),
+        isFalse,
+      );
+      await expectLater(
+        api.saveChapterContent(
+          bookUrl: 'mock://book/1',
+          chapterIndex: 99,
+          title: 'x',
+          content: 'abc',
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(
+        await api.saveChapterContent(
+          bookUrl: 'mock://book/1',
+          chapterIndex: 0,
+          title: '',
+          content: '自定义正文',
+        ),
+        isTrue,
+      );
+      expect(await api.getChapterContentRaw('mock://book/1', 0), '自定义正文');
+    });
+
+    test('getChapters 本地书首次触发懒解析并缓存', () async {
+      await api.addBook(
+        const Book(
+          bookUrl: 'books/lazy.txt',
+          name: '懒解析书',
+          author: '作者',
+          origin: BookType.localTag,
+          originName: 'lazy.txt',
+          totalChapterNum: 3,
+        ),
+      );
+      final meta = await api.getChaptersWithMeta('books/lazy.txt');
+      expect(meta.chapters, hasLength(3));
+      expect(meta.usedCustomRule, isFalse);
+      expect(await api.getChapters('books/lazy.txt'), hasLength(3));
+      expect(
+        await api.getChapterContent('books/lazy.txt', 0),
+        contains('懒解析书'),
+      );
+
+      // 再次读取为缓存命中（usedCustomRule 恒 false）
+      final cached = await api.getChaptersWithMeta('books/lazy.txt');
+      expect(cached.chapters, hasLength(3));
+      expect(cached.usedCustomRule, isFalse);
+
+      // 首次解析命中显式目录规则时 usedCustomRule=true
+      await api.addBook(
+        const Book(
+          bookUrl: 'books/ruled.txt',
+          name: '规则书',
+          author: '作者',
+          origin: BookType.localTag,
+          originName: 'ruled.txt',
+          tocUrl: r'^第.+章$',
+          totalChapterNum: 2,
+        ),
+      );
+      final ruled = await api.getChaptersWithMeta('books/ruled.txt');
+      expect(ruled.usedCustomRule, isTrue);
+      expect(ruled.chapters, isNotEmpty);
+      expect(
+        (await api.getChaptersWithMeta('books/ruled.txt')).usedCustomRule,
+        isFalse,
+        reason: '缓存命中恒 false',
+      );
+
+      // 未知在线书无目录缓存返回空（不抛错）
+      expect(await api.getChapters('mock://unknown/online'), isEmpty);
+    });
+
+    test('getChapters 读取真实 TXT 文件并按显式规则解析目录/正文', () async {
+      final dir = Directory.systemTemp.createTempSync('legado_mock_txt_');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final file = File('${dir.path}${Platform.pathSeparator}sample.txt');
+      file.writeAsStringSync(
+        '第一章 开端\n正文甲。\n第二章 发展\n正文乙。\n',
+        flush: true,
+      );
+      await api.addBook(
+        Book(
+          bookUrl: file.path,
+          name: '真实TXT',
+          author: '作者',
+          origin: BookType.localTag,
+          originName: 'sample.txt',
+        ),
+      );
+      final meta = await api.getChaptersWithMeta(file.path);
+      expect(meta.chapters, hasLength(2));
+      expect(meta.usedCustomRule, isFalse, reason: '未配置显式规则走默认规则');
+      expect(meta.chapters[0].title, contains('第一章'));
+      expect(await api.getChapterContent(file.path, 0), contains('正文甲'));
+    });
+
+    test('searchBooks 尊重启用书源与 sourceUrls 过滤', () async {
+      final all = await api.searchBooks('斗破');
+      expect(all, hasLength(5));
+      expect(
+        all.every((r) => r.book.origin != 'https://www.qidian.com'),
+        isTrue,
+        reason: '禁用书源不参与搜索',
+      );
+
+      final onlyBiquge = await api.searchBooks(
+        '斗破',
+        sourceUrls: ['https://www.biquge.com.cn'],
+      );
+      expect(onlyBiquge, hasLength(5));
+      expect(
+        onlyBiquge.every((r) => r.book.origin == 'https://www.biquge.com.cn'),
+        isTrue,
+      );
+      expect(
+        await api.searchBooks(
+          '斗破',
+          sourceUrls: ['https://www.qidian.com'],
+        ),
+        isEmpty,
+        reason: '禁用源被过滤为空',
+      );
+      expect(
+        await api.searchBooks('斗破', sourceUrls: ['https://unknown.example']),
+        isEmpty,
+      );
+    });
+
+    test('searchMultiStream 按页计算 has_more 且尊重 sourceUrls', () async {
+      final page1 = await api
+          .searchMultiStream(
+            '斗破',
+            sourceUrls: ['https://www.biquge.com.cn'],
+            page: 1,
+          )
+          .toList();
+      expect(page1, hasLength(1));
+      expect(page1.single['source_url'], 'https://www.biquge.com.cn');
+      expect((page1.single['books'] as List), isNotEmpty);
+      expect(page1.single['has_more'], isTrue);
+
+      final page3 = await api
+          .searchMultiStream(
+            '斗破',
+            sourceUrls: ['https://www.biquge.com.cn'],
+            page: 3,
+          )
+          .toList();
+      expect(page3, hasLength(1));
+      expect((page3.single['books'] as List), isEmpty);
+      expect(page3.single['has_more'], isFalse, reason: '末页空结果不再恒 true');
+
+      final filteredOut = await api
+          .searchMultiStream(
+            '斗破',
+            sourceUrls: ['https://www.qidian.com'],
+          )
+          .toList();
+      expect(filteredOut, isEmpty, reason: '禁用源过滤后无批次');
     });
   });
 }

@@ -51,20 +51,37 @@ mixin MockBookApiStore {
 
   /// 备份探测结果（Mock 默认：JSON 备份、无需密码）
   ///
-  /// 可通过 `api.mockBackupInspect = ...` 注入以模拟原版加密 zip 备份，
-  /// 用于 UI 开发/联调密码框流程（契约 §2.11 `backupInspect`）。
-  BackupInspectInfo mockBackupInspect = const BackupInspectInfo(
+  /// 批5 起：`backupInspect` 先校验文件存在与基本格式，再按内容计算探测
+  /// 结果；仅当显式注入本字段时覆盖探测结果（用于模拟原版加密 zip 备份的
+  /// UI 密码框流程，契约 §2.11 `backupInspect`）。
+  static const BackupInspectInfo _defaultMockBackupInspect = BackupInspectInfo(
     format: BackupFormat.json,
     passwordRequired: false,
     passwordProtectedFiles: [],
   );
 
+  BackupInspectInfo _mockBackupInspect = _defaultMockBackupInspect;
+  bool _mockBackupInspectInjected = false;
+
+  BackupInspectInfo get mockBackupInspect => _mockBackupInspect;
+  set mockBackupInspect(BackupInspectInfo value) {
+    _mockBackupInspect = value;
+    _mockBackupInspectInjected = true;
+  }
+
   /// 恢复统计摘要（Mock 默认：无跳过配置）
   ///
-  /// 可通过 `api.mockRestoreSummary = ...` 注入以模拟「部分服务器配置因
-  /// 密码缺失/错误而未恢复」的提示链路（契约 §2.11 P1-5
-  /// `skippedServerConfigs`）。
-  RestoreSummary mockRestoreSummary = RestoreSummary.empty;
+  /// 批5 起：`restore` 先校验文件存在与 JSON 基本格式；仅当显式注入本字段
+  /// 时覆盖返回摘要（用于模拟「部分服务器配置因密码缺失/错误而未恢复」的
+  /// 提示链路，契约 §2.11 P1-5 `skippedServerConfigs`）。
+  RestoreSummary _mockRestoreSummary = RestoreSummary.empty;
+  bool _mockRestoreSummaryInjected = false;
+
+  RestoreSummary get mockRestoreSummary => _mockRestoreSummary;
+  set mockRestoreSummary(RestoreSummary value) {
+    _mockRestoreSummary = value;
+    _mockRestoreSummaryInjected = true;
+  }
 
   // [书源作用域 | 2026-09-13] applyReplaceRulesToSource 调用计数（测试断言用）
   int _applyReplaceRulesToSourceCalls = 0;

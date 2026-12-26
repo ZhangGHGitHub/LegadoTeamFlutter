@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -48,6 +49,36 @@ part 'mock_book_api_content_ext.part.dart';
 ///   内容已全部替换为虚构数据（书名/作者/URL 均为示例值，http(s) 主机名
 ///   仅 example.com，不指向任何真实站点）；
 ///   来源与脱敏口径见 assets/mock_data/README.md。
+///
+/// ─── 已知语义偏差清单（批5 Mock 语义收敛后仍保留；UI 测试不得依赖）───
+///
+/// 1. `getChapterContent` 在线书分支：Mock 直接返回净化正文，不返回 Rust
+///    `{"chapter_url","base_url","title","need_fetch":true}` JSON 元数据
+///    （Mock 无书源抓取链；`getChapterContentFull` 口径与 Rust 一致）；
+///    `fetchChapterContent` 仍返回固定网络正文占位串。
+/// 2. `getChaptersWithMeta` 本地懒解析：TXT 真实文件支持显式目录规则 /
+///    内置默认正则 / 长度分章，但不执行规则 replacement 的 JS 替换片段；
+///    无真实文件（或非 TXT 本地格式）时生成确定性目录（≤10 章）而非抛
+///    「无法打开文件」错误；目录缓存命中 `usedCustomRule` 恒 false（对齐 Rust）。
+/// 3. `getChapterContent*` 净化范围：仅对启用且 `scopeContent` 的替换规则做
+///    字面量 / 正则替换（`@js:` 不执行），不模拟去重复标题、简繁转换、
+///    重新分段与内容缓存表（`getCachedChapter` 仍为旧占位实现）。
+/// 4. `updateBook`：Dart `Book` 模型无法区分 `disableReadRecord`「缺键」与
+///    显式 `false`——入参 false 且库内 true 时保留库内 true（显式关闭需走
+///    `setReadRecordDisabled`）；`readConfig` 仍为类型化整列覆盖（未建模键
+///    不可见，单键写走 `updateReadConfigField`）。
+/// 5. 备份/恢复：`backup(password:)` 不实现字段级 AES 加密（仍写明文 JSON）；
+///    `restore` 不支持原版 zip 备份（抛 `UnsupportedError`）；`backupInspect`
+///    对 zip 容器无法解包探测加密条目（恒 `passwordRequired=false`，除非
+///    显式注入 `mockBackupInspect`）；`restore` 仅回放 JSON 中 books /
+///    bookSources / rssSources / replaceRules / bookGroups / bookmarks /
+///    readRecords 段，且 `mockRestoreSummary` 显式注入时覆盖返回摘要。
+/// 6. 搜索：`searchBooks` / `searchMultiStream` 仅按启用书源与 `sourceUrls`
+///    过滤生成确定性假结果（无网络失败 / 超时 / 错误源分支）；
+///    `searchMultiStream` 分页夹具仅第 1/2 页有结果，第 3 页起空页以验证
+///    `has_more=false`（Rust 为「本页任一已推送批次非空」累积值）。
+/// 7. `importBooks`：按 `bookUrl` upsert 并保留已存在书的 4 个阅读进度列，
+///    不模拟 Rust 二级唯一索引 `(name, author)` 冲突时的 bookUrl 重映射。
 class MockBookApi
     with
         MockBookApiStore,

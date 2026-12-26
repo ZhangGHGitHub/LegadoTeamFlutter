@@ -20,11 +20,76 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
     return book;
   }
 
+  /// 更新书籍信息（批5 对齐 Rust `bookshelf::update_book`）
+  ///
+  /// - 库中不存在时按 Rust `BookRepository::update` 的 upsert 语义插入；
+  /// - 存在时按 `merge_protected_columns` 保护书源字段 / 本地 TXT `tocUrl` /
+  ///   目录派生字段，并按 `BookRepository::update` 的 SQL 列集保留 4 个
+  ///   阅读进度列（`durChapterTitle/Index/Pos/Time` 不由整书快照写回）；
+  /// - `disableReadRecord` 在 Dart 模型层无法区分「缺键」与显式 `false`：
+  ///   入参为 `false` 而库内为 `true` 时按缺键处理保留 `true`（见文件头
+  ///   已知偏差清单）。
   @override
   Future<void> updateBook(Book book) async {
     await _ensureBooksLoaded();
     final idx = _books.indexWhere((b) => b.bookUrl == book.bookUrl);
-    if (idx >= 0) _books[idx] = book;
+    if (idx < 0) {
+      _books.add(book);
+      return;
+    }
+    _books[idx] = _mergeProtectedBookFields(_books[idx], book);
+  }
+
+  /// 整书快照写的受保护列合并（对齐 Rust `merge_protected_columns`）
+  ///
+  /// 1. `origin` / `originName` / `originBookUrl`：库内非空值优先（唯一例外：
+  ///    入参为 WebDAV origin 且库内为本地/WebDAV 存储时允许覆盖，对齐
+  ///    Rust 远程书库导入例外）；
+  /// 2. 本地 TXT 的 `tocUrl`：库内值优先（含空串，整书更新不写该列）；
+  ///    其它书库内非空优先、空则用入参补齐；
+  /// 3. 目录派生字段 `totalChapterNum` / `latestChapterTitle` /
+  ///    `latestChapterTime`：一律取库内值；
+  /// 4. 阅读进度列 `durChapterTitle` / `durChapterIndex` / `durChapterPos` /
+  ///    `durChapterTime`：Rust `BookRepository::update` 结构性排除，保持库内值。
+  Book _mergeProtectedBookFields(Book existing, Book incoming) {
+    final existingOrigin = existing.origin.trim();
+    final incomingIsWebdav = BookType.isWebDavOrigin(incoming.origin.trim());
+    final existingIsStorage =
+        existingOrigin == BookType.localTag ||
+        BookType.isWebDavOrigin(existingOrigin);
+    final allowWebdavRewrite = incomingIsWebdav && existingIsStorage;
+
+    var merged = incoming;
+    if (existingOrigin.isNotEmpty && !allowWebdavRewrite) {
+      merged = merged.copyWith(origin: existing.origin);
+    }
+    if (existing.originName.trim().isNotEmpty) {
+      merged = merged.copyWith(originName: existing.originName);
+    }
+    if (isLocalTxtBook(existing)) {
+      merged = merged.copyWith(tocUrl: existing.tocUrl);
+    } else if (existing.tocUrl.trim().isNotEmpty) {
+      merged = merged.copyWith(tocUrl: existing.tocUrl);
+    }
+    if (existing.originBookUrl.trim().isNotEmpty) {
+      merged = merged.copyWith(originBookUrl: existing.originBookUrl);
+    }
+    merged = merged.copyWith(
+      totalChapterNum: existing.totalChapterNum,
+      latestChapterTitle: existing.latestChapterTitle,
+      latestChapterTime: existing.latestChapterTime,
+      // 进度列：Rust update SQL 不 SET 这 4 列，整书快照不得回退进度
+      durChapterTitle: existing.durChapterTitle,
+      durChapterIndex: existing.durChapterIndex,
+      durChapterPos: existing.durChapterPos,
+      durChapterTime: existing.durChapterTime,
+    );
+    // Dart Book 模型无法表达「disableReadRecord 缺键」；入参 false 且库内
+    // true 时按缺键合并保留库内值（对齐 merge_missing_user_switches）。
+    if (existing.disableReadRecord && !incoming.disableReadRecord) {
+      merged = merged.copyWith(disableReadRecord: true);
+    }
+    return merged;
   }
 
   /// 单键更新内存书的 `readConfig`（契约 §2.2，批32）
@@ -198,10 +263,65 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
     if (idx >= 0) _books[idx] = _books[idx].copyWith(group: groupId);
   }
 
+  /// 批量导入书籍（批5 对齐 Rust `RoomImporter::import_books`）
+  ///
+  /// 解析 JSON 数组并真实写入内存书架：按 `bookUrl` upsert（已存在则更新
+  /// 且保留 4 个阅读进度列，对齐 `BookRepository::insert → update`）；
+  /// 非法 JSON / 非数组 / 条目非对象抛错；返回成功导入条数。
   @override
   Future<int> importBooks(String jsonArray) async {
-    final list = jsonDecode(jsonArray) as List<dynamic>;
-    return list.length;
+    await _ensureBooksLoaded();
+    final decoded = jsonDecode(jsonArray);
+    if (decoded is! List) {
+      throw const FormatException('书籍导入数据须为 JSON 数组');
+    }
+    var count = 0;
+    for (final item in decoded) {
+      if (item is! Map) {
+        throw const FormatException('书籍条目不是 JSON 对象');
+      }
+      final map = Map<String, dynamic>.from(item);
+      _normalizeImportedReadConfig(map);
+      final book = Book.fromJson(map);
+      final idx = _books.indexWhere((b) => b.bookUrl == book.bookUrl);
+      if (idx >= 0) {
+        final existing = _books[idx];
+        _books[idx] = book.copyWith(
+          durChapterTitle: existing.durChapterTitle,
+          durChapterIndex: existing.durChapterIndex,
+          durChapterPos: existing.durChapterPos,
+          durChapterTime: existing.durChapterTime,
+        );
+      } else {
+        _books.add(book);
+      }
+      count++;
+    }
+    return count;
+  }
+
+  /// 导入 JSON 的 `readConfig` 双形态归一（对齐 Rust `normalize_dual_form`）
+  ///
+  /// 原版/本仓导出既有嵌套对象形态也有旧字符串形态；`Book.fromJson` 只接受
+  /// 对象，字符串形态先解码为对象，空串/非法值按缺失处理。
+  void _normalizeImportedReadConfig(Map<String, dynamic> map) {
+    final raw = map['readConfig'];
+    if (raw is! String) return;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      map.remove('readConfig');
+      return;
+    }
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        map['readConfig'] = Map<String, dynamic>.from(decoded);
+      } else {
+        map.remove('readConfig');
+      }
+    } on FormatException {
+      map.remove('readConfig');
+    }
   }
 
   @override
