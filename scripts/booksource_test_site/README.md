@@ -80,7 +80,7 @@ JSON 数组与单对象均可；`bookSourceUrl`、`bookSourceName` 为必填校�
 | `/search/utf8?q=` | UTF-8 搜索页，响应头声明 `charset=utf-8`；2 本书（QA测试书一/二） |
 | `/search/gbk?q=` | GBK 字节搜索页；**响应头不声明编码**，页内 `<meta charset="gbk">` 声明 |
 | `/search/gbk-bare?q=` | GBK 字节搜索页；**响应头与页内均无声明**，附长中文填充文本（统计探测） |
-| `/search/bodyjs?q=` | 搜索页，书名含 `QA-BODY-MARK` 标记（供 bodyJs 替换验证） |
+| `/search/bodyjs?q=` | 搜索页，说明段与两本书书名中共 **3 处** `QA-BODY-MARK` 标记（说明段排在书名之前；供 bodyJs 全局替换验证） |
 | `/book/1.html`、`/book/2.html` | 书籍详情页（UTF-8）：class.name/author/intro + class.toc 链接 |
 | `/toc/1.html`、`/toc/2.html` | 目录页（UTF-8）：`ul#list > li > a` |
 | `/chapter/1..3.html` | 正文页（UTF-8）：`div#content`，段落含「QA正文标记-章节N-段落M」 |
@@ -114,11 +114,11 @@ HTTP 代理处理。目标主机以 `.invalid` 结尾（QA 专用不可解析测
 | QA网络-WebView脚本页 | `webView`/`webJs`/`webViewDelayTime`（搜索级 + 详情级） | 搜索 QA；打开书二 | 搜索返回「WebView渲染书一/二·QA」两本（脚本渲染内容经 WebView+webJs 取得）；书二详情显示脚本渲染的书名/作者/简介，目录可进。普通 HTTP 直接请求这些页面拿不到内容，故结果出现即证明 WebView 路径生效 |
 | QA网络-失败重试 | `retry`（搜索级 + 详情级） | 先访问 `/flaky/reset`，再搜索 QA；打开书二 | 网站日志出现 FLAKY 503×2 后 200；搜索最终返回 2 本；书二详情正常打开。若不消费 retry：搜索无结果（503 体进解析得空列表）而非报错 |
 | QA网络-请求头回显 | 自定义请求头 + 代理伪头/CookieJar 标记头不出网 | 搜索 QA | 结果列出服务器收到的全部请求头：应有 `X-QA-Custom: qa-header-ok`、`User-Agent: QA-Legado-Test/1.0`；**不应有** proxy、CookieJar 条目；Accept/Keep-Alive 等默认头属正常 |
-| QA网络-bodyJs加工 | `bodyJs` 响应体加工 | 搜索 QA | 书名为「QA-BODYJS-OK测试书一/二」（标记被替换）；仍显示 QA-BODY-MARK=未执行，无结果/报错=执行异常 |
+| QA网络-bodyJs加工 | `bodyJs` 响应体加工（正则 `/g` 全局替换） | 搜索 QA | 书名为「QA-BODYJS-OK测试书一/二」（页面 3 处标记全部被替换）。若书名仍为 QA-BODY-MARK=bodyJs 未执行或只换了首处（`String.replace` 不带 `/g` 仅替换第一处，而说明段恰在书名之前，会被先换掉造成误判）；无结果/报错=执行异常 |
 | QA网络-dnsIp自定义解析 | `dnsIp` 自定义域名解析 | 搜索 QA | 正常返回 2 本（`.invalid` 域名经 dnsIp 直达）。报 DNS/解析错误=未消费。**已知边界**：书详情链接未带 dnsIp，打开详情会失败——预期行为，本源只验搜索路径 |
 | QA网络-代理请求 | `proxy` 被消费 + 代理配置不作为请求头外发 | 搜索 QA | 结果含 `X-QA-Via-Proxy: 1`（经代理模式到达）且日志有 PROXY-MODE 行；结果中**不应有** proxy 条目。若报 DNS 解析错误=proxy 未被消费（.invalid 域名直连必失败） |
 | QA网络-慢响应 | 慢响应等待 | 搜索 QA，计时 | 约 6 秒后返回 2 本（单源 30s 预算内）；日志有 SLOW 行。延伸：改 `/slow/35` 可观察超时行为 |
-| QA网络-脚本请求一致性 | 脚本内 `java.ajax`：编码识别/重试/请求头与主流程一致 | 搜索 QA → 打开书一详情 | 书名=「JS编码检测[正确中文]」；作者=「JS重试检测[QA-FLAKY-OK-重试成功]」（重测前先 `/flaky/reset`；显示 QA-FLAKY-FAIL 或 [ERROR] = 脚本路径未消费 retry）；简介=「JS请求头检测 X-QA-Js-Header=js-ok / UA=...」 |
+| QA网络-脚本请求一致性 | 脚本内 `java.ajax`：编码识别/重试/请求头与主流程一致 | 搜索 QA → 打开书一详情 | 书名=「JS编码检测[正确中文]」；作者=「JS重试检测[QA-FLAKY-OK-重试成功]」（重测前先 `/flaky/reset`；显示 QA-FLAKY-FAIL 或 [ERROR] = 脚本路径未消费 retry）；简介=「JS请求头检测 X-QA-Js-Header=js-ok / UA=...」。注：书名/作者为 `<js>` 拼接规则，若字段为空且网站日志无对应请求，多为规则 JS 语法错误被应用静默吞掉（并非请求未发出） |
 
 建议验证顺序：基本UTF8 → GBK 两源 → 请求头回显 → bodyJs → 重试 → 慢响应 → WebView → dnsIp → 代理 → 脚本请求一致性。
 

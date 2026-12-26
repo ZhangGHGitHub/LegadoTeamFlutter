@@ -3,11 +3,11 @@
   "bookSourceName": "QA网络-bodyJs加工",
   "bookSourceGroup": "QA网络测试",
   "bookSourceType": 0,
-  "bookSourceComment": "验证目标：URL 选项 bodyJs（响应体二次加工 JS）。\n/search/bodyjs 页面书名均含标记 QA-BODY-MARK；searchUrl 带选项 bodyJs=result.replace('QA-BODY-MARK','QA-BODYJS-OK')。\n操作：搜索关键词 QA。\n预期：结果书名为「QA-BODYJS-OK测试书一/二」。若仍显示 QA-BODY-MARK 说明 bodyJs 未执行；若搜索失败/无结果说明 bodyJs 执行报错。",
+  "bookSourceComment": "验证目标：URL 选项 bodyJs（响应体二次加工 JS）。\n/search/bodyjs 页面的说明段与两本书书名中共有 3 处标记 QA-BODY-MARK（说明段排在书名之前）；searchUrl 选项用正则全局替换 bodyJs=result.replace(/QA-BODY-MARK/g,'QA-BODYJS-OK')。\n操作：搜索关键词 QA。\n预期：结果书名为「QA-BODYJS-OK测试书一/二」。若书名仍为 QA-BODY-MARK，说明 bodyJs 未执行或只替换了首处（String.replace 不带 /g 仅换第一处，而说明段恰在书名之前）；若搜索失败/无结果说明 bodyJs 执行报错。",
   "enabled": true,
   "enabledExplore": false,
   "customOrder": 7,
-  "searchUrl": "http://__HOST__:__PORT__/search/bodyjs?q={{key}},{\"bodyJs\":\"result.replace('QA-BODY-MARK','QA-BODYJS-OK')\"}",
+  "searchUrl": "http://__HOST__:__PORT__/search/bodyjs?q={{key}},{\"bodyJs\":\"result.replace(/QA-BODY-MARK/g,'QA-BODYJS-OK')\"}",
   "ruleSearch": {
     "bookList": "class.book",
     "name": "class.title@text",

@@ -16,8 +16,8 @@
     "bookUrl": "class.title@href"
   },
   "ruleBookInfo": {
-    "name": "<js>'JS编码检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/gbk-text') + ']</js>",
-    "author": "<js>'JS重试检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/flaky-text,{\"retry\":1}') + ']</js>",
+    "name": "<js>'JS编码检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/gbk-text') + ']'</js>",
+    "author": "<js>'JS重试检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/flaky-text,{\"retry\":1}') + ']'</js>",
     "intro": "<js>'JS请求头检测 X-QA-Js-Header=' + qaEchoHeader('X-QA-Js-Header') + ' / UA=' + qaEchoHeader('User-Agent')</js>",
     "tocUrl": "class.toc@href"
   },
