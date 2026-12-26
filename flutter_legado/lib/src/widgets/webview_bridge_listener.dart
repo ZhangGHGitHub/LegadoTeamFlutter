@@ -110,17 +110,28 @@ class _WebViewBridgeListenerState extends ConsumerState<WebViewBridgeListener> {
       // Android 原生路径 load 前 CookieManager.setCookie 逐对预写，
       // webview_flutter 回退路径 setCookie 等价预写
       'cookie': (event['cookie'] ?? '').toString(),
+      // 批2a（加法式字段）：逐请求请求头 JSON 对象串（Rust 侧已剔除
+      // proxy 伪头、未并入属域 JS cookie）随载荷下发；Android 原生
+      // loadUrl(url, headers) + UA / 回退 loadRequest(uri, headers:) 消费
+      'headers': (event['headers'] ?? '').toString(),
     };
     try {
       final outcome =
           await PlatformBridgeService.instance.dispatchPayloadWithCookies(
         payload,
       );
-      await api.submitWebviewResultWithCookies(
-        key,
-        outcome.result,
-        outcome.cookiesJson,
-      );
+      if (outcome.hasMeta) {
+        // 批2a：携带重定向元信息（final_url / is_redirect）回传——契约
+        // §2.3 纯 FFI 登记行（未封装进 BookApi），经 PlatformBridgeService
+        // 直调 FRB wrapper；cookie 持久化语义同 withCookies
+        await PlatformBridgeService.submitWebViewOutcomeWithMeta(key, outcome);
+      } else {
+        await api.submitWebviewResultWithCookies(
+          key,
+          outcome.result,
+          outcome.cookiesJson,
+        );
+      }
     } catch (e, st) {
       debugPrint('[WebViewBridge] 执行/回传失败：$e\n$st');
       await api.submitWebviewResult(key, '[ERROR] $e');

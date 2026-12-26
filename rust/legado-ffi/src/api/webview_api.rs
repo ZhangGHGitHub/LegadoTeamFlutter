@@ -11,8 +11,25 @@ use legado_core::webview_channel::{self, WebViewRequest};
 
 const STREAM_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// 序列化 WebView 请求事件（批2a 加法式字段 `headers`）
+///
+/// `headers` 不在 `WebViewRequest` 结构体上（见 `webview_channel::WebViewManager`
+/// 的旁路表文档：避免破坏 `legado-js` 等外部结构体字面量），由本函数按请求
+/// key 从旁路表取出并合并为事件 JSON 的 `headers` 字段（空串 = 无附加头）。
 pub fn serialize_event(request: &WebViewRequest) -> String {
-    serde_json::to_string(request).unwrap_or_default()
+    let mut value = match serde_json::to_value(request) {
+        Ok(v) => v,
+        Err(_) => return String::new(),
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "headers".to_string(),
+            serde_json::Value::String(
+                webview_channel::webview_manager().request_headers(&request.key),
+            ),
+        );
+    }
+    serde_json::to_string(&value).unwrap_or_default()
 }
 
 /// WebView 请求事件流（长期存活）
@@ -78,6 +95,14 @@ pub fn submit_webview_result(key: &str, result: &str) -> bool {
 /// 旧 [`submit_webview_result`] 冻结不动（旧端忽略未知字段 / 不做 cookie
 /// 回流，本方法纯加法式）。返回是否命中进行中的请求（同旧方法语义）。
 pub fn submit_webview_result_with_cookies(key: &str, result: &str, cookies_json: &str) -> bool {
+    persist_cookies_and_reset_pools(cookies_json);
+    webview_channel::submit_webview_result(key, result)
+}
+
+/// 解析 cookies_json 并 merged upsert 落库 + 同步 JS 桥共享池内存 CookieStore
+///
+/// 返回是否有非空条目落库（调用方用于是否 reset 共享池）；解析失败仅告警。
+fn persist_cookies_and_reset_pools(cookies_json: &str) -> bool {
     let mut persisted_any = false;
     let trimmed = cookies_json.trim();
     if !trimmed.is_empty() && trimmed != "{}" {
@@ -116,7 +141,52 @@ pub fn submit_webview_result_with_cookies(key: &str, result: &str, cookies_json:
             legado_js::host_api::network::reset_shared_client_pools();
         }
     }
-    webview_channel::submit_webview_result(key, result)
+    persisted_any
+}
+
+/// 解析 `meta_json`（批2a）：`{"final_url": String, "is_redirect": bool}`
+///
+/// 空串/非法 JSON 按空串 + false 处理（旧 Kotlin 缺键兼容）；未知键忽略。
+fn parse_webview_meta(meta_json: &str) -> (String, bool) {
+    #[derive(serde::Deserialize, Default)]
+    struct WebViewMeta {
+        #[serde(default)]
+        final_url: String,
+        #[serde(default)]
+        is_redirect: bool,
+    }
+    let trimmed = meta_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return (String::new(), false);
+    }
+    match serde_json::from_str::<WebViewMeta>(trimmed) {
+        Ok(meta) => (meta.final_url, meta.is_redirect),
+        Err(e) => {
+            log::warn!("WebView meta 回流：meta_json 解析失败（按空元信息处理）: {e}");
+            (String::new(), false)
+        }
+    }
+}
+
+/// 提交 WebView 执行结果 + 域 cookie 回流 + 最终 URL/重定向元信息（批2a 加法式）
+///
+/// 在 [`submit_webview_result_with_cookies`] 语义之上携带 `meta_json`
+/// （`{"final_url": String, "is_redirect": bool}`）：
+/// - cookie 持久化与共享池同步同 with_cookies（先持久化后唤醒）；
+/// - `final_url` 供 URL 选项 `webView=true` 请求链作重定向后基准 URL，
+///   `is_redirect` 对齐上游 `priorResponse.isRedirect`；
+/// - 空串/非法 meta_json → 空串 + false（不阻塞唤醒）。
+///
+/// 旧 [`submit_webview_result`] / [`submit_webview_result_with_cookies`] 冻结不动。
+pub fn submit_webview_result_with_meta(
+    key: &str,
+    result: &str,
+    cookies_json: &str,
+    meta_json: &str,
+) -> bool {
+    persist_cookies_and_reset_pools(cookies_json);
+    let (final_url, is_redirect) = parse_webview_meta(meta_json);
+    webview_channel::submit_webview_result_with_meta(key, result, &final_url, is_redirect)
 }
 
 pub fn cancel_webview_request(key: &str) -> bool {
@@ -125,7 +195,14 @@ pub fn cancel_webview_request(key: &str) -> bool {
 
 pub fn pending_requests_json() -> String {
     let pending = webview_channel::webview_manager().pending();
-    serde_json::to_string(&pending).unwrap_or_else(|_| "[]".to_string())
+    let items: Vec<serde_json::Value> = pending
+        .iter()
+        .map(|req| {
+            serde_json::from_str::<serde_json::Value>(&serialize_event(req))
+                .unwrap_or(serde_json::Value::Null)
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[cfg(test)]
@@ -323,5 +400,139 @@ mod tests {
             db_cookie_row("emptyvals.wv-b1.test").is_none(),
             "全空值条目不得落行"
         );
+    }
+
+    /// 批2a：事件 JSON 带 `headers` 字段（旁路表按 key 合并，旧字段不变）
+    #[test]
+    fn test_serialize_event_includes_headers() {
+        let req = WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://headers.wv-a1.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        };
+        let handle = webview_channel::webview_manager()
+            .request_with_headers(req, r#"{"User-Agent":"UA/9"}"#.into());
+        let key = handle.key().to_string();
+        let probe = WebViewRequest {
+            key: key.clone(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://headers.wv-a1.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        };
+        let value: serde_json::Value = serde_json::from_str(&serialize_event(&probe)).unwrap();
+        assert_eq!(value["headers"], r#"{"User-Agent":"UA/9"}"#);
+        assert_eq!(value["key"], key.as_str());
+        // pending_requests_json 同样合并 headers
+        let pending: serde_json::Value =
+            serde_json::from_str(&pending_requests_json()).expect("pending json");
+        let item = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == key.as_str())
+            .expect("pending 应含该请求");
+        assert_eq!(item["headers"], r#"{"User-Agent":"UA/9"}"#);
+        assert!(webview_channel::cancel_webview_request(&key));
+    }
+
+    /// 批2a：submit_webview_result_with_meta 回传 final_url/is_redirect +
+    /// 复用 with_cookies 的 cookie 持久化；非法 meta 按空元信息唤醒
+    #[test]
+    fn test_submit_with_meta_delivers_meta_and_cookies() {
+        let _gs = crate::test_support::lock_global_store();
+        let _p = crate::test_support::lock_pool_tests();
+        let _db_guard = crate::db_state::ensure_test_db();
+        use legado_js::host_api::cookie_store;
+
+        const URL: &str = "https://a.wv-a1-meta.test/";
+        let dk = cookie_store::normalized_cookie_key(URL);
+        crate::http_state::delete_cookie_rows(&[dk.as_str()]).expect("清理残留行");
+
+        let req = WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: URL.into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        };
+        let handle = webview_channel::webview_manager().request(req);
+        let key = handle.key().to_string();
+        let waiter = thread::spawn(move || handle.wait_result(std::time::Duration::from_secs(5)));
+
+        let hit = submit_webview_result_with_meta(
+            &key,
+            "<html>final</html>",
+            &format!("{{\"{}\": \"m=1\"}}", URL),
+            r#"{"final_url":"https://redirected.wv-a1-meta.test/page","is_redirect":true}"#,
+        );
+        assert!(hit, "必须命中进行中的请求");
+        let outcome = waiter.join().unwrap().unwrap();
+        assert_eq!(outcome.result, "<html>final</html>");
+        assert_eq!(outcome.final_url, "https://redirected.wv-a1-meta.test/page");
+        assert!(outcome.is_redirect);
+        assert_eq!(
+            cookie_parts(&db_cookie_row(&dk).expect("cookie 应落库")),
+            cookie_parts("m=1"),
+            "meta 提交同样执行 cookie 回流持久化"
+        );
+
+        // 非法 meta_json：按空串 + false 唤醒，不阻塞
+        let req2 = WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://invalid.wv-a1-meta.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        };
+        let handle2 = webview_channel::webview_manager().request(req2);
+        let key2 = handle2.key().to_string();
+        let waiter2 =
+            thread::spawn(move || handle2.wait_result(std::time::Duration::from_secs(5)));
+        assert!(submit_webview_result_with_meta(&key2, "ok", "", "not-json"));
+        let outcome2 = waiter2.join().unwrap().unwrap();
+        assert_eq!(outcome2.result, "ok");
+        assert_eq!(outcome2.final_url, "");
+        assert!(!outcome2.is_redirect);
+
+        crate::http_state::delete_cookie_rows(&[dk.as_str()]).expect("收尾清理");
     }
 }

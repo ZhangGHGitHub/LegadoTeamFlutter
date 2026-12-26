@@ -65,7 +65,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => 192145144;
+  int get rustContentHash => 86813702;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -1385,6 +1385,13 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required String result,
     required String cookiesJson,
+  });
+
+  Future<bool> crateFfiFfiWebviewSubmitResultWithMeta({
+    required String key,
+    required String result,
+    required String cookiesJson,
+    required String metaJson,
   });
 }
 
@@ -12608,6 +12615,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "webview_submit_result_with_cookies",
         argNames: ["key", "result", "cookiesJson"],
+      );
+
+  @override
+  Future<bool> crateFfiFfiWebviewSubmitResultWithMeta({
+    required String key,
+    required String result,
+    required String cookiesJson,
+    required String metaJson,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(key, serializer);
+          sse_encode_String(result, serializer);
+          sse_encode_String(cookiesJson, serializer);
+          sse_encode_String(metaJson, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 343,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateFfiFfiWebviewSubmitResultWithMetaConstMeta,
+        argValues: [key, result, cookiesJson, metaJson],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateFfiFfiWebviewSubmitResultWithMetaConstMeta =>
+      const TaskConstMeta(
+        debugName: "webview_submit_result_with_meta",
+        argNames: ["key", "result", "cookiesJson", "metaJson"],
       );
 
   @protected

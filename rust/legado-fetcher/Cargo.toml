@@ -31,6 +31,12 @@ md5 = "0.7"
 # [批44 | 2026-11-16] 书源校验源地址 TCP 探测端点解析（`source_check`）：
 # 仅新增直接依赖边，`url` 2.5.8 已由 legado-net 传递编译进产物，零新增 crate。
 url = "2"
+# [批2a | 2026-12-26] AnalyzeUrl 选项 dnsIp 的单请求自定义 DNS 解析：
+# legado-net 的 LegadoClient 不提供 per-request resolver 派生入口（本批
+# legado-net 由其他线修改），request_options.rs 需直接构造 reqwest::Client
+# + 自定义 Resolve。仅新增直接依赖边，reqwest 0.12.28 已由 legado-net 编译
+# 进产物（同版本同 feature 集合由 legado-net 启用，零新增 crate）。
+reqwest = { version = "0.12", default-features = false }
 
 [dev-dependencies]
 base64 = { workspace = true }

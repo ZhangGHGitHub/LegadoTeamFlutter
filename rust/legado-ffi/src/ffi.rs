@@ -594,15 +594,18 @@ pub mod ffi {
 
     /// 订阅 WebView DOM 执行请求事件流（长期存活，Stream\<String\>）
     ///
-    /// 书源 `@webjs` / 正文 webJs / `java.webView*` 在 Flutter 已订阅时
-    /// 经此通道挂起等待真实 WebView 执行。事件 JSON 字段（snake_case）：
-    /// `key` / `action` / `html` / `url` / `js` / `source_regex` /
+    /// 书源 `@webjs` / 正文 webJs / `java.webView*` / URL 选项 `webView=true`
+    /// 在 Flutter 已订阅时经此通道挂起等待真实 WebView 执行。事件 JSON 字段
+    /// （snake_case）：`key` / `action` / `html` / `url` / `js` / `source_regex` /
     /// `override_url_regex` / `cache_first` / `delay_time` / `is_rule` /
-    /// `result` / `source_key` / `cookie` / `created_at_ms`。订阅时先回放
-    /// 进行中请求。`source_key` / `cookie` 为项 B 加法式字段（`serde
-    /// default` 空串），旧端忽略未知字段不破坏反序列化。
-    /// UI 执行后经 [`webview_submit`] / [`webview_submit_result_with_cookies`]
-    /// 回传；超时/取消调 [`webview_cancel`]。
+    /// `result` / `source_key` / `cookie` / `headers` / `created_at_ms`。订阅时
+    /// 先回放进行中请求。`source_key` / `cookie` / `headers` 为加法式字段
+    /// （`serde(default)` 空串缺省），旧端忽略未知字段不破坏反序列化；其中
+    /// `headers`（批2a）为逐请求请求头 JSON 对象串（已剔除 `proxy` 伪头、
+    /// 未并入属域 JS cookie），供 Android `loadUrl(url, headers)` +
+    /// `settings.userAgentString` / Dart 回退 `loadRequest(uri, headers:)` 使用。
+    /// UI 执行后经 [`webview_submit`] / [`webview_submit_result_with_cookies`] /
+    /// [`webview_submit_result_with_meta`] 回传；超时/取消调 [`webview_cancel`]。
     pub async fn webview_request_stream(sink: StreamSink<String>) -> Result<(), BridgeError> {
         crate::api::webview_api::run_webview_request_stream(|event| {
             sink.add(event).map_err(|e| e.to_string())
@@ -634,6 +637,29 @@ pub mod ffi {
             &key,
             &result,
             &cookies_json,
+        ))
+    }
+
+    /// 提交 WebView 执行结果 + 域 cookie 回流 + 最终 URL/重定向元信息
+    /// （批2a，加法式条目）
+    ///
+    /// `meta_json` — JSON 对象：`{"final_url": String, "is_redirect": bool}`
+    /// （空串/非法 JSON 按空串 + false 处理；旧 Kotlin 缺键兼容）。
+    /// `final_url` 供 URL 选项 `webView=true` 请求链作重定向后基准 URL，
+    /// `is_redirect` 对齐上游 `priorResponse.isRedirect`。cookie 持久化语义同
+    /// [`webview_submit_result_with_cookies`]（先持久化后唤醒）。旧
+    /// [`webview_submit`] / [`webview_submit_result_with_cookies`] 冻结不动。
+    pub fn webview_submit_result_with_meta(
+        key: String,
+        result: String,
+        cookies_json: String,
+        meta_json: String,
+    ) -> Result<bool, BridgeError> {
+        Ok(crate::api::webview_api::submit_webview_result_with_meta(
+            &key,
+            &result,
+            &cookies_json,
+            &meta_json,
         ))
     }
 

@@ -1288,6 +1288,13 @@ pub(crate) async fn search_single_source(
     // None/Some(false) 不补），发送前由 legado-net 剥离、绝不出网；
     // 读侧 DB cookie 注入由 legado-net 无条件完成，与此无关。
     legado_fetcher::web_book::apply_cookie_jar_marker(&mut headers, source);
+    // 批2a code-review P1-1a：源 header 的 `proxy` 键是代理配置而非 HTTP 头
+    //（上游 `AnalyzeUrl.kt:142-146` 提取后即从 headerMap 删除）；`AnalyzeUrl`
+    // 只删除自己持有的 header 副本，合并回来的**原始源 header** 仍可能带该键，
+    // 发送前必须剔除伪头（大小写不敏感），防代理凭据随普通 HTTP 头外泄。
+    // 注：搜索路径的 proxy 选项消费接线（take_proxy_option → client 代理）
+    // 尚未实现，待后续批（登记见 docs/API_CONTRACT.md §2.3）。
+    legado_fetcher::web_book::strip_proxy_header(&mut headers);
     let headers_opt = if headers.is_empty() {
         None
     } else {
@@ -2444,6 +2451,100 @@ mod tests {
             hits.load(Ordering::SeqCst),
             3,
             "retry=2 → 服务器精确收到 3 次请求（2 次 500 + 1 次 200）"
+        );
+    }
+
+    /// 批2a code-review P1-1a 回归：搜索路径源 header 的 `proxy` 伪头不得出网。
+    ///
+    /// 源 header 的 `proxy` 键是代理配置而非 HTTP 头（上游 `AnalyzeUrl.kt:142-146`
+    /// 提取后即从 headerMap 删除）；改前 `search_single_source` 合并 header 后
+    /// 未剔除，伪头（含代理凭据）会作为普通 HTTP 头外发。修复：合并后、发送前
+    /// 调用 `legado_fetcher::web_book::strip_proxy_header`（大小写不敏感）。
+    #[test]
+    fn test_search_single_source_strips_proxy_pseudo_header() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        // 回环服务器：记录每个请求头全文，响应 200 + 可解析 HTML
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 回环服务器");
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                    if head.len() > 16 * 1024 {
+                        break;
+                    }
+                }
+                if let Ok(mut guard) = seen_srv.lock() {
+                    guard.push(String::from_utf8_lossy(&head).to_string());
+                }
+                let body = r#"<html><body><div class="book"><a class="name" href="/b/1">斗破苍穹</a><span class="author">天蚕土豆</span></div></body></html>"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut source = make_source_with_rules(
+            ".book",
+            ".name",
+            ".author",
+            ".name@href",
+            ".cover@src",
+            ".intro",
+            ".last",
+        );
+        source.book_source_url = format!("http://127.0.0.1:{port}");
+        source.search_url = Some(format!("http://127.0.0.1:{port}/s?q=searchKey"));
+        // proxy 伪头（含凭据）+ 大小写变体 + 普通业务头：伪头必须剔除，
+        // 普通头照常透传
+        source.header = Some(
+            r#"{"proxy": "http://user:secret@127.0.0.1:9", "Proxy": "socks5://leak@127.0.0.1:10", "X-Custom": "keep-me"}"#
+                .to_string(),
+        );
+
+        let client = LegadoClient::new(LegadoClientConfig {
+            no_proxy: true,
+            ..LegadoClientConfig::default()
+        })
+        .unwrap();
+        let results = crate::runtime::block_on(async {
+            search_single_source(&client, &source, "斗破", 1, false).await
+        })
+        .expect("剔除伪头后搜索应成功");
+        assert_eq!(results.len(), 1, "应解析出 1 条结果");
+
+        let head = seen
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            !head.contains("proxy:"),
+            "proxy 伪头不得作为 HTTP 头出网: {head}"
+        );
+        assert!(
+            !head.contains("secret") && !head.contains("leak"),
+            "代理凭据不得随伪头外泄: {head}"
+        );
+        assert!(
+            head.contains("x-custom: keep-me"),
+            "普通业务头必须照常透传: {head}"
         );
     }
 

@@ -21,7 +21,7 @@ use legado_core::{LegadoError, LegadoResult};
 use legado_js::host_api::variable_store;
 use legado_js::js_source::js_source_book::JsSourceBookOrchestrator;
 use legado_js::JsSourceConfig;
-use legado_net::LegadoClient;
+use legado_net::{LegadoClient, LegadoRawResponse};
 use legado_parser::{compile_regex_safe, set_global_variable_reader, AnalyzeUrl};
 
 use crate::book_type::book_type_of_source;
@@ -925,6 +925,228 @@ pub fn strip_proxy_header(headers: &mut HashMap<String, String>) {
     headers.retain(|key, _| !key.eq_ignore_ascii_case("proxy"));
 }
 
+/// 提取本次请求的代理配置并从合并请求头中移除 `proxy` 伪头（批2a）
+///
+/// 优先级对齐上游 `AnalyzeUrl`：
+/// 1. URL 选项 `{"proxy": ...}`（`analyze_url.proxy()`；`apply_option` 覆盖语义）；
+/// 2. 书源 `header` 的 `proxy` 键（上游 `AnalyzeUrl.kt:150-155` 从 headerMap
+///    提取并移除）。
+///
+/// 返回值已 trim，空串视为未配置。调用方随后仍应调用 [`strip_proxy_header`]
+/// 兜底（防大小写变体/其它路径残留）。
+fn take_proxy_option(
+    analyze_url: &AnalyzeUrl,
+    headers: &mut HashMap<String, String>,
+) -> Option<String> {
+    let header_key = headers
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("proxy"))
+        .cloned();
+    let from_header = header_key.and_then(|k| headers.remove(&k));
+    analyze_url
+        .proxy()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            from_header
+                .map(|v| v.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// 构造 WebView 事件 `headers` 字段（JSON 对象字符串，批2a）
+///
+/// - 仅含显式请求头（源 header + URL 选项 header，`proxy` 伪头已剔除），
+///   **不**合并属域 JS cookie（cookie 由 `WebViewRequest.cookie` 经
+///   CookieManager 预写，避免与 Cookie 头重复）；
+/// - 缺 `User-Agent` 时补进程默认 UA（对齐上游 `BaseSource.getHeaderMap`
+///   缺省注入 UA + `BackstageWebView` 以 `headerMap[UA]` 设 userAgentString）。
+fn serialize_webview_headers(headers: &HashMap<String, String>) -> String {
+    let mut map = headers.clone();
+    if !map.keys().any(|k| k.eq_ignore_ascii_case("user-agent")) {
+        map.insert(
+            "User-Agent".to_string(),
+            legado_net::default_user_agent(),
+        );
+    }
+    serde_json::to_string(&map).unwrap_or_default()
+}
+
+/// URL 选项 `webView=true` 抓取结果（批2a）
+struct WebViewFetchResult {
+    body: String,
+    final_url: String,
+    is_redirect: bool,
+}
+
+/// URL 选项 `webView=true` 的 WebView 回流通道请求（批2a，方案 B）
+///
+/// 对齐上游 `AnalyzeUrl.executeStrRequest` 的 `useWebView` 分支：
+/// - GET：以解析后 URL 载入 WebView；
+/// - POST：先经既有 HTTP 汇聚点（保留 retry/followRedirects/timeout/proxy/
+///   dnsIp）发 POST 取响应体，再以 `html=响应体, url=最终 URL` 载入 WebView
+///   （对齐 `AnalyzeUrl.kt:462-481`）；
+/// - `webJs` → WebView 内执行 JS；`webViewDelayTime` → 等待延时；`source_key`
+///   留空（不注入 java/source/cache 接口）；`cookie` 预填属域 JS cookie；
+/// - **降级策略（用户裁决 2026-12-26）**：无订阅者（headless/server/桌面）
+///   或 WebView 回传 `[ERROR] ...` / 空结果 / 超时 → 返回明确错误，
+///   **不静默回退普通 HTTP**；
+/// - 阻塞等待经 `spawn_blocking` 包裹（`request_and_wait_with_meta` 内部
+///   `Condvar` 阻塞）；结果已是解码后 Unicode 字符串，调用方不得再
+///   `decode_web_response`（防二次解码乱码）。
+async fn webview_fetch(
+    analyze_url: &AnalyzeUrl,
+    webview_headers: &HashMap<String, String>,
+    request_headers: Option<HashMap<String, String>>,
+    base_client: &LegadoClient,
+    proxy: Option<&str>,
+) -> LegadoResult<WebViewFetchResult> {
+    let url = analyze_url.url().to_string();
+    if !legado_core::webview_channel::has_subscribers() {
+        return Err(LegadoError::Internal(format!(
+            "URL 选项 webView=true 需要 WebView 能力，但当前无 WebView 通道订阅者（桌面/服务端/无头环境不可用；请求 {url}）"
+        )));
+    }
+
+    let (webview_url, webview_html) =
+        if *analyze_url.method() == legado_parser::RequestMethod::Post {
+            let response =
+                send_http_raw_with_client(base_client, analyze_url, request_headers, proxy).await?;
+            if !response.is_success() {
+                return Err(LegadoError::Network(format!(
+                    "HTTP {} for {}",
+                    response.status, url
+                )));
+            }
+            let final_url = if response.url.is_empty() {
+                url.clone()
+            } else {
+                response.url.clone()
+            };
+            let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
+            (final_url, body)
+        } else {
+            (url.clone(), String::new())
+        };
+
+    let headers_json = serialize_webview_headers(webview_headers);
+    let req = legado_core::webview_channel::WebViewRequest {
+        key: String::new(),
+        action: "webView".into(),
+        html: webview_html,
+        url: webview_url.clone(),
+        js: analyze_url.web_js().unwrap_or("").to_string(),
+        source_regex: String::new(),
+        override_url_regex: String::new(),
+        cache_first: false,
+        delay_time: analyze_url.web_view_delay_time() as i64,
+        is_rule: false,
+        result: String::new(),
+        // 留空：参考版 URL 选项路径 isRule=false → 不注入 java/source/cache 接口
+        // （我方 Android 以「isRule 或 sourceKey 非空」判定注入，传非空会多注入）
+        source_key: String::new(),
+        cookie: legado_js::host_api::cookie_store::cookies_for_url(&webview_url),
+        created_at_ms: 0,
+    };
+    let waited = tokio::task::spawn_blocking(move || {
+        legado_core::webview_channel::request_and_wait_with_meta(
+            req,
+            headers_json,
+            legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
+        )
+    })
+    .await
+    .map_err(|e| LegadoError::Internal(format!("WebView 等待任务失败: {e}")))?;
+    let outcome = waited.map_err(|e| match e {
+        LegadoError::Timeout(_) => {
+            LegadoError::Timeout(format!("URL 选项 webView=true 等待 WebView 超时（{url}）"))
+        }
+        other => LegadoError::Internal(format!("URL 选项 webView=true 执行失败（{url}）：{other}")),
+    })?;
+    if outcome.result.starts_with("[ERROR]") || outcome.result.trim().is_empty() {
+        return Err(LegadoError::Internal(format!(
+            "URL 选项 webView=true 执行失败（{url}）：{}",
+            if outcome.result.trim().is_empty() {
+                "WebView 返回空结果"
+            } else {
+                outcome.result.as_str()
+            }
+        )));
+    }
+    let final_url = if outcome.final_url.trim().is_empty() {
+        webview_url
+    } else {
+        outcome.final_url
+    };
+    Ok(WebViewFetchResult {
+        body: outcome.result,
+        final_url,
+        is_redirect: outcome.is_redirect,
+    })
+}
+
+/// 发送普通 HTTP 原始响应（批2a）：消费 `proxy` 与 `dnsIp`
+///
+/// - `dnsIp` 合法（可解析出至少一个 IP）→ 经 [`crate::request_options::send_raw_with_dns_ip`]
+///   构造一次性自定义解析客户端（同时消费 proxy / retry / followRedirects /
+///   `$timeout`）；
+/// - `dnsIp` 非法/空 → 对齐上游 `inetAddress ?: Dns.SYSTEM` 回落系统 DNS；
+/// - 其余情况按 proxy 派生 `LegadoClient::with_proxy` 后走既有 `send_raw`
+///   汇聚点（`retry`/`followRedirects`/`$timeout` 语义不变）。
+async fn send_http_raw_with_client(
+    base_client: &LegadoClient,
+    analyze_url: &AnalyzeUrl,
+    headers: Option<HashMap<String, String>>,
+    proxy: Option<&str>,
+) -> LegadoResult<LegadoRawResponse> {
+    if let Some(dns_ip) = analyze_url
+        .dns_ip()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !crate::request_options::parse_dns_ips(dns_ip).is_empty() {
+            return crate::request_options::send_raw_with_dns_ip(
+                base_client,
+                analyze_url,
+                headers,
+                dns_ip,
+                proxy,
+            )
+            .await;
+        }
+    }
+    let client = match proxy {
+        Some(p) => base_client.with_proxy(p)?,
+        None => base_client.clone(),
+    };
+    crate::analyze_request::send_raw(&client, analyze_url, headers).await
+}
+
+/// 消费 URL 选项 `bodyJs`（批2a）：仅非 webView 分支、响应解码后调用
+///
+/// 对齐上游 `AnalyzeUrl.kt:523-526`（`webView=true` 时 bodyJs 不执行；`type != null`
+/// 分支提前返回同样不执行）。无 quickjs 档沿用规则 JS 降级口径保留原文。
+fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoResult<String> {
+    if analyze_url
+        .body_js()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        return Ok(body);
+    }
+    #[cfg(feature = "quickjs")]
+    {
+        let executor = legado_js::executor::QuickJsExecutor::new("body_js");
+        analyze_url.eval_body_js(&body, &executor)
+    }
+    #[cfg(not(feature = "quickjs"))]
+    {
+        Ok(body)
+    }
+}
+
 /// 判断登录头能否附加到目标请求（目标是否与书源同站）
 ///
 /// 对齐原版 `AnalyzeUrl.isLoginHeaderSite`（legado-upstream #1099）：
@@ -1141,12 +1363,15 @@ impl RealBookSourceFetcher {
         // 合并请求头：书源全局 header + AnalyzeUrl 解析出的 header
         let mut headers = source_headers.cloned().unwrap_or_default();
         headers.extend(analyze_url.headers().clone());
-        // `proxy` 是源 header 的代理配置键（上游 AnalyzeUrl 提取后即从
-        // headerMap 删除，`AnalyzeUrl.kt:142-146`），不是 HTTP 头；这里
-        // 合并的是原始源 header，必须再剔除一次，防止代理凭据随请求外泄。
-        // 注：书源链路的 per-request 代理接线不在本批范围（仅 RSS 列表
-        // 路径 `rss::request::fetch_list` 已接线），此处只保证不出网。
+        // 批2a：提取代理配置（URL 选项 `proxy` 优先、其次源 header 的 `proxy`
+        // 键）并剔除 `proxy` 伪头——它不是 HTTP 头（上游 `AnalyzeUrl.kt:142-146`
+        // 提取后即从 headerMap 删除），不得随请求外泄代理凭据。
+        let proxy = take_proxy_option(analyze_url, &mut headers);
         strip_proxy_header(&mut headers);
+        // WebView 路径请求头快照：仅显式请求头（源 header + urlOption header，
+        // 已剔除 proxy），不含下方 merge_js_cookies 合并的属域 JS cookie——
+        // cookie 走 `WebViewRequest.cookie` 经 CookieManager 预填，避免重复。
+        let webview_headers = headers.clone();
 
         // JS `java.setCookie` 写入的 cookie：按请求 URL 属域取（`cookies_for_url`
         // 内部归一为 `getSubDomain(url)` 等价域名键，单一真源
@@ -1191,10 +1416,13 @@ impl RealBookSourceFetcher {
             //（AnalyzeUrl.kt:443 与 577-597），故 hex+POST 现按 POST 发送
             // ——对齐上游的既有行为变化，非回归；端到端用例见
             // `test_fetch_page_hex_post_dispatches_post`。
-            let raw = crate::analyze_request::send_raw(
+            // 批2a：`type != null` 对齐上游 AnalyzeUrl.kt:433-434 **不走 WebView**
+            // （本分支位于 webView 分支之前），但 proxy/dnsIp 照常生效。
+            let raw = send_http_raw_with_client(
                 &self.deps.client,
                 analyze_url,
                 headers_opt.clone(),
+                proxy.as_deref(),
             )
             .await?;
             if !raw.is_success() {
@@ -1215,12 +1443,40 @@ impl RealBookSourceFetcher {
             });
         }
 
+        // 批2a：URL 选项 `webView=true` → 走既有 WebView 回流通道（方案 B）。
+        // 结果已是解码后 Unicode 字符串，跳过 decode_web_response（防二次解码
+        // 乱码）；失败/不可用返回明确错误，不静默回退普通 HTTP。
+        if analyze_url.use_web_view() {
+            let fetched = webview_fetch(
+                analyze_url,
+                &webview_headers,
+                headers_opt,
+                &self.deps.client,
+                proxy.as_deref(),
+            )
+            .await?;
+            // 对齐上游 checkRedirect 日志语义（is_redirect 来自 WebView 元信息）
+            if fetched.is_redirect || fetched.final_url != url {
+                check_redirect_log(url, &fetched.final_url);
+            }
+            return Ok(FetchedPage {
+                body: fetched.body,
+                final_url: fetched.final_url,
+            });
+        }
+
         // 原始字节响应：对齐原版 ResponseBody.text()，避免目录/正文 HTML 的
         // meta charset=gbk 在 reqwest UTF-8 默认解码后不可逆乱码（七步阁等）。
         // P2-19 批3：urlOption followRedirects=false / retry 由汇聚点统一消费
-        //（不跟随客户端 + 非 2xx/3xx 即时重发）。
-        let response =
-            crate::analyze_request::send_raw(&self.deps.client, analyze_url, headers_opt).await?;
+        //（不跟随客户端 + 非 2xx/3xx 即时重发）。批2a：proxy / dnsIp 经
+        // send_http_raw_with_client 消费。
+        let response = send_http_raw_with_client(
+            &self.deps.client,
+            analyze_url,
+            headers_opt,
+            proxy.as_deref(),
+        )
+        .await?;
 
         if !response.is_success() {
             return Err(LegadoError::Network(format!(
@@ -1236,10 +1492,10 @@ impl RealBookSourceFetcher {
             response.url.clone()
         };
 
-        Ok(FetchedPage {
-            body: decode_web_response(&response.body, &response.headers, analyze_url.charset()),
-            final_url,
-        })
+        let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
+        // 批2a：bodyJs 仅非 webView 分支执行（响应解码后替换正文）
+        let body = apply_body_js_option(body, analyze_url)?;
+        Ok(FetchedPage { body, final_url })
     }
 
     /// 直接 GET 一个 URL（用于章节内容等简单场景）
@@ -1292,30 +1548,53 @@ impl RealBookSourceFetcher {
         // 分页 / subContent / 目录 nextTocUrl 分页等请求丢失 JS cookie）
         let mut headers = source_headers.cloned().unwrap_or_default();
         headers.extend(analyze_url.headers().clone());
-        // 批29b 审查 P2-6：`proxy` 是源 header 的代理配置键，不是 HTTP 头；
-        // 本助手承载正文/Toc 分页等合并后请求，发送前统一剔除（与
-        // fetch_page 同一不变式，防代理凭据外泄）。
+        // 批2a：提取 proxy 配置（URL 选项优先、其次源 header）并剔除伪头
+        let proxy = take_proxy_option(&analyze_url, &mut headers);
         strip_proxy_header(&mut headers);
+        let webview_headers = headers.clone();
         legado_js::host_api::cookie_store::merge_js_cookies(&mut headers, request_url);
         let headers_opt = if headers.is_empty() {
             None
         } else {
             Some(headers)
         };
-        // 简单 GET 同样必须保留字节至 charset 检测结束：正文/目录 URL 通常
-        // 没有显式 UrlOption.charset，只能依赖响应头或 HTML meta。
-        // `send_raw` 统一消费 `$timeout` / `retry` / `followRedirects` /
-        // method（POST 分页）与 data: URI 短路。
-        let response =
-            crate::analyze_request::send_raw(&self.deps.client, &analyze_url, headers_opt).await?;
-        if !response.is_success() {
-            return Err(LegadoError::Network(format!(
-                "HTTP {} for {}",
-                response.status, request_url
-            )));
-        }
-        check_redirect_log(request_url, &response.url);
-        let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
+        // 批2a：URL 选项 webView=true → WebView 回流通道（结果已解码，跳过
+        // decode_web_response；失败明确报错，不静默回退普通 HTTP）。
+        let body = if analyze_url.use_web_view() {
+            webview_fetch(
+                &analyze_url,
+                &webview_headers,
+                headers_opt,
+                &self.deps.client,
+                proxy.as_deref(),
+            )
+            .await?
+            .body
+        } else {
+            // 简单 GET 同样必须保留字节至 charset 检测结束：正文/目录 URL 通常
+            // 没有显式 UrlOption.charset，只能依赖响应头或 HTML meta。
+            // `send_raw` 统一消费 `$timeout` / `retry` / `followRedirects` /
+            // method（POST 分页）与 data: URI 短路；批2a 经
+            // send_http_raw_with_client 消费 proxy / dnsIp。
+            let response = send_http_raw_with_client(
+                &self.deps.client,
+                &analyze_url,
+                headers_opt,
+                proxy.as_deref(),
+            )
+            .await?;
+            if !response.is_success() {
+                return Err(LegadoError::Network(format!(
+                    "HTTP {} for {}",
+                    response.status, request_url
+                )));
+            }
+            check_redirect_log(request_url, &response.url);
+            let body =
+                decode_web_response(&response.body, &response.headers, analyze_url.charset());
+            // 批2a：bodyJs 仅非 webView 分支执行
+            apply_body_js_option(body, &analyze_url)?
+        };
         if use_page_cache {
             cache_put_page_body(url, &body);
         }
@@ -1353,26 +1632,49 @@ impl RealBookSourceFetcher {
         let request_url = analyze_url.url();
         let mut headers = source_headers.cloned().unwrap_or_default();
         headers.extend(analyze_url.headers().clone());
-        // 批29b 审查 P2-6：合并后的源 header 须剔除 `proxy` 伪头（同上，
-        // 目录分页请求同样不得外泄代理凭据）
+        // 批2a：提取 proxy 配置并剔除 `proxy` 伪头（目录分页同样不得外泄）
+        let proxy = take_proxy_option(&analyze_url, &mut headers);
         strip_proxy_header(&mut headers);
+        let webview_headers = headers.clone();
         legado_js::host_api::cookie_store::merge_js_cookies(&mut headers, request_url);
         let headers_opt = if headers.is_empty() {
             None
         } else {
             Some(headers)
         };
-        let response =
-            crate::analyze_request::send_raw(&self.deps.client, &analyze_url, headers_opt).await?;
-        if !response.is_success() {
-            eprintln!(
-                "[web_book] toc page HTTP {} for {request_url} → 截断判停（对齐上游 body-null 保留前缀）",
-                response.status
-            );
-            return Ok(None);
-        }
-        check_redirect_log(request_url, &response.url);
-        let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
+        // 批2a：URL 选项 webView=true → WebView 回流通道（失败 Err → 整刷失败，
+        // 对齐上游异常语义；不静默回退普通 HTTP）
+        let body = if analyze_url.use_web_view() {
+            webview_fetch(
+                &analyze_url,
+                &webview_headers,
+                headers_opt,
+                &self.deps.client,
+                proxy.as_deref(),
+            )
+            .await?
+            .body
+        } else {
+            let response = send_http_raw_with_client(
+                &self.deps.client,
+                &analyze_url,
+                headers_opt,
+                proxy.as_deref(),
+            )
+            .await?;
+            if !response.is_success() {
+                eprintln!(
+                    "[web_book] toc page HTTP {} for {request_url} → 截断判停（对齐上游 body-null 保留前缀）",
+                    response.status
+                );
+                return Ok(None);
+            }
+            check_redirect_log(request_url, &response.url);
+            let body =
+                decode_web_response(&response.body, &response.headers, analyze_url.charset());
+            // 批2a：bodyJs 仅非 webView 分支执行
+            apply_body_js_option(body, &analyze_url)?
+        };
         cache_put_page_body(url, &body);
         Ok(Some(body))
     }
@@ -3264,10 +3566,12 @@ impl RealBookSourceFetcher {
                                         )
                                         .unwrap_or_default();
                                     req_headers.extend(page_analyze.headers().clone());
-                                    // 批29b 审查 P2-6：源 header 的 `proxy` 是代理配置
-                                    // 键而非 HTTP 头，合并后发送前剔除（本分支直发
-                                    // client，绕过 fetch_page/fetch_simple 的剔除点）
+                                    // 批2a：提取 proxy 配置（URL 选项优先、其次源
+                                    // header）并剔除 `proxy` 伪头（本分支直发 client，
+                                    // 绕过 fetch_page/fetch_simple 的剔除点）
+                                    let proxy = take_proxy_option(&page_analyze, &mut req_headers);
                                     strip_proxy_header(&mut req_headers);
+                                    let webview_headers = req_headers.clone();
                                     legado_js::host_api::cookie_store::merge_js_cookies(
                                         &mut req_headers,
                                         page_request_url,
@@ -3277,30 +3581,50 @@ impl RealBookSourceFetcher {
                                     } else {
                                         Some(req_headers)
                                     };
-                                    let response = crate::analyze_request::send_raw(
-                                        &client,
-                                        &page_analyze,
-                                        req_headers,
-                                    )
-                                    .await?;
-                                    if !response.is_success() {
-                                        return Err(LegadoError::Network(format!(
-                                            "HTTP {} for {}",
-                                            response.status, page_request_url
-                                        )));
-                                    }
-                                    let decoded = decode_web_response(
-                                        &response.body,
-                                        &response.headers,
-                                        page_analyze.charset(),
-                                    );
-                                    cache_put_page_body(&page_url, &decoded);
-                                    let final_url = if response.url.is_empty() {
-                                        page_url.clone()
+                                    // 批2a：URL 选项 webView=true → WebView 回流通道
+                                    // （失败 Err → 整刷失败；结果已解码，跳过
+                                    // decode_web_response）
+                                    if page_analyze.use_web_view() {
+                                        let fetched = webview_fetch(
+                                            &page_analyze,
+                                            &webview_headers,
+                                            req_headers,
+                                            &client,
+                                            proxy.as_deref(),
+                                        )
+                                        .await?;
+                                        cache_put_page_body(&page_url, &fetched.body);
+                                        (fetched.body, fetched.final_url)
                                     } else {
-                                        response.url.clone()
-                                    };
-                                    (decoded, final_url)
+                                        let response = send_http_raw_with_client(
+                                            &client,
+                                            &page_analyze,
+                                            req_headers,
+                                            proxy.as_deref(),
+                                        )
+                                        .await?;
+                                        if !response.is_success() {
+                                            return Err(LegadoError::Network(format!(
+                                                "HTTP {} for {}",
+                                                response.status, page_request_url
+                                            )));
+                                        }
+                                        let decoded = decode_web_response(
+                                            &response.body,
+                                            &response.headers,
+                                            page_analyze.charset(),
+                                        );
+                                        // 批2a：bodyJs 仅非 webView 分支执行
+                                        let decoded =
+                                            apply_body_js_option(decoded, &page_analyze)?;
+                                        cache_put_page_body(&page_url, &decoded);
+                                        let final_url = if response.url.is_empty() {
+                                            page_url.clone()
+                                        } else {
+                                            response.url.clone()
+                                        };
+                                        (decoded, final_url)
+                                    }
                                 }
                             };
                             // P2-9 ①：src = 本页响应体（先序列化再 move 进构造器）
@@ -3459,6 +3783,7 @@ fn infer_total_chapter_num(body: &str, chapter: &WebChapter) -> i32 {
 }
 
 /// 抓取结果：响应体 + 最终 URL（对标 Kotlin `StrResponse.body` / `StrResponse.url`）
+#[derive(Debug)]
 struct FetchedPage {
     body: String,
     final_url: String,
@@ -9312,9 +9637,15 @@ mod tests {
     /// 审查 P1-1（book 路径）：`fetch_page` 合并源 header 后必须剔除 `proxy`
     /// 键——它是代理配置而非 HTTP 头（上游 `AnalyzeUrl.kt:142-146` 同样从
     /// headerMap 删除），不得随请求外泄；其他源 header 照常透传。
+    ///
+    /// [批2a 更新] `proxy` 键现已接入主链（经 reqwest 代理发送），故夹具改用
+    /// 本地回环代理服务器承接请求：既验证代理消费，也验证 `proxy` 伪头不随
+    /// 请求外发、静态源 header 照常透传。
     #[test]
     fn test_fetch_page_strips_proxy_header_from_source_headers() {
-        let (port, seen) = spawn_set_cookie_html_server();
+        let (proxy_port, seen) = spawn_loopback_server(
+            r#"<html><body><div id="content">正文内容</div></body></html>"#,
+        );
         let client = LegadoClient::new(legado_net::LegadoClientConfig {
             no_proxy: true,
             ..legado_net::LegadoClientConfig::default()
@@ -9322,23 +9653,26 @@ mod tests {
         .expect("test http client");
         let fetcher = RealBookSourceFetcher::new(client);
         let source_headers = HashMap::from([
-            ("proxy".to_string(), "http://u:p@h:1".to_string()),
+            (
+                "proxy".to_string(),
+                format!("http://127.0.0.1:{proxy_port}"),
+            ),
             ("X-Rss-Test".to_string(), "v".to_string()),
         ]);
         let analyze_url = AnalyzeUrl::new(
-            &format!("http://127.0.0.1:{port}/page"),
+            "http://proxy-target.invalid/page",
             None,
             None,
-            "http://127.0.0.1/",
+            "http://proxy-target.invalid/",
             None,
         );
 
         let body = block_on(fetcher.fetch_url(&analyze_url, Some(&source_headers)))
-            .expect("回环取页应成功");
+            .expect("经本地代理取页应成功");
 
         assert!(body.contains("正文内容"));
         let seen = seen.lock().unwrap();
-        let head = seen.first().expect("回环服务器应收到 1 次请求");
+        let head = seen.first().expect("回环代理服务器应收到 1 次请求");
         let lower = head.to_ascii_lowercase();
         assert!(lower.contains("x-rss-test: v"), "源 header 应透传: {head}");
         assert!(
@@ -9447,7 +9781,11 @@ mod tests {
         let source: BookSource = serde_json::from_value(serde_json::json!({
             "bookSourceUrl": same_site,
             "bookSourceName": "并发分页门控",
-            "header": r#"{"proxy":"http://u:p@h:1","X-Static":"v"}"#,
+            // [批2a] proxy 已接主链：空值不派生代理（避免把回环分页路由到不可达
+            // 代理）；仍验证 `proxy` 伪头被剔除不出网。非空代理路由由
+            // `test_url_option_proxy_routes_via_reqwest_proxy` /
+            // `test_source_header_proxy_routes_and_static_header_sent` 覆盖。
+            "header": r#"{"proxy":"","X-Static":"v"}"#,
             "ruleToc": {
                 "chapterList": "$.rows",
                 "chapterName": "$.name",
@@ -9497,7 +9835,8 @@ mod tests {
         let source: BookSource = serde_json::from_value(serde_json::json!({
             "bookSourceUrl": same_site,
             "bookSourceName": "串行分页门控",
-            "header": r#"{"proxy":"http://u:p@h:1","X-Static":"v"}"#,
+            // [批2a] proxy 已接主链：空值不派生代理；仍验证 `proxy` 伪头被剔除
+            "header": r#"{"proxy":"","X-Static":"v"}"#,
             "ruleToc": {
                 "chapterList": "$.rows",
                 "chapterName": "$.name",
@@ -10305,5 +10644,387 @@ mod tests {
             seen.iter().any(|line| line.contains("/list/3")),
             "JSON 分类 URL 的页码占位符应求值为 3: {seen:?}"
         );
+    }
+
+    // ─── 批2a：AnalyzeUrl 选项族（webView/webJs/webViewDelayTime/bodyJs/dnsIp/proxy） ───
+
+    /// 批2a 测试回环服务器：读完整请求头（及 Content-Length 请求体），回固定正文
+    fn spawn_loopback_server(body: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 回环服务器");
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                    if head.len() > 16 * 1024 {
+                        break;
+                    }
+                }
+                let head_str = String::from_utf8_lossy(&head).to_string();
+                let content_len = head_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = stream.read_exact(&mut body_buf);
+                }
+                if let Ok(mut guard) = seen_srv.lock() {
+                    guard.push(head_str);
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (port, seen)
+    }
+
+    /// WebView 通道测试串行锁（全局单例通道；测试并行下隔离订阅者状态）
+    static WEBVIEW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 清理 WebView 通道订阅者：广播一次哑请求促使已断开 Sender 被剔除，再取消
+    fn drain_webview_subscribers() {
+        let mgr = legado_core::webview_channel::webview_manager();
+        let handle = mgr.request(legado_core::webview_channel::WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://drain.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        });
+        let key = handle.key().to_string();
+        mgr.cancel(&key);
+    }
+
+    /// proxy（URL 选项）：请求经指定代理发出（目标域名不可解析仍成功），
+    /// proxy 伪头不出网
+    #[test]
+    fn test_url_option_proxy_routes_via_reqwest_proxy() {
+        let (proxy_port, seen) = spawn_loopback_server("proxy-ok");
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(
+                r#"http://proxy-target.invalid/hello,{{"proxy":"{proxy_url}"}}"#
+            ),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 proxy 选项");
+        assert_eq!(analyze_url.proxy(), Some(proxy_url.as_str()));
+
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_url(&analyze_url, None))
+            .expect("经代理请求应成功（目标域名不可解析由代理承接）");
+        assert_eq!(body, "proxy-ok");
+        let seen = seen.lock().unwrap();
+        let head = seen.first().expect("代理服务器应收到请求");
+        assert!(
+            head.contains("proxy-target.invalid"),
+            "请求行应携带目标绝对 URL: {head}"
+        );
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("proxy:")),
+            "proxy 配置键不得作为 HTTP 头外发: {head}"
+        );
+    }
+
+    /// proxy（书源 header 的 `proxy` 键）：同样接主链；静态源 header 照常透传
+    #[test]
+    fn test_source_header_proxy_routes_and_static_header_sent() {
+        let (proxy_port, seen) = spawn_loopback_server("header-proxy-ok");
+        let source_headers = HashMap::from([
+            ("proxy".to_string(), format!("http://127.0.0.1:{proxy_port}")),
+            ("X-Static".to_string(), "v".to_string()),
+        ]);
+        let analyze_url = AnalyzeUrl::parse(
+            "http://header-proxy-target.invalid/hello",
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 URL");
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_url(&analyze_url, Some(&source_headers)))
+            .expect("源 header proxy 应经代理发出");
+        assert_eq!(body, "header-proxy-ok");
+        let seen = seen.lock().unwrap();
+        let head = seen.first().expect("代理服务器应收到请求");
+        assert!(head.contains("header-proxy-target.invalid"), "{head}");
+        assert!(
+            head.to_ascii_lowercase().contains("x-static: v"),
+            "静态源 header 应照常透传: {head}"
+        );
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("proxy:")),
+            "proxy 伪头不得外发: {head}"
+        );
+    }
+
+    /// dnsIp：不可解析主机名经自定义解析直连指定 IP（请求 Host 仍为原域名）
+    #[test]
+    fn test_url_option_dns_ip_injects_custom_resolver() {
+        let (port, seen) = spawn_loopback_server("dns-ip-ok");
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(r#"http://dnsip-probe.invalid:{port}/page,{{"dnsIp":"127.0.0.1"}}"#),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 dnsIp 选项");
+        assert_eq!(analyze_url.dns_ip(), Some("127.0.0.1"));
+
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, None))
+            .expect("dnsIp 自定义解析应直连 127.0.0.1");
+        assert_eq!(page.body, "dns-ip-ok");
+        let seen = seen.lock().unwrap();
+        let head = seen.first().expect("回环服务器应收到请求");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("host: dnsip-probe.invalid:{port}")),
+            "Host 头应保持原域名: {head}"
+        );
+    }
+
+    /// bodyJs：非 webView 分支响应解码后求值替换正文（quickjs 档）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_url_option_body_js_transforms_response_body() {
+        let (port, _seen) = spawn_loopback_server("old-body");
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(r#"http://127.0.0.1:{port}/x,{{"bodyJs":"result.replace('old','new')"}}"#),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let fetcher = test_fetcher();
+        let body = block_on(fetcher.fetch_url(&analyze_url, None))
+            .expect("bodyJs 请求应成功");
+        assert_eq!(body, "new-body", "bodyJs 应替换响应正文");
+    }
+
+    /// webView 分流：走既有 WebView 通道（headers 透传 / webJs / delayTime /
+    /// source_key 留空 / bodyJs 不执行 / final_url 回传），GET 不发普通 HTTP
+    #[test]
+    fn test_url_option_webview_routes_channel_with_headers_and_meta() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let (port, seen) = spawn_loopback_server("old-body");
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
+            let headers =
+                legado_core::webview_channel::webview_manager().request_headers(&evt.key);
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "<html>from-webview-old-body</html>",
+                "https://final.webview.test/redirected",
+                true,
+            );
+            (evt, headers, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(
+                r#"http://127.0.0.1:{port}/page,{{"webView":true,"webJs":"document.title","webViewDelayTime":1500,"bodyJs":"result.replace('old','new')"}}"#
+            ),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let source_headers = HashMap::from([
+            ("X-Custom".to_string(), "v1".to_string()),
+            ("proxy".to_string(), "http://u:p@127.0.0.1:1".to_string()),
+        ]);
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers)))
+            .expect("webView 通道请求应成功");
+
+        // 结果不再 decode_web_response（原样 Unicode），bodyJs 不作用于 webView 分支
+        assert_eq!(page.body, "<html>from-webview-old-body</html>");
+        assert_eq!(page.final_url, "https://final.webview.test/redirected");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "webView GET 分支不得发普通 HTTP 请求（不静默回退）"
+        );
+
+        let (evt, headers_json, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(evt.action, "webView");
+        assert_eq!(evt.url, format!("http://127.0.0.1:{port}/page"));
+        assert_eq!(evt.html, "");
+        assert_eq!(evt.js, "document.title");
+        assert_eq!(evt.delay_time, 1500);
+        assert!(!evt.is_rule, "URL 选项路径 is_rule 恒 false");
+        assert!(
+            evt.source_key.is_empty(),
+            "source_key 必须留空（防 Android 按非空规则额外注入 JS 接口）"
+        );
+        let headers: serde_json::Value =
+            serde_json::from_str(&headers_json).expect("headers 应为 JSON 对象串");
+        assert_eq!(headers["X-Custom"], "v1");
+        assert!(
+            headers["User-Agent"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "缺 UA 时补默认 UA: {headers}"
+        );
+        assert!(headers.get("proxy").is_none(), "proxy 伪头不得进 headers");
+        assert!(
+            headers.get("Cookie").is_none(),
+            "属域 JS cookie 走 cookie 字段，不并入 headers"
+        );
+
+        drain_webview_subscribers();
+    }
+
+    /// webView + POST：先发 POST 取响应体作 html/base，再走 WebView 通道
+    #[test]
+    fn test_url_option_webview_post_preflights_http_then_loads_html() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let (port, seen) = spawn_loopback_server("posted-html");
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "post-result",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(
+                r#"http://127.0.0.1:{port}/post,{{"webView":true,"method":"POST","body":"a=1"}}"#
+            ),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView POST 选项");
+        let fetcher = test_fetcher();
+        let page = block_on(fetcher.fetch_page(&analyze_url, None))
+            .expect("webView POST 请求应成功");
+        assert_eq!(page.body, "post-result");
+        // 未回传 final_url → 回退 POST 预检的最终 URL（请求 URL）
+        assert_eq!(page.final_url, format!("http://127.0.0.1:{port}/post"));
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(evt.html, "posted-html", "POST 响应体应作为 WebView html");
+        assert_eq!(evt.url, format!("http://127.0.0.1:{port}/post"));
+        let seen = seen.lock().unwrap();
+        let head = seen.first().expect("应发起一次 POST 预检");
+        assert!(
+            head.lines()
+                .next()
+                .unwrap_or("")
+                .starts_with("POST "),
+            "预检应为 POST: {head}"
+        );
+
+        drain_webview_subscribers();
+    }
+
+    /// webView 失败路径①：无订阅者 → 明确报错，不静默回退普通 HTTP
+    #[test]
+    fn test_url_option_webview_without_subscriber_errors_without_http_fallback() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let (port, seen) = spawn_loopback_server("http-should-not-be-hit");
+        let analyze_url = AnalyzeUrl::parse(
+            &format!(r#"http://127.0.0.1:{port}/page,{{"webView":true}}"#),
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let err = block_on(fetcher.fetch_page(&analyze_url, None))
+            .expect_err("无订阅者必须报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("webView=true") && msg.contains("无 WebView 通道订阅者"),
+            "错误文案应说明 webView 选项要求与失败原因: {msg}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "不得静默回退普通 HTTP（回环服务器零请求）"
+        );
+    }
+
+    /// webView 失败路径②：桌面端回传 `[ERROR] ...` → 明确报错（含原因）
+    #[test]
+    fn test_url_option_webview_error_result_propagates() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
+            legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "[ERROR] WebView 能力在当前平台不可用（仅 Android/iOS/macOS）",
+                "",
+                false,
+            )
+        });
+
+        let analyze_url = AnalyzeUrl::parse(
+            "https://desktop-unavailable.invalid/page,{\"webView\":true}",
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 webView 选项");
+        let fetcher = test_fetcher();
+        let err = block_on(fetcher.fetch_page(&analyze_url, None))
+            .expect_err("WebView 返回 [ERROR] 必须上抛");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("webView=true") && msg.contains("[ERROR] WebView 能力在当前平台不可用"),
+            "错误应保留 webView 选项上下文与平台失败原因: {msg}"
+        );
+        assert!(receiver.join().unwrap());
+
+        drain_webview_subscribers();
     }
 }

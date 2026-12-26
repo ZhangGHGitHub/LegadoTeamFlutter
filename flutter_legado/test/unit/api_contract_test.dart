@@ -774,7 +774,13 @@ const _ffiAllowedDartOnly = <String>{};
 /// §2.x 中不映射到 BookApi 的纯 FFI 登记行。新增此类行必须显式登记并说明原因。
 /// `rssUpdateSource`：§2 导语已明示尚未封装进 BookApi（能力由 `updateRssSource`
 /// 接通、方法名不同且未登记 §1.7 表 A）。
-const _signatureGateNonBookApiRows = <String>{'rssUpdateSource'};
+/// `webviewSubmitResultWithMeta`：批2a 加法式 WebView 元信息回传（`final_url` +
+/// `is_redirect`），纯 FFI 登记行；Dart 侧由 `PlatformBridgeService` 直调 FRB
+/// wrapper，不进 BookApi/MockBookApi（避免扩展 Mock 契约面）。
+const _signatureGateNonBookApiRows = <String>{
+  'rssUpdateSource',
+  'webviewSubmitResultWithMeta',
+};
 
 /// §2.x 签名门禁不覆盖的 BookApi-only 别名：§1.7 表 A 将
 /// `getChaptersWithMeta` 映射到 §2.9 `getChapters` 行（复用同一 FFI），但两者

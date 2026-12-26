@@ -2,6 +2,7 @@ package io.legado.flutter
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
@@ -28,7 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   isRule 或 sourceKey 非空时注入 java/source/cache JavascriptInterface +
  *   getInjectionString；B1 加法式返回 cookie 回流信封，见 [buildEnvelope]；
  *   B2 webView 主路径 eval 结果空/命中挑战签名时按阶梯重试，见
- *   [RETRY_LADDER_MS] / [CHALLENGE_SIGNATURES]）
+ *   [RETRY_LADDER_MS] / [CHALLENGE_SIGNATURES]；批2a 加法式：headers
+ *   （逐请求请求头 JSON 对象串）→ loadUrl(url, headerMap) + UA 设
+ *   userAgentString，信封追加 final_url / is_redirect 键）
  *
  * — WebViewBridge + Bridge｜2026-08-13｜项 B/B1 cookie 回流 + sourceKey
  * ｜2026-09-26 项 B/B2 eval 重试阶梯
@@ -141,6 +144,16 @@ class WebViewBridge {
         // B4（设计文档 §3 项 B）：Rust 按请求 URL 域从 JS cookie store
         // 预取的属域 cookie（"k1=v1; k2=v2"，无则空串）
         val cookie = call.argument<String>("cookie").orEmpty()
+        // 批2a（加法式）：逐请求请求头 JSON 对象串（空串 = 无；Rust 侧已
+        // 剔除 proxy 伪头、未并入属域 JS cookie——cookie 经上方 cookie
+        // 字段由 CookieManager 预写，不依赖 Cookie 头）
+        val headerMap = parseHeaderMap(call.argument<String>("headers").orEmpty())
+        // 对齐参考版 BackstageWebView.createWebView：headerMap[UA] 非空时
+        // 作为 WebView UA（AppConst.UA_NAME = "User-Agent"，大小写不敏感）
+        val userAgent = headerMap.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            .orEmpty()
 
         // B1（设计文档 §2.2 G4）：sourceKey 非空按 isRule 同等口径生效
         // （对齐上游 tag 语义）——注入 java/source/cache 接口、
@@ -174,6 +187,10 @@ class WebViewBridge {
                 // B1：当前页 cookie 快照（onPageFinished 捕获 + 最终 eval
                 // 前重读），随结果信封回传，Rust 侧按 ETLD+1 归一落库
                 var capturedCookies = ""
+                // 批2a：重定向/页面跳转标记（对齐参考版 HtmlWebViewClient
+                // .isRedirect：shouldOverrideUrlLoading 的 request.isRedirect
+                // 或导航 URL ≠ 当前 URL 即置位），随结果信封回传
+                val redirected = AtomicBoolean(false)
 
                 webView = WebView(context).apply {
                     settings.javaScriptEnabled = true
@@ -183,6 +200,11 @@ class WebViewBridge {
                     settings.cacheMode =
                         if (cacheFirst) WebSettings.LOAD_CACHE_ELSE_NETWORK
                         else WebSettings.LOAD_DEFAULT
+                    // 批2a：对齐参考版 BackstageWebView.createWebView——
+                    // headerMap[UA] 非空时作为 WebView UA（否则保持系统默认）
+                    if (userAgent.isNotEmpty()) {
+                        settings.userAgentString = userAgent
+                    }
 
                     // 对齐 BackstageWebView：ruleLike（isRule 或 sourceKey 非空）
                     // + html 时注入 java/source/cache（B1 同等口径）
@@ -199,6 +221,14 @@ class WebViewBridge {
                             view: WebView,
                             request: WebResourceRequest
                         ): Boolean {
+                            // 批2a：重定向标记（对齐参考版 HtmlWebViewClient
+                            // .shouldOverrideUrlLoading：API 24+ 用
+                            // request.isRedirect，旧版按 URL ≠ 当前页判定）
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                if (request.isRedirect) redirected.set(true)
+                            } else if (request.url?.toString() != view.url) {
+                                redirected.set(true)
+                            }
                             if (action == "webViewGetOverrideUrl" &&
                                 overrideUrlRegex.isNotEmpty()
                             ) {
@@ -303,8 +333,17 @@ class WebViewBridge {
                                             capturedCookies =
                                                 CookieManager.getInstance()
                                                     .getCookie(cUrl).orEmpty()
+                                            // 批2a：webView 主路径携带元信息
+                                            // （final_url = 最终页 URL，
+                                            // is_redirect = 重定向标记）
                                             result.success(
-                                                buildEnvelope(text, capturedCookies, cUrl)
+                                                buildEnvelope(
+                                                    text,
+                                                    capturedCookies,
+                                                    cUrl,
+                                                    cUrl,
+                                                    redirected.get(),
+                                                )
                                             )
                                             destroyInternal()
                                         }
@@ -400,7 +439,15 @@ class WebViewBridge {
                         destroyInternal()
                         return@post
                     }
-                    wv.loadUrl(url)
+                    // 批2a：对齐参考版 BackstageWebView.loadUrl——headerMap
+                    // 非空时经 loadUrl(url, additionalHttpHeaders) 透传逐请求
+                    // 请求头（Cookie 头由系统忽略，cookie 走 CookieManager
+                    // 预写，见上方 B4 段）
+                    if (headerMap.isNotEmpty()) {
+                        wv.loadUrl(url, headerMap)
+                    } else {
+                        wv.loadUrl(url)
+                    }
                 }
             } catch (e: Exception) {
                 result.error("WEBVIEW_ERROR", e.message, e.stackTraceToString())
@@ -485,21 +532,53 @@ class WebViewBridge {
     }
 
     /**
-     * B1 cookie 回流信封（加法式）：无 cookie 时返回纯结果串（与旧版
-     * 语义逐字节一致，旧版 Kotlin 兼容）；有 cookie 时返回
+     * B1 cookie 回流信封（加法式）：无 cookie 且无元信息时返回纯结果串
+     * （与旧版语义逐字节一致，旧版 Kotlin 兼容）；有 cookie 时返回
      * `{"result": ..., "cookies": {"<cookieUrl>": "k=v; ..."}}`。
-     * Dart 侧 [PlatformBridgeService] 解析信封，非信封值按纯结果兜底。
+     *
+     * 批2a（加法式）：[finalUrl] / [isRedirect] 非缺省时信封追加
+     * `final_url` / `is_redirect` 键（契约 §2.3）；旧 Dart 忽略未知键、
+     * 旧 Kotlin 缺键由 Dart 按空串 + false 兜底。Dart 侧
+     * [PlatformBridgeService] 解析信封，非信封值按纯结果兜底。
      */
     private fun buildEnvelope(
         resultText: String,
         cookies: String,
         cookieUrl: String,
+        finalUrl: String = "",
+        isRedirect: Boolean = false,
     ): String {
-        if (cookies.isEmpty() || cookieUrl.isEmpty()) return resultText
+        val hasCookies = cookies.isNotEmpty() && cookieUrl.isNotEmpty()
+        val hasMeta = finalUrl.isNotEmpty() || isRedirect
+        if (!hasCookies && !hasMeta) return resultText
         return JSONObject().apply {
             put("result", resultText)
-            put("cookies", JSONObject().apply { put(cookieUrl, cookies) })
+            if (hasCookies) {
+                put("cookies", JSONObject().apply { put(cookieUrl, cookies) })
+            }
+            if (finalUrl.isNotEmpty()) put("final_url", finalUrl)
+            if (isRedirect) put("is_redirect", true)
         }.toString()
+    }
+
+    /**
+     * 批2a：解析逐请求请求头 JSON 对象串为有序 Map（空串 / 非法 JSON /
+     * 非对象 → 空 Map；值一律 optString 归一）。
+     */
+    private fun parseHeaderMap(json: String): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        if (json.isEmpty()) return map
+        try {
+            val obj = JSONObject(json)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                map[k] = obj.optString(k)
+            }
+        } catch (_: Exception) {
+            // 非法 JSON：按无附加头处理（不阻断执行）
+        }
+        return map
     }
 
     @SuppressLint("SetJavaScriptEnabled")

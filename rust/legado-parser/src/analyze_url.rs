@@ -1863,6 +1863,33 @@ new Function('__legadoCode', 'return eval(__legadoCode);')({block_lit})"
         self.dns_ip.as_deref()
     }
 
+    /// 执行 URL 选项 `bodyJs`（对齐上游 `AnalyzeUrl.executeStrRequest` 的
+    /// `evalJS(bodyJs, it.body)`：`result` 绑定响应正文，求值结果替换正文）。
+    ///
+    /// 语义边界：
+    /// - **仅非 webView 分支调用**（上游 `AnalyzeUrl.kt:523-526` 位于 else
+    ///   分支，`webView=true` 时 bodyJs 不执行）；`type != null` 分支上游在
+    ///   `getStrResponseAwait` 提前返回，同样不执行；
+    /// - 未配置 / 空白 bodyJs → 原样返回 `body`；
+    /// - `result` 绑定正文 JSON 字面量（字符串），`baseUrl` 绑定已解析 URL；
+    /// - JS 执行失败上抛 `LegadoError::JsEngine`（对齐上游异常语义）。
+    pub fn eval_body_js(&self, body: &str, js_executor: &dyn JsExecutor) -> LegadoResult<String> {
+        let Some(js) = self
+            .body_js
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(body.to_string());
+        };
+        let body_json = serde_json::to_string(body).unwrap_or_else(|_| "\"\"".to_string());
+        let base_json = serde_json::to_string(self.url()).unwrap_or_else(|_| "\"\"".to_string());
+        let code = format!("globalThis.baseUrl = {base_json};\n{js}");
+        js_executor
+            .execute_js_with_result(&code, &body_json)
+            .map_err(|e| LegadoError::JsEngine(format!("bodyJs 执行失败: {e}")))
+    }
+
     /// 服务器 ID
     pub fn server_id(&self) -> Option<i64> {
         self.server_id
@@ -2700,6 +2727,87 @@ mod tests {
             None,
         );
         assert_eq!(url.body_js(), Some("result.replace('old','new')"));
+    }
+
+    /// 批2a：`eval_body_js` 以响应正文作 `result` 绑定求值，结果替换正文
+    struct BodyJsRecordingExecutor {
+        seen: std::sync::Mutex<Vec<(String, String)>>,
+        fail: bool,
+    }
+
+    impl crate::analyze_rule::JsExecutor for BodyJsRecordingExecutor {
+        fn execute_js(&self, js_code: &str) -> Result<String, String> {
+            Ok(js_code.to_string())
+        }
+
+        fn execute_js_with_result(
+            &self,
+            js_code: &str,
+            result_json: &str,
+        ) -> Result<String, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((js_code.to_string(), result_json.to_string()));
+            if self.fail {
+                return Err("boom".into());
+            }
+            Ok(format!("[{result_json}]"))
+        }
+    }
+
+    #[test]
+    fn test_eval_body_js_binds_result_and_returns_transformed_body() {
+        let url = AnalyzeUrl::new(
+            r#"https://example.com/api,{"bodyJs":"result.replace('old','new')"}"#,
+            None,
+            None,
+            "",
+            None,
+        );
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        let out = url.eval_body_js("old-body", &ex).expect("bodyJs 应成功");
+        assert_eq!(out, "[\"old-body\"]");
+        let seen = ex.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.contains("result.replace('old','new')"));
+        assert!(
+            seen[0].0.contains("globalThis.baseUrl = \"https://example.com/api\""),
+            "baseUrl 绑定应注入: {}",
+            seen[0].0
+        );
+        assert_eq!(seen[0].1, "\"old-body\"", "result 绑定为响应正文 JSON 字符串");
+    }
+
+    #[test]
+    fn test_eval_body_js_absent_passthrough_and_error_propagates() {
+        let plain = AnalyzeUrl::new("https://example.com/api", None, None, "", None);
+        let ex = BodyJsRecordingExecutor {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail: true,
+        };
+        assert_eq!(
+            plain.eval_body_js("keep", &ex).unwrap(),
+            "keep",
+            "未配置 bodyJs 原样返回"
+        );
+        assert!(ex.seen.lock().unwrap().is_empty());
+
+        let with_js = AnalyzeUrl::new(
+            r#"https://example.com/api,{"bodyJs":"throw new Error('x')"}"#,
+            None,
+            None,
+            "",
+            None,
+        );
+        let err = with_js
+            .eval_body_js("body", &ex)
+            .expect_err("JS 失败应上抛 JsEngine");
+        assert!(matches!(err, LegadoError::JsEngine(_)));
+        assert!(err.to_string().contains("bodyJs 执行失败"));
     }
 
     #[test]

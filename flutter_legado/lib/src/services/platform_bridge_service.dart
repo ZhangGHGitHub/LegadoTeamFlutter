@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart'
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../bridge/ffi/ffi.dart' show webviewSubmitResultWithMeta;
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../providers/privacy/privacy_content_notifier.dart';
@@ -30,14 +31,35 @@ import 'video_float_window.dart';
 /// [cookiesJson] 为 JSON 对象：域键或 http(s) URL → `k1=v1; k2=v2`
 /// cookie 串；空串表示无回流（Rust 侧按旧 `submitWebviewResult`
 /// 语义唤醒等待方，不做 cookie 持久化）。
+///
+/// 批2a（加法式）：[finalUrl] / [isRedirect] 携带重定向/导航后的最终 URL
+/// 与重定向标记（对齐上游 `StrResponse.url` / `priorResponse.isRedirect`），
+/// 供 URL 选项 `webView=true` 请求链作重定向后基准 URL；缺省空串 / false
+/// = 无元信息（旧语义，Rust 侧回退请求 URL）。
 class WebViewEvalOutcome {
-  const WebViewEvalOutcome(this.result, this.cookiesJson);
+  const WebViewEvalOutcome(
+    this.result,
+    this.cookiesJson, {
+    this.finalUrl = '',
+    this.isRedirect = false,
+  });
 
   /// 真实执行结果串（或 `[ERROR] ...` / 空串）
   final String result;
 
   /// 域 cookie 回流 JSON（`{"<url>": "k=v; k2=v2"}`），空串 = 无
   final String cookiesJson;
+
+  /// 重定向/导航后的最终 URL（空串 = 未回传；批2a 加法式）
+  final String finalUrl;
+
+  /// 是否发生重定向/页面跳转（批2a 加法式，对齐上游
+  /// `priorResponse.isRedirect`）
+  final bool isRedirect;
+
+  /// 是否携带元信息（finalUrl 非空或 isRedirect 为真）；true 时回传走
+  /// FFI `webviewSubmitResultWithMeta`（契约 §2.3 纯 FFI 登记行）
+  bool get hasMeta => finalUrl.isNotEmpty || isRedirect;
 }
 
 /// Rust 平台桥接载荷拦截执行服务（Task #114 批次2 跨轨管线③） — QoderCN
@@ -320,6 +342,10 @@ class PlatformBridgeService {
     final url = (payload['url'] ?? '').toString();
     final html = (payload['html'] ?? '').toString();
     final js = (payload['js'] ?? '').toString();
+    // 批2a（加法式）：逐请求请求头（Rust 侧已剔除 proxy 伪头、未并入属域
+    // JS cookie）；Android 原生路径透传 Kotlin（loadUrl(url, headers) +
+    // userAgentString），Flutter 回退路径经 loadRequest(uri, headers:)
+    final headers = _headersOf(payload);
     if (url.isEmpty && html.isEmpty) return const WebViewEvalOutcome('', '');
 
     // Android：走原生 BackstageWebView（真实 cacheMode + java/source 注入
@@ -345,6 +371,8 @@ class PlatformBridgeService {
             cacheFirst: payload['cacheFirst'] == true,
             // B4：Rust 预取的属域 cookie 经 setCookie 等价预写
             cookie: (payload['cookie'] ?? '').toString(),
+            // 批2a：逐请求请求头（loadRequest headers 透传）
+            headers: headers,
           );
         case 'webViewGetSource':
           return WebViewEvalOutcome(
@@ -358,6 +386,8 @@ class PlatformBridgeService {
               // B4：嗅探首请求同样携带 Rust 预取的属域 cookie（对齐
               // Kotlin 原生路径 load 前逐对预写，动作无关）
               cookie: (payload['cookie'] ?? '').toString(),
+              // 批2a：嗅探加载同样透传逐请求请求头
+              headers: headers,
             ),
             '',
           );
@@ -372,6 +402,8 @@ class PlatformBridgeService {
               cacheFirst: payload['cacheFirst'] == true,
               // B4：同 webViewGetSource——加载前预写属域 cookie
               cookie: (payload['cookie'] ?? '').toString(),
+              // 批2a：嗅探加载同样透传逐请求请求头
+              headers: headers,
             ),
             '',
           );
@@ -408,37 +440,56 @@ class PlatformBridgeService {
         // B4（设计文档 §3 项 B）：Rust 按请求 URL 域预取的属域 cookie
         // 透传 Kotlin，load 前 CookieManager.setCookie 逐对预写
         'cookie': (payload['cookie'] ?? '').toString(),
+        // 批2a（加法式）：逐请求请求头 JSON 对象串透传 Kotlin——
+        // loadUrl(url, headerMap) + headerMap[UA] 设 userAgentString
+        // （对齐参考版 BackstageWebView.kt:124-128/142）；空串 = 无
+        'headers': (payload['headers'] ?? '').toString(),
       },
     );
-    final (result, cookiesJson) = _parseBackstageEnvelope(raw);
-    return WebViewEvalOutcome(result, cookiesJson);
+    final (result, cookiesJson, finalUrl, isRedirect) =
+        _parseBackstageEnvelope(raw);
+    return WebViewEvalOutcome(
+      result,
+      cookiesJson,
+      finalUrl: finalUrl,
+      isRedirect: isRedirect,
+    );
   }
 
-  /// 解析 backstageEval 通道返回值（项 B/B1 加法式信封）
+  /// 解析 backstageEval 通道返回值（项 B/B1 加法式信封；批2a 增元信息键）
   ///
-  /// 新版 Kotlin：信封 `{"result": string, "cookies": {url: "k=v; ..."}}`
-  /// （cookies 为空对象时 Kotlin 侧直接回纯结果串）；旧版 Kotlin：纯结果
-  /// 串。返回 (result, cookiesJson)；非信封值一律按纯结果处理、
-  /// cookiesJson 为空（旧版语义原样保留）。
+  /// 新版 Kotlin：信封 `{"result": string, "cookies": {url: "k=v; ..."},
+  /// "final_url": string, "is_redirect": bool}`（cookies 为空且无元信息时
+  /// Kotlin 侧直接回纯结果串；`final_url` / `is_redirect` 为批2a 加法式键，
+  /// 旧版 Kotlin 缺键按空串 + false 处理）；旧版 Kotlin：纯结果串或
+  /// 仅 `{"result","cookies"}` 信封。返回 (result, cookiesJson, finalUrl,
+  /// isRedirect)；非信封值一律按纯结果处理、其余三项缺省（旧版语义保留）。
   ///
   /// 信封判定要求 `result` 值为 String（Kotlin 侧约定）：结果本身恰为
   /// 带 `result` 键的 JSON 对象串（旧版纯串形态）时不误判为信封。
-  (String, String) _parseBackstageEnvelope(Object? raw) {
+  (String, String, String, bool) _parseBackstageEnvelope(Object? raw) {
     final text = _normalizeJsResult(raw);
     final trimmed = text.trim();
-    if (!trimmed.startsWith('{')) return (text, '');
+    if (!trimmed.startsWith('{')) return (text, '', '', false);
     try {
       final decoded = jsonDecode(trimmed);
       if (decoded is Map<String, dynamic> && decoded['result'] is String) {
         final cookies = decoded['cookies'];
         final cookiesJson =
             cookies is Map && cookies.isNotEmpty ? jsonEncode(cookies) : '';
-        return (decoded['result'] as String, cookiesJson);
+        final finalUrl = (decoded['final_url'] ?? '').toString();
+        final isRedirect = decoded['is_redirect'] == true;
+        return (
+          decoded['result'] as String,
+          cookiesJson,
+          finalUrl,
+          isRedirect,
+        );
       }
     } catch (_) {
       // 非合法信封（如结果本身恰是对象 JSON 串但结构不符）→ 按纯结果
     }
-    return (text, '');
+    return (text, '', '', false);
   }
 
   /// delayTime 解析（毫秒；Kotlin 无 js 时默认 900ms 等待渲染）
@@ -448,14 +499,61 @@ class PlatformBridgeService {
     return ms < 0 ? 0 : ms;
   }
 
+  /// 批2a（加法式）：解析载荷 `headers`（逐请求请求头 JSON 对象串）为 Map
+  ///
+  /// 空串 / 非法 JSON / 非对象 → 空 Map（旧载荷无此键，天然缺省）。
+  /// 值一律 `toString()` 归一（Rust 侧序列化为字符串对象，防御性兜底）。
+  Map<String, String> _headersOf(Map<String, dynamic> payload) {
+    final raw = (payload['headers'] ?? '').toString();
+    if (raw.trim().isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return <String, String>{
+          for (final entry in decoded.entries) '${entry.key}': '${entry.value}',
+        };
+      }
+    } catch (_) {
+      // 非法 JSON：按无附加头处理（不阻断执行）
+    }
+    return const {};
+  }
+
+  /// 批2a（加法式）：带元信息的执行结果回传（final_url / is_redirect）
+  ///
+  /// 契约 §2.3 `webviewSubmitResultWithMeta` 为纯 FFI 登记行（未封装进
+  /// BookApi/MockBookApi），此处经 FRB wrapper 直调；cookie 持久化语义
+  /// 同 `submitWebviewResultWithCookies`（先持久化后唤醒）。仅在
+  /// [WebViewEvalOutcome.hasMeta] 为真时调用；无元信息路径仍走 BookApi
+  /// `submitWebviewResultWithCookies`（保持既有抽象层不变）。
+  static Future<bool> submitWebViewOutcomeWithMeta(
+    String key,
+    WebViewEvalOutcome outcome,
+  ) {
+    return webviewSubmitResultWithMeta(
+      key: key,
+      result: outcome.result,
+      cookiesJson: outcome.cookiesJson,
+      metaJson: jsonEncode(<String, Object>{
+        'final_url': outcome.finalUrl,
+        'is_redirect': outcome.isRedirect,
+      }),
+    );
+  }
+
   /// 构建基础控制器（启用 JS，对齐 Kotlin javaScriptEnabled = true）
   WebViewController _newController() => WebViewController()
     ..setJavaScriptMode(JavaScriptMode.unrestricted);
 
   /// 加载 html（优先）或 url；两者语义对齐 Kotlin loadDataWithBaseURL / loadUrl
+  ///
+  /// 批2a（加法式）：[headers] 为逐请求请求头（含 UA），经
+  /// `loadRequest(uri, headers:)` 透传（对齐契约「Dart 回退
+  /// `loadRequest(uri, headers:)`」）；html 模式无网络请求，天然不适用。
   void _load(WebViewController controller, {
     required String url,
     required String html,
+    Map<String, String> headers = const {},
   }) {
     if (html.isNotEmpty) {
       final base = Uri.tryParse(url);
@@ -465,7 +563,11 @@ class PlatformBridgeService {
       );
     } else {
       final uri = Uri.tryParse(url);
-      if (uri != null) controller.loadRequest(uri);
+      if (uri != null) {
+        // 空 Map 与缺省语义一致（webview_flutter 4.14.1 headers 非空缺省
+        // const {}），直接透传
+        controller.loadRequest(uri, headers: headers);
+      }
     }
   }
 
@@ -480,6 +582,8 @@ class PlatformBridgeService {
   /// [cookie] B4：Rust 按请求 URL 域预取的属域 cookie（"k1=v1; k2=v2"），
   /// load 前经 WebViewCookieManager.setCookie 逐对写入原生 cookie jar，
   /// 首请求即携带会话态（等价 Kotlin CookieManager 预写）。
+  /// [headers] 批2a：逐请求请求头（含 UA），url 加载经 loadRequest headers
+  /// 透传；返回值携带最终 URL/重定向元信息（[WebViewEvalOutcome.hasMeta]）。
   Future<WebViewEvalOutcome> _webViewEval({
     required String url,
     required String html,
@@ -489,6 +593,7 @@ class PlatformBridgeService {
     String resultJson = '',
     bool cacheFirst = false,
     String cookie = '',
+    Map<String, String> headers = const {},
   }) async {
     if (cacheFirst) {
       debugPrint(
@@ -503,8 +608,13 @@ class PlatformBridgeService {
     // [iOS 视角F A1] 主框架加载失败（ATS 拦截/DNS/连接/主文档 4xx-5xx）：
     // 上屏提示 + 返回显式 [ERROR]，不再在坏页面上跑 JS 把空/错误页当成功结果
     // 静默回传（用户此前只看到「正文空」）。
-    final loadFailure =
-        await _loadAndWaitFinished(controller, url: url, html: html);
+    // 批2a：url 加载经 loadRequest headers 透传逐请求请求头（含 UA）
+    final loadFailure = await _loadAndWaitFinished(
+      controller,
+      url: url,
+      html: html,
+      headers: headers,
+    );
     if (loadFailure != null) {
       debugPrint('[PlatformBridge] webView 加载失败：$loadFailure'
           '（url=$url html=${html.isNotEmpty ? '<html>' : '<空>'}）');
@@ -562,7 +672,16 @@ class PlatformBridgeService {
         debugPrint('[PlatformBridge] document.cookie 读取失败（不影响结果）：$e');
       }
     }
-    return WebViewEvalOutcome(result, cookiesJson);
+    // 批2a（加法式）：回退路径元信息——当前页 URL 即重定向/导航后的最终
+    // URL（对齐 Kotlin 原生路径 wv.url 口径）；与请求 URL 不同即视为发生
+    // 跳转（回退路径无 shouldOverrideUrlLoading 的 isRedirect 信号，尽力
+    // 对齐；Android 真机走原生路径，元信息以 Kotlin 信封为准）
+    return WebViewEvalOutcome(
+      result,
+      cookiesJson,
+      finalUrl: pageUrl ?? '',
+      isRedirect: pageUrl != null && pageUrl.isNotEmpty && pageUrl != url,
+    );
   }
 
   /// B2 重试判定（对齐 Kotlin needsRetryResult）：结果空（页面未就绪/
@@ -621,6 +740,7 @@ class PlatformBridgeService {
     required int delayMs,
     bool cacheFirst = false,
     String cookie = '',
+    Map<String, String> headers = const {},
   }) async {
     if (sourceRegex.isEmpty) return '';
     if (cacheFirst) {
@@ -630,8 +750,12 @@ class PlatformBridgeService {
     final controller = _newController();
     // B4：load 前预写属域 cookie（对齐 Kotlin 原生路径，动作无关）
     await _injectDomainCookies(url: url, cookie: cookie);
-    final loadFailure =
-        await _loadAndWaitFinished(controller, url: url, html: html);
+    final loadFailure = await _loadAndWaitFinished(
+      controller,
+      url: url,
+      html: html,
+      headers: headers,
+    );
     if (loadFailure != null) {
       // [iOS 视角F A1] 嗅探是尽力而为语义（保留返回 ''=未找到），但主框架
       // 没加载起来时直接短路并留可诊断日志，避免静默「正文空且查无原因」。
@@ -691,6 +815,7 @@ class PlatformBridgeService {
     required int delayMs,
     bool cacheFirst = false,
     String cookie = '',
+    Map<String, String> headers = const {},
   }) async {
     if (overrideUrlRegex.isEmpty) return '';
     if (cacheFirst) {
@@ -752,7 +877,7 @@ class PlatformBridgeService {
     // B4：load 前预写属域 cookie（初始 URL 即命中的早退路径无 WebView，
     // 无需预写；此处为实际加载路径）
     await _injectDomainCookies(url: url, cookie: cookie);
-    _load(controller, url: url, html: html);
+    _load(controller, url: url, html: html, headers: headers);
     if (js.isNotEmpty) {
       // 触发型 JS：首次加载到达终态后执行以诱发目标跳转（无二次加载）
       unawaited(finished.future
@@ -789,6 +914,7 @@ class PlatformBridgeService {
     WebViewController controller, {
     required String url,
     required String html,
+    Map<String, String> headers = const {},
   }) {
     final finished = Completer<String?>();
     String? failure;
@@ -832,7 +958,7 @@ class PlatformBridgeService {
         }
       },
     ));
-    _load(controller, url: url, html: html);
+    _load(controller, url: url, html: html, headers: headers);
     return finished.future.timeout(
       _webViewTimeout,
       onTimeout: () => failure ?? '加载超时（${_webViewTimeout.inSeconds}s）',

@@ -19,6 +19,9 @@ pub mod book_type;
 pub mod deps;
 pub mod js_adapter;
 pub mod rate_limit;
+// [批2a | 2026-12-26] AnalyzeUrl 选项 dnsIp 的自定义解析请求实现
+// （legado-net 无 per-request resolver 派生入口，见模块文档）。
+pub mod request_options;
 // [批15a | 2026-10-26] RSS 抓取引擎（默认解析等价 + 骨架）：
 // 列表请求编排对齐原版 `Rss.getArticlesAwait`，解析对齐 `RssParserDefault`。
 pub mod rss;
