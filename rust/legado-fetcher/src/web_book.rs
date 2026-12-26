@@ -965,10 +965,7 @@ fn take_proxy_option(
 fn serialize_webview_headers(headers: &HashMap<String, String>) -> String {
     let mut map = headers.clone();
     if !map.keys().any(|k| k.eq_ignore_ascii_case("user-agent")) {
-        map.insert(
-            "User-Agent".to_string(),
-            legado_net::default_user_agent(),
-        );
+        map.insert("User-Agent".to_string(), legado_net::default_user_agent());
     }
     serde_json::to_string(&map).unwrap_or_default()
 }
@@ -1009,26 +1006,26 @@ async fn webview_fetch(
         )));
     }
 
-    let (webview_url, webview_html) =
-        if *analyze_url.method() == legado_parser::RequestMethod::Post {
-            let response =
-                send_http_raw_with_client(base_client, analyze_url, request_headers, proxy).await?;
-            if !response.is_success() {
-                return Err(LegadoError::Network(format!(
-                    "HTTP {} for {}",
-                    response.status, url
-                )));
-            }
-            let final_url = if response.url.is_empty() {
-                url.clone()
-            } else {
-                response.url.clone()
-            };
-            let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
-            (final_url, body)
+    let (webview_url, webview_html) = if *analyze_url.method() == legado_parser::RequestMethod::Post
+    {
+        let response =
+            send_http_raw_with_client(base_client, analyze_url, request_headers, proxy).await?;
+        if !response.is_success() {
+            return Err(LegadoError::Network(format!(
+                "HTTP {} for {}",
+                response.status, url
+            )));
+        }
+        let final_url = if response.url.is_empty() {
+            url.clone()
         } else {
-            (url.clone(), String::new())
+            response.url.clone()
         };
+        let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
+        (final_url, body)
+    } else {
+        (url.clone(), String::new())
+    };
 
     let headers_json = serialize_webview_headers(webview_headers);
     let req = legado_core::webview_channel::WebViewRequest {
@@ -3615,8 +3612,7 @@ impl RealBookSourceFetcher {
                                             page_analyze.charset(),
                                         );
                                         // 批2a：bodyJs 仅非 webView 分支执行
-                                        let decoded =
-                                            apply_body_js_option(decoded, &page_analyze)?;
+                                        let decoded = apply_body_js_option(decoded, &page_analyze)?;
                                         cache_put_page_body(&page_url, &decoded);
                                         let final_url = if response.url.is_empty() {
                                             page_url.clone()
@@ -9643,9 +9639,8 @@ mod tests {
     /// 请求外发、静态源 header 照常透传。
     #[test]
     fn test_fetch_page_strips_proxy_header_from_source_headers() {
-        let (proxy_port, seen) = spawn_loopback_server(
-            r#"<html><body><div id="content">正文内容</div></body></html>"#,
-        );
+        let (proxy_port, seen) =
+            spawn_loopback_server(r#"<html><body><div id="content">正文内容</div></body></html>"#);
         let client = LegadoClient::new(legado_net::LegadoClientConfig {
             no_proxy: true,
             ..legado_net::LegadoClientConfig::default()
@@ -10734,9 +10729,7 @@ mod tests {
         let (proxy_port, seen) = spawn_loopback_server("proxy-ok");
         let proxy_url = format!("http://127.0.0.1:{proxy_port}");
         let analyze_url = AnalyzeUrl::parse(
-            &format!(
-                r#"http://proxy-target.invalid/hello,{{"proxy":"{proxy_url}"}}"#
-            ),
+            &format!(r#"http://proxy-target.invalid/hello,{{"proxy":"{proxy_url}"}}"#),
             &HashMap::new(),
             1,
         )
@@ -10766,7 +10759,10 @@ mod tests {
     fn test_source_header_proxy_routes_and_static_header_sent() {
         let (proxy_port, seen) = spawn_loopback_server("header-proxy-ok");
         let source_headers = HashMap::from([
-            ("proxy".to_string(), format!("http://127.0.0.1:{proxy_port}")),
+            (
+                "proxy".to_string(),
+                format!("http://127.0.0.1:{proxy_port}"),
+            ),
             ("X-Static".to_string(), "v".to_string()),
         ]);
         let analyze_url = AnalyzeUrl::parse(
@@ -10831,8 +10827,7 @@ mod tests {
         )
         .expect("解析 bodyJs 选项");
         let fetcher = test_fetcher();
-        let body = block_on(fetcher.fetch_url(&analyze_url, None))
-            .expect("bodyJs 请求应成功");
+        let body = block_on(fetcher.fetch_url(&analyze_url, None)).expect("bodyJs 请求应成功");
         assert_eq!(body, "new-body", "bodyJs 应替换响应正文");
     }
 
@@ -10847,9 +10842,10 @@ mod tests {
         let (port, seen) = spawn_loopback_server("old-body");
         let rx = legado_core::webview_channel::webview_manager().subscribe();
         let receiver = std::thread::spawn(move || {
-            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
-            let headers =
-                legado_core::webview_channel::webview_manager().request_headers(&evt.key);
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let headers = legado_core::webview_channel::webview_manager().request_headers(&evt.key);
             let hit = legado_core::webview_channel::submit_webview_result_with_meta(
                 &evt.key,
                 "<html>from-webview-old-body</html>",
@@ -10922,7 +10918,9 @@ mod tests {
         let (port, seen) = spawn_loopback_server("posted-html");
         let rx = legado_core::webview_channel::webview_manager().subscribe();
         let receiver = std::thread::spawn(move || {
-            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
             let hit = legado_core::webview_channel::submit_webview_result_with_meta(
                 &evt.key,
                 "post-result",
@@ -10941,8 +10939,8 @@ mod tests {
         )
         .expect("解析 webView POST 选项");
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None))
-            .expect("webView POST 请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, None)).expect("webView POST 请求应成功");
         assert_eq!(page.body, "post-result");
         // 未回传 final_url → 回退 POST 预检的最终 URL（请求 URL）
         assert_eq!(page.final_url, format!("http://127.0.0.1:{port}/post"));
@@ -10954,10 +10952,7 @@ mod tests {
         let seen = seen.lock().unwrap();
         let head = seen.first().expect("应发起一次 POST 预检");
         assert!(
-            head.lines()
-                .next()
-                .unwrap_or("")
-                .starts_with("POST "),
+            head.lines().next().unwrap_or("").starts_with("POST "),
             "预检应为 POST: {head}"
         );
 
@@ -10979,8 +10974,7 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let err = block_on(fetcher.fetch_page(&analyze_url, None))
-            .expect_err("无订阅者必须报错");
+        let err = block_on(fetcher.fetch_page(&analyze_url, None)).expect_err("无订阅者必须报错");
         let msg = err.to_string();
         assert!(
             msg.contains("webView=true") && msg.contains("无 WebView 通道订阅者"),
@@ -11000,7 +10994,9 @@ mod tests {
 
         let rx = legado_core::webview_channel::webview_manager().subscribe();
         let receiver = std::thread::spawn(move || {
-            let evt = rx.recv_timeout(Duration::from_secs(5)).expect("应收到 webView 事件");
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
             legado_core::webview_channel::submit_webview_result_with_meta(
                 &evt.key,
                 "[ERROR] WebView 能力在当前平台不可用（仅 Android/iOS/macOS）",

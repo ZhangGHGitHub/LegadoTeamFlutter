@@ -2775,11 +2775,16 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(seen[0].0.contains("result.replace('old','new')"));
         assert!(
-            seen[0].0.contains("globalThis.baseUrl = \"https://example.com/api\""),
+            seen[0]
+                .0
+                .contains("globalThis.baseUrl = \"https://example.com/api\""),
             "baseUrl 绑定应注入: {}",
             seen[0].0
         );
-        assert_eq!(seen[0].1, "\"old-body\"", "result 绑定为响应正文 JSON 字符串");
+        assert_eq!(
+            seen[0].1, "\"old-body\"",
+            "result 绑定为响应正文 JSON 字符串"
+        );
     }
 
     #[test]

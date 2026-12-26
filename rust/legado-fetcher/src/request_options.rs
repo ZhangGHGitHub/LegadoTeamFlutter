@@ -308,7 +308,12 @@ mod tests {
         // 空 IP 列表（不应走到这里，仅语义防御）
         let empty = DnsIpResolver::new(Vec::new());
         let name2 = "x.invalid".parse::<reqwest::dns::Name>().unwrap();
-        let out = empty.resolve(name2).now_or_never().unwrap().unwrap().collect::<Vec<_>>();
+        let out = empty
+            .resolve(name2)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+            .collect::<Vec<_>>();
         assert!(out.is_empty());
     }
 }

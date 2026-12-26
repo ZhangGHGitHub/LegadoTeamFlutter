@@ -525,8 +525,7 @@ mod tests {
         };
         let handle2 = webview_channel::webview_manager().request(req2);
         let key2 = handle2.key().to_string();
-        let waiter2 =
-            thread::spawn(move || handle2.wait_result(std::time::Duration::from_secs(5)));
+        let waiter2 = thread::spawn(move || handle2.wait_result(std::time::Duration::from_secs(5)));
         assert!(submit_webview_result_with_meta(&key2, "ok", "", "not-json"));
         let outcome2 = waiter2.join().unwrap().unwrap();
         assert_eq!(outcome2.result, "ok");
