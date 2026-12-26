@@ -1,0 +1,32 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/js-api",
+  "bookSourceName": "QA网络-脚本请求一致性",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：书源脚本内直接发起的网络请求（java.ajax）与主流程行为一致——编码识别、失败重试、自定义请求头。\njsLib 定义 qaAjax/qaEchoHeader；规则用 <js> 调脚本发请求：\n- 书名 = JS编码检测[...]：java.ajax 请求 /jsapi/gbk-text（GBK 字节、无任何编码声明）。预期显示正确中文（与主流程同一四级解码链；若乱码说明脚本路径编码识别不一致）；\n- 作者 = JS重试检测[...]：java.ajax 请求 /jsapi/flaky-text 并带选项 {\"retry\":1}（第 1 次请求 503，重试后应 200）。预期显示「QA-FLAKY-OK-重试成功」；若显示 QA-FLAKY-FAIL 或 [ERROR] 说明脚本路径未消费 retry；\n- 简介 = JS请求头检测 ...：java.ajax 以选项 JSON 形式带自定义头 X-QA-Js-Header=js-ok 请求 /jsapi/echo 并解析回显。预期 X-QA-Js-Header 显示 js-ok（自定义头确实发出）。\n操作：搜索关键词 QA → 打开书一详情，查看详情页三项「检测」文本；/jsapi/flaky-text 重测前请先访问 /flaky/reset。\n说明：脚本路径的第四级解码实现与主流程不同（encoding_rs 试解码近似 chardetng 统计探测），GBK 文本两者均应正确还原；若出现差异请如实记录。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 11,
+  "jsLib": "function qaAjax(url) {\n  return java.ajax(url);\n}\nfunction qaEchoHeader(name) {\n  var opts = '{\"url\":\"http://__HOST__:__PORT__/jsapi/echo\",\"headers\":{\"X-QA-Js-Header\":\"js-ok\"}}';\n  var outer = JSON.parse(qaAjax(opts));\n  var inner = JSON.parse(outer.body);\n  var want = String(name).toLowerCase();\n  for (var k in inner) {\n    if (String(k).toLowerCase() === want) { return inner[k]; }\n  }\n  return '(未收到)';\n}",
+  "searchUrl": "http://__HOST__:__PORT__/search/utf8?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "<js>'JS编码检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/gbk-text') + ']</js>",
+    "author": "<js>'JS重试检测[' + qaAjax('http://__HOST__:__PORT__/jsapi/flaky-text,{\"retry\":1}') + ']</js>",
+    "intro": "<js>'JS请求头检测 X-QA-Js-Header=' + qaEchoHeader('X-QA-Js-Header') + ' / UA=' + qaEchoHeader('User-Agent')</js>",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

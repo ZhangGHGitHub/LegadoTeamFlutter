@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/retry",
+  "bookSourceName": "QA网络-失败重试",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：URL 选项 retry（失败重试；搜索路径 + 详情路径各一处）。\nsearchUrl 指向 /flaky/search/2 并带选项 {\"retry\":2}：该路径前 2 次请求返回 503，第 3 次才返回正常搜索页（总尝试 = retry+1）。\n书二 href 内嵌 {\"retry\":2} 指向 /flaky/book/2——验证主流程详情抓取的重试。\n判定：服务器控制台日志应出现「FLAKY ... 第 1/2 次请求 -> 503」与随后的「-> 200」；搜索应最终返回 2 本书。\n注意：\n1. 计数器持续累计——第一次搜索消耗失败额度后，重复搜索直接命中 200；重测前先访问 /flaky/reset（或重启服务器）。\n2. 若不消费 retry，503 响应体会进入解析得到空列表（应用不校验状态码），表现为「搜索无结果」而非报错。\n3. 搜索关键词不要包含逗号。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 5,
+  "searchUrl": "http://__HOST__:__PORT__/flaky/search/2?q={{key}},{\"retry\":2}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

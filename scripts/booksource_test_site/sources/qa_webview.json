@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/webview",
+  "bookSourceName": "QA网络-WebView脚本页",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：URL 高级请求设置 webView / webJs / webViewDelayTime（搜索路径 + 详情路径各一处）。\nsearchUrl 带选项 {\"webView\":true,\"webJs\":\"document.documentElement.outerHTML\",\"webViewDelayTime\":1500}：/webjs/search 页的书籍列表由页面脚本延时 400ms 写入，普通 HTTP 直接请求只能拿到空容器，必须经 WebView 执行脚本才能取到。\n书一 href 为普通详情页；书二 href 内嵌同款选项（webViewDelayTime=1200），/webjs/book1 的书名/作者/简介同样由脚本渲染——验证详情路径的 WebView 取页与指定脚本执行。\n操作：搜索关键词 QA（建议 ASCII 关键词如 QA，避免 URL 中文编码干扰 WebView）。\n预期：书一/书二均出现在搜索结果（书名为「WebView渲染书一/二·QA」）；打开书二详情应显示脚本渲染的书名/作者/简介，目录可正常进入。\n注意：WebView 功能依赖设备 WebView 通道（Android 模拟器可用）；无 WebView 能力的环境会明确报错而不静默回退普通 HTTP。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 4,
+  "searchUrl": "http://__HOST__:__PORT__/webjs/search?q={{key}},{\"webView\":true,\"webJs\":\"document.documentElement.outerHTML\",\"webViewDelayTime\":1500}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

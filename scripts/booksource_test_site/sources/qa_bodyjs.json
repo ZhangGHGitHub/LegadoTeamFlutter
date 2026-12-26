@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/bodyjs",
+  "bookSourceName": "QA网络-bodyJs加工",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：URL 选项 bodyJs（响应体二次加工 JS）。\n/search/bodyjs 页面书名均含标记 QA-BODY-MARK；searchUrl 带选项 bodyJs=result.replace('QA-BODY-MARK','QA-BODYJS-OK')。\n操作：搜索关键词 QA。\n预期：结果书名为「QA-BODYJS-OK测试书一/二」。若仍显示 QA-BODY-MARK 说明 bodyJs 未执行；若搜索失败/无结果说明 bodyJs 执行报错。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 7,
+  "searchUrl": "http://__HOST__:__PORT__/search/bodyjs?q={{key}},{\"bodyJs\":\"result.replace('QA-BODY-MARK','QA-BODYJS-OK')\"}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

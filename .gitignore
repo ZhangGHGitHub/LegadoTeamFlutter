@@ -139,3 +139,6 @@ docs/parity_shots/tmp_d11/
 # === 目录治理批⑨c（2026-11-17 文档卫生批）===
 # ZCode CLI 本地会话/缓存目录（每台机器独立生成，不入库）
 .zcode/
+
+# 书源测试网站按本机网络地址生成的产物（可随时重新生成，不入库）
+/scripts/booksource_test_site/out/

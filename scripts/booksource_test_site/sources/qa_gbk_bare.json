@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/gbk-bare",
+  "bookSourceName": "QA网络-GBK无声明",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：网页编码识别（四级解码第 4 级：无任何声明时的统计探测）。\n/search/gbk-bare 返回 GBK 字节，响应头与页内均无编码声明，并附较长中文填充文本。\n操作：搜索关键词 QA。\n预期：搜索结果书名/作者为正确中文。注意：统计探测对短文本可能误判，本页已给足文本量；若此处乱码而 QA网络-GBK-meta声明 正常，说明探测级（而非 meta 级）有问题。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 3,
+  "searchUrl": "http://__HOST__:__PORT__/search/gbk-bare?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

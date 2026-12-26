@@ -1,0 +1,32 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/header-echo",
+  "bookSourceName": "QA网络-请求头回显",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：书源自定义请求头（header 字段）实际发出内容，以及代理伪头/CookieJar 内部标记头不出网。\nheader 配置：X-QA-Custom=qa-header-ok、User-Agent=QA-Legado-Test/1.0、proxy=空串（proxy 键是代理配置伪头而非 HTTP 头）。\n/search/headers 把服务器收到的每个请求头渲染成一条「书籍」。\n操作：搜索关键词 QA。\n预期判定：\n1. 结果中应有「X-QA-Custom: qa-header-ok」与「User-Agent: QA-Legado-Test/1.0」两条（自定义头确实发出且 UA 未被默认值覆盖）；\n2. 结果中不应出现 proxy 条目（伪头被剔除、未随请求外发）；\n3. 结果中不应出现 CookieJar 条目（内部标记头在发送侧剥离）；\n4. 出现 Accept/Keep-Alive/Connection 等网络层默认头属正常。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 6,
+  "header": "{\"X-QA-Custom\":\"qa-header-ok\",\"User-Agent\":\"QA-Legado-Test/1.0\",\"proxy\":\"\"}",
+  "searchUrl": "http://__HOST__:__PORT__/echo/headers?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

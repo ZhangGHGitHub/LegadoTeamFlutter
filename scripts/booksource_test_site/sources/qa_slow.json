@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/slow",
+  "bookSourceName": "QA网络-慢响应",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：慢响应下的等待行为（单源搜索预算 30s 内应正常完成）。\n/slow/6 让服务器等待 6 秒后再返回 UTF-8 搜索页；页面附注会显示实际等待秒数。\n操作：搜索关键词 QA，留意搜索耗时。\n预期：约 6 秒后返回 2 本书（书名旁附注为服务器时间戳参照；服务器日志出现 SLOW 行）。\n延伸：可把 searchUrl 中 /slow/6 改成 /slow/35 观察超时行为（35 秒 > 单源 30s 预算，预期该源超时/无结果，且不影响其它书源）。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 10,
+  "searchUrl": "http://__HOST__:__PORT__/slow/6?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

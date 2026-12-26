@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/basic-utf8",
+  "bookSourceName": "QA网络-基本UTF8",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：基本规则全链路（搜索→详情→目录→正文）与 UTF-8 页面。\n操作：书源管理导入后，搜索关键词 QA。\n预期：返回 2 本书（QA测试书一/二）；书一详情显示书名/作者/简介，目录 2 章，正文含「QA正文标记-章节N-段落M」。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 1,
+  "searchUrl": "http://__HOST__:__PORT__/search/utf8?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

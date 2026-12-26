@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/proxy",
+  "bookSourceName": "QA网络-代理请求",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：URL 选项 proxy（代理设置被消费、且代理配置不作为请求头发给网站）。\nsearchUrl 主机名 qa-proxy-target.invalid 不可解析，选项 proxy 指向测试网站自身端口——测试网站收到绝对形式 URI 请求行时进入「代理模式」：.invalid 测试域回环到本站处理，并注入标记头 X-QA-Via-Proxy: 1。\n/echo/headers 把收到的每个请求头渲染成一条书籍。\n操作：搜索关键词 QA。\n预期判定：\n1. proxy 选项被消费 → 请求经代理模式到达测试网站，结果列出请求头且其中应有「X-QA-Via-Proxy: 1」（代理模式标记），服务器日志出现 PROXY-MODE 行；\n2. 结果中不应出现 proxy 条目（代理配置被提取为伪头并从请求头剔除，未随请求外发）；\n3. proxy 选项未被消费 → 直接解析 qa-proxy-target.invalid 失败报错（DNS 错误），不会出现任何搜索结果。\n已知边界：测试网站代理模式仅支持 http 明文代理（不支持 https/CONNECT）；本用例只验证 HTTP 路径。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 9,
+  "searchUrl": "http://qa-proxy-target.invalid:__PORT__/echo/headers?q={{key}},{\"proxy\":\"http://__HOST__:__PORT__\"}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

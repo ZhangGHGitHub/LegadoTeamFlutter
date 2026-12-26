@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/gbk-meta",
+  "bookSourceName": "QA网络-GBK-meta声明",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：网页编码识别（四级解码第 3 级：HTML meta 声明）。\n/search/gbk 返回 GBK 字节，响应头故意不带 charset，只在页内用 <meta charset=\"gbk\"> 声明。\n操作：搜索关键词 QA。\n预期：搜索结果书名/作者为正确中文（若编码识别失败会显示乱码）；进详情/目录/正文亦应正常（后续页面为 UTF-8）。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 2,
+  "searchUrl": "http://__HOST__:__PORT__/search/gbk?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

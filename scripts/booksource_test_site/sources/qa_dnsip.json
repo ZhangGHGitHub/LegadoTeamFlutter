@@ -1,0 +1,31 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/dnsip",
+  "bookSourceName": "QA网络-dnsIp自定义解析",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：URL 选项 dnsIp（自定义域名解析）。\nsearchUrl 的主机名是 qa-dns-target.invalid——.invalid 为保留测试顶级域，任何 DNS 都无法解析；选项 dnsIp 指定解析到测试网站所在主机（生成脚本会替换为本机局域网 IP）。\n操作：搜索关键词 QA。\n预期：dnsIp 被消费 → 请求经固定 IP 直达测试网站，正常返回 2 本书；dnsIp 未被消费 → 域名解析失败报错（错误信息含 resolve/DNS 字样）。\n已知边界（预期行为，非缺陷）：本书源只验证搜索路径。搜索结果里的书籍链接仍指向 qa-dns-target.invalid 且未带 dnsIp，打开详情会解析失败——如需验证详情路径请改用其它书源。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 8,
+  "searchUrl": "http://qa-dns-target.invalid:__PORT__/search/utf8?q={{key}},{\"dnsIp\":\"__HOST__\"}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "class.name@text",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}
