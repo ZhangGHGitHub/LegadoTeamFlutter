@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.521] - 2026-12-26
+
+### Added
+- [UI] **高亮标签规则与标签分组规则**（批3，对齐参考版 3.26.19）：书籍详情页标签可按正则规则高亮
+  （含管理屏：列表/开关/编辑 sheet）；分组管理新增标签正则自动归组（「应用归组」三态提示）；
+  「我的→高亮标签规则」入口修正为指向真实功能（原入口实为文本高亮规则，仍保留于阅读器菜单）。
+  契约新增 §2.57/§2.58 共 9 个 FFI 方法，DB SCHEMA 120→121（幂等迁移 + 开库自愈）。
+- [Rust] **RAR 格式书籍导入全平台解桩**（批6a）：换用纯 Rust `rars` 库（RAR1.3-7/固实/加密/加密头、
+  CJK 文件名、路径穿越防护、分卷明确拒绝），替代无法交叉编译移动端的 unrar C++ 绑定；
+  Android 三 ABI `cargo check` 验证通过（iOS 目标待 CI/实机验证）。
+- [Rust] **JS 宿主 API 补齐 19+6 名**（批6b）：zip/7z/rar 字节提取、cache 数值/字节辅助、
+  cookie.clear 宿主桥、HMacHex 双名别名及 15 个 legacy 加密族（逐一对照原版语义照录，含怪癖注释）。
+
+### Fixed
+- [Rust] **书源 URL 选项族接通**（批2a，对齐原版 AnalyzeUrl 语义）：`webView`（走既有 WebView 渲染
+  通道，含逐请求 headers 透传与 final_url/is_redirect 回传，失败明确报错不静默回退）/`webJs`/
+  `webViewDelayTime`/`bodyJs`（仅非 webView 分支执行）/`dnsIp`（自定义解析，非法回落系统 DNS）/
+  `proxy`（接入请求主链）——此前六选项只解析不生效。
+- [Rust] **JS `java.ajax` 族与主链语义统一**（批2b）：ajax/connect/httpGet/httpPost 等 10 个入口统一
+  经 AnalyzeUrl 构建，补齐 charset/type:hex/retry/proxy/data:/模板求值，响应解码补四级回退
+  （显式 charset→Content-Type→meta→GB18030）。
+- [Rust] **书源 proxy 伪头外泄封堵**（批2a 审查 P1）：搜索路径合并源 header 后未剔除 `proxy` 伪头，
+  代理凭据会作为 HTTP 头发往目标站点；已补剔除 + loopback 回归测试。
+
+### Changed
+- [Test] MockBookApi 6 类语义收敛（批5）：importBooks 真实入内存库、backup/restore 校验文件存在与
+  格式、正文缺失按真实语义抛错、目录懒解析、updateBook 保护列合并、search 尊重 sourceUrls 与分页
+  has_more——Mock 与真实 FFI 语义对齐，测试证据可信度提升。
+- [Tool] FFI 契约 20 处签名漂移对齐 + 全量签名门禁（批1）：契约 §2.x 签名列与 BookApi 实际声明
+  逐方法程序化比对入测试门禁，今后漂移即红；§1.6/§1.6.1 非 Result 豁免登记补齐。
+
 ## [2.0.520] - 2026-12-25
 
 ### Fixed
