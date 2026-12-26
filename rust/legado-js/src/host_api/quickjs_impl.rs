@@ -198,6 +198,8 @@ pub fn register_all_apis<'js>(
     register_network_apis(ctx, &java, &globals)?;
     register_cookie_apis(ctx, &java, &globals)?;
     register_crypto_apis(ctx, &java, &globals)?;
+    // 批6b/G-05：原版已弃用对称加密族 15 名（JsEncodeUtils「对称加密解密old」段）
+    register_deprecated_crypto_apis(ctx, &java, &globals)?;
     // java.security.MessageDigest（纯 Rust md-5/sha1/sha2）：Packages 模拟层
     // 的 security.MessageDigest.getInstance 依赖 messageDigestValidate/Digest
     // 宿主绑定，须先于 inject_packages_shim 注册（mount_dual 写入 java 对象，
@@ -1721,6 +1723,25 @@ fn register_encoding_apis<'js>(
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
+    // HMacHex(data, algorithm, key) -> String（批6b/G-05：原版大写变体别名）
+    // 原版 JsEncodeUtils.HMacHex（JsEncodeUtils.kt:488-495，@Suppress("FunctionName")）：
+    // `HMac(algorithm, key.toByteArray()).digestHex(data)`——与 hmacHex 参数序、
+    // 语义完全一致（encoding::hmac_hex 文档即标注「对应 Kotlin HMacHex」）。
+    // 语料中大写/小写两种拼写并存（老书源用 HMacHex），同名同实现双挂。
+    mount_dual(
+        java,
+        globals,
+        "HMacHex",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, algorithm: RhinoStr, key: RhinoStr| -> String {
+                encoding::hmac_hex(&data, &algorithm, &key)
+                    .unwrap_or_else(|e| format!("[ERROR] {}", e))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
     // hmacBase64(data, algorithm, key) -> String
     mount_dual(
         java,
@@ -3207,8 +3228,49 @@ fn register_cookie_apis<'js>(
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
+    // clearAllCookies() -> undefined（批6b/G-06：`cookie.clear()` 的宿主桥）
+    // 对齐上游 CookieStore.clear()（CookieStore.kt:150-152）：
+    // `appDb.cookieDao.deleteOkHttp()` —— **清全罐**（所有域），非按域。
+    // 上游返回 Unit → JS undefined（本桥同口径，防 URL 模板内联拾到
+    // true——removeCookie 同款口径）。底层 `cookie_store::clear_all_cookies`
+    // 内存 + 持久层（sink）两侧齐清。
+    mount_dual(
+        java,
+        globals,
+        "clearAllCookies",
+        rquickjs::Function::new(ctx.clone(), || {
+            cookie_store::clear_all_cookies();
+        })
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
     Ok(())
 }
+
+/// cookie.clear() 守卫补全脚本（批6b/G-06）
+///
+/// 上游 `cookie` 绑定即 CookieStore 对象本体（BaseSource.kt:420、
+/// AnalyzeRule.kt:899、AnalyzeUrl.kt:399、JsSourceEngine.kt:112 均
+/// `bindings["cookie"] = CookieStore`），`cookie.clear()` 清全罐
+/// （CookieStore.kt:150）。我方书源 setup 脚本（legado-fetcher
+/// `source_setup.rs` 三处构造点，非本 crate 文件面）组装的 cookie
+/// 包装对象暂无 clear；引擎在 setup/prelude/jsLib 求值完毕后求值本
+/// 脚本做守卫补全：
+/// - cookie 对象已有 clear（source_setup 日后原生加入 / replace_rule_js
+///   显式版）→ no-op，不覆盖；
+/// - cookie 对象缺失（setup 失败 / 无 cookie 上下文）→ no-op；
+/// - clear 实现走 [`register_cookie_apis`] 的 `java.clearAllCookies` 桥
+///   （清全罐，对齐上游 deleteOkHttp 语义）。
+///
+/// 求值点：`executor::create_engine_with_js_lib_with_status`（setup 后）、
+/// `engine_cache::init_engine`（setup 后）。
+pub const COOKIE_CLEAR_AUGMENT_JS: &str = r#"
+if (typeof globalThis !== 'undefined' && globalThis.cookie && typeof globalThis.cookie === 'object'
+    && typeof globalThis.cookie.clear !== 'function'
+    && typeof java !== 'undefined' && java && typeof java.clearAllCookies === 'function') {
+  globalThis.cookie.clear = function() { return java.clearAllCookies(); };
+}
+"#;
 
 /// 注册加密 API
 ///
@@ -3450,6 +3512,487 @@ fn register_crypto_apis<'js>(
              algorithm: RhinoStr|
              -> rquickjs::Result<rquickjs::Object<'js>> {
                 asymmetric_crypto::build_sign_object(ctx, &algorithm)
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    Ok(())
+}
+
+/// 字节结果 → Uint8Array（失败 → JS 异常；对齐原版无 catch 的异常直传与
+/// [`register_crypto_apis`] 中 aesDecryptBytes 同款形态）
+fn js_bytes_or_throw<'js>(
+    ctx: rquickjs::Ctx<'js>,
+    r: Result<Vec<u8>, String>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    use rquickjs::IntoJs;
+    let bytes = r.map_err(|e| rquickjs::Error::FromJs {
+        from: "String",
+        to: "Uint8Array",
+        message: Some(e),
+    })?;
+    let arr: rquickjs::TypedArray<u8> = rquickjs::TypedArray::new(ctx.clone(), bytes)?;
+    arr.into_js(&ctx)
+}
+
+/// 字节 Option 结果 → Uint8Array / 显式 null
+///
+/// rquickjs 的 `Option` IntoJs 会把 None 转成 undefined，与 Kotlin
+/// `ByteArray?` 的 null 契约不符（书源 `bytes != null` 判定会误过），
+/// 故显式构造——与 [`cache_value_or_null`] 同口径。批6b/G-05 压缩字节族。
+fn js_bytes_or_null<'js>(
+    ctx: rquickjs::Ctx<'js>,
+    r: Option<Vec<u8>>,
+) -> rquickjs::Result<rquickjs::Value<'js>> {
+    use rquickjs::IntoJs;
+    match r {
+        Some(bytes) => {
+            let arr: rquickjs::TypedArray<u8> = rquickjs::TypedArray::new(ctx.clone(), bytes)?;
+            arr.into_js(&ctx)
+        }
+        None => Ok(rquickjs::Value::new_null(ctx)),
+    }
+}
+
+/// 注册原版已弃用对称加密族（批6b/G-05/SUG-05：JsEncodeUtils
+/// 「对称加密解密old」段 15 名，JsEncodeUtils.kt:103-455）
+///
+/// 原版全部标注 `@Deprecated("过于繁琐弃用,但是web需要调用")`，但仍在 `java`
+/// 暴露面（Rhino/QuickJS 桥不过滤 deprecated 成员），书源语料仍有真实调用
+/// （接口签名/正文解密用 `java.aesEncodeToBase64String`/`java.desDecodeToString`
+/// 等）；缺失时 JS 抛 `is not a function`，整源失效。
+///
+/// **逐项处置决策**：
+/// 1. 「原版仅现役方法别名 → 薄别名」：本族**无此情形**——15 个方法都不是
+///    现役 API 的别名（参数形态/返回类型/密文解码分支均与现役方法不同；
+///    唯一纯别名是编码族的 `HMacHex`，已挂 `register_encoding_apis`）；
+/// 2. 语义良好定义 → 经 [`symmetric_crypto`] legacy 助手薄包装照录；
+/// 3. 原版实现与方法名自相矛盾（copy-paste 级怪癖，见各注册点注释）→
+///    **照录怪癖**维持书源行为对等，注释登记——不按方法名暗示的语义
+///    「纠正」：依赖原版怪癖行为的老书源若被「纠正」会静默变更行为，
+///    对等优先于正确性美观（原版 @Deprecated 的 ReplaceWith 亦保留原行为，
+///    如 aesEncodeToString 的 ReplaceWith 就是 decryptStr）。
+///
+/// 失败口径（对齐本文件既有 deprecated 族 aesBase64DecodeToString /
+/// tripleDESEncodeBase64Str）：String 返回族 → `[ERROR] {原因}`；
+/// Uint8Array 返回族 → JS 异常（[`js_bytes_or_throw`]）。
+///
+/// 密文入参解码：全部 decrypt/decryptStr 经
+/// [`symmetric_crypto::decode_ciphertext_arg`]（纯 hex → hex；否则 → 宽松
+/// Base64——对齐原版 SymmetricCryptoAndroid.decrypt(String) 的 isHex 分支）。
+fn register_deprecated_crypto_apis<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    java: &rquickjs::Object<'js>,
+    globals: &rquickjs::Object<'js>,
+) -> Result<(), LegadoError> {
+    // ── AES 族（8 名）──
+
+    // aesDecodeToByteArray(str, key, transformation, iv) -> Uint8Array
+    // 原版 JsEncodeUtils.kt:106-110：`createSymmetricCrypto(t, key, iv).decrypt(str)`
+    // ——decrypt(String) = hex-or-Base64 解码 → 解密 → byte[]。非现役
+    // aesDecryptBytes 的别名（彼为 Uint8Array 入参、默认 AES/CBC），照录实现。
+    mount_dual(
+        java,
+        globals,
+        "aesDecodeToByteArray",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>,
+             data: RhinoStr,
+             key: RhinoStr,
+             transformation: RhinoStr,
+             iv: RhinoStr|
+             -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_throw(
+                    ctx,
+                    symmetric_crypto::legacy_decrypt_to_bytes(
+                        &transformation,
+                        key.as_bytes(),
+                        Some(iv.as_bytes()),
+                        &data,
+                    ),
+                )
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesBase64DecodeToByteArray(str, key, transformation, iv) -> Uint8Array
+    // 原版 JsEncodeUtils.kt:170-174：**函数体与 aesDecodeToByteArray 逐字相同**
+    // （名字含 Base64 但 decrypt(String) 本就是 hex-or-Base64 分支）——同款实现。
+    mount_dual(
+        java,
+        globals,
+        "aesBase64DecodeToByteArray",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>,
+             data: RhinoStr,
+             key: RhinoStr,
+             transformation: RhinoStr,
+             iv: RhinoStr|
+             -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_throw(
+                    ctx,
+                    symmetric_crypto::legacy_decrypt_to_bytes(
+                        &transformation,
+                        key.as_bytes(),
+                        Some(iv.as_bytes()),
+                        &data,
+                    ),
+                )
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesEncodeToByteArray(data, key, transformation, iv) -> Uint8Array
+    // 原版 JsEncodeUtils.kt:205-211：`encrypt(data)`——UTF-8 明文 → 加密 → byte[]。
+    mount_dual(
+        java,
+        globals,
+        "aesEncodeToByteArray",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>,
+             data: RhinoStr,
+             key: RhinoStr,
+             transformation: RhinoStr,
+             iv: RhinoStr|
+             -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_throw(
+                    ctx,
+                    symmetric_crypto::legacy_encrypt_to_bytes(
+                        &transformation,
+                        key.as_bytes(),
+                        Some(iv.as_bytes()),
+                        &data,
+                    ),
+                )
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesEncodeToString(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:223-230：**名字是 encode，函数体是 decryptStr**
+    // （@Deprecated 的 ReplaceWith 同样写 decryptStr——原版自知的怪癖）。
+    // 处置：照录解密语义（决策原则 3），不按名字实现成加密。
+    mount_dual(
+        java,
+        globals,
+        "aesEncodeToString",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesEncodeToBase64ByteArray(data, key, transformation, iv) -> Uint8Array
+    // 原版 JsEncodeUtils.kt:240-246：`encryptBase64(data).toByteArray()`——
+    // Base64 密文串的 UTF-8 字节（怪癖但确定：ASCII 串 → 字节，可精确复刻）。
+    mount_dual(
+        java,
+        globals,
+        "aesEncodeToBase64ByteArray",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>,
+             data: RhinoStr,
+             key: RhinoStr,
+             transformation: RhinoStr,
+             iv: RhinoStr|
+             -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_throw(
+                    ctx,
+                    symmetric_crypto::legacy_encrypt_to_base64(
+                        &transformation,
+                        key.as_bytes(),
+                        Some(iv.as_bytes()),
+                        &data,
+                    )
+                    .map(|s| s.into_bytes()),
+                )
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesEncodeToBase64String(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:258-264：`encryptBase64(data)`——语义良好定义。
+    mount_dual(
+        java,
+        globals,
+        "aesEncodeToBase64String",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_encrypt_to_base64(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesEncodeArgsBase64Str(data, key, mode, padding, iv) -> String
+    // 原版 JsEncodeUtils.kt:280-291：`createSymmetricCrypto("AES/{mode}/{padding}",
+    // key, iv).encryptBase64(data)`。**怪癖照录**：名字含 ArgsBase64（暗示
+    // key/iv 经 Base64），但原版函数体把 key/iv 当**原始字符串**（UTF-8 字节）
+    // 传入——与解码侧 aesDecodeArgsBase64Str（key/iv 均 Base64.decode）不对称。
+    // 照录原版不对称行为（决策原则 3）。
+    mount_dual(
+        java,
+        globals,
+        "aesEncodeArgsBase64Str",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr,
+             key: RhinoStr,
+             mode: RhinoStr,
+             padding: RhinoStr,
+             iv: RhinoStr|
+             -> String {
+                symmetric_crypto::legacy_encrypt_to_base64(
+                    &format!("AES/{mode}/{padding}"),
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // aesDecodeArgsBase64Str(data, key, mode, padding, iv) -> String
+    // 原版 JsEncodeUtils.kt:145-157：key/iv 均 `Base64.decode(x, NO_WRAP)` 后
+    // 入参，transformation = "AES/{mode}/{padding}"，decryptStr(data)。
+    // key/iv 的 Base64 解码用本模块宽松口径（偏差方向：比原版更宽容）。
+    mount_dual(
+        java,
+        globals,
+        "aesDecodeArgsBase64Str",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr,
+             key: RhinoStr,
+             mode: RhinoStr,
+             padding: RhinoStr,
+             iv: RhinoStr|
+             -> String {
+                let key_bytes = match symmetric_crypto::decode_base64_arg(&key) {
+                    Ok(b) => b,
+                    Err(e) => return format!("[ERROR] {e}"),
+                };
+                let iv_bytes = match symmetric_crypto::decode_base64_arg(&iv) {
+                    Ok(b) => b,
+                    Err(e) => return format!("[ERROR] {e}"),
+                };
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &format!("AES/{mode}/{padding}"),
+                    &key_bytes,
+                    Some(&iv_bytes),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // ── DES 族（4 名）──
+
+    // desDecodeToString(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:296-303：`decryptStr(data)`（transformation 原样）。
+    mount_dual(
+        java,
+        globals,
+        "desDecodeToString",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // desBase64DecodeToString(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:307-314：**函数体与 desDecodeToString 逐字相同**
+    // （名字含 Base64 但 decryptStr 入参解码本就是 hex-or-Base64）——同款实现。
+    mount_dual(
+        java,
+        globals,
+        "desBase64DecodeToString",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // desEncodeToString(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:318-325：**`String(encrypt(data))`**——密文字节按
+    // 平台默认 charset（Android = UTF-8）有损解释为字符串（非法序列 → U+FFFD）。
+    // 怪癖但确定：Rust `String::from_utf8_lossy` 与 Android 默认 charset 解码
+    // 同口径（非法 UTF-8 → U+FFFD），精确复刻。照录（决策原则 3）。
+    mount_dual(
+        java,
+        globals,
+        "desEncodeToString",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_encrypt_to_bytes(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .map(|ct| String::from_utf8_lossy(&ct).into_owned())
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // desEncodeToBase64String(data, key, transformation, iv) -> String
+    // 原版 JsEncodeUtils.kt:329-336：`encryptBase64(data)`——语义良好定义。
+    mount_dual(
+        java,
+        globals,
+        "desEncodeToBase64String",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr, key: RhinoStr, transformation: RhinoStr, iv: RhinoStr| -> String {
+                symmetric_crypto::legacy_encrypt_to_base64(
+                    &transformation,
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // ── 3DES（DESede）族（3 名）──
+
+    // tripleDESDecodeStr(data, key, mode, padding, iv) -> String
+    // 原版 JsEncodeUtils.kt:351-363：transformation = "DESede/{mode}/{padding}"，
+    // key/iv 原始字符串字节，decryptStr(data)。
+    mount_dual(
+        java,
+        globals,
+        "tripleDESDecodeStr",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr,
+             key: RhinoStr,
+             mode: RhinoStr,
+             padding: RhinoStr,
+             iv: RhinoStr|
+             -> String {
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &format!("DESede/{mode}/{padding}"),
+                    key.as_bytes(),
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // tripleDESDecodeArgsBase64Str(data, key, mode, padding, iv) -> String
+    // 原版 JsEncodeUtils.kt:376-390：**key `Base64.decode`、iv 原始字节**
+    // （`iv.encodeToByteArray()`）——名字含 ArgsBase64 但 iv 并不解码，
+    // 原版不对称怪癖照录（决策原则 3）。
+    mount_dual(
+        java,
+        globals,
+        "tripleDESDecodeArgsBase64Str",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr,
+             key: RhinoStr,
+             mode: RhinoStr,
+             padding: RhinoStr,
+             iv: RhinoStr|
+             -> String {
+                let key_bytes = match symmetric_crypto::decode_base64_arg(&key) {
+                    Ok(b) => b,
+                    Err(e) => return format!("[ERROR] {e}"),
+                };
+                symmetric_crypto::legacy_decrypt_to_string(
+                    &format!("DESede/{mode}/{padding}"),
+                    &key_bytes,
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // tripleDESEncodeArgsBase64Str(data, key, mode, padding, iv) -> String
+    // 原版 JsEncodeUtils.kt:432-446：与 decode 侧同款不对称（key Base64、
+    // iv 原始字节），encryptBase64(data)。照录。
+    mount_dual(
+        java,
+        globals,
+        "tripleDESEncodeArgsBase64Str",
+        rquickjs::Function::new(
+            ctx.clone(),
+            |data: RhinoStr,
+             key: RhinoStr,
+             mode: RhinoStr,
+             padding: RhinoStr,
+             iv: RhinoStr|
+             -> String {
+                let key_bytes = match symmetric_crypto::decode_base64_arg(&key) {
+                    Ok(b) => b,
+                    Err(e) => return format!("[ERROR] {e}"),
+                };
+                symmetric_crypto::legacy_encrypt_to_base64(
+                    &format!("DESede/{mode}/{padding}"),
+                    &key_bytes,
+                    Some(iv.as_bytes()),
+                    &data,
+                )
+                .unwrap_or_else(|e| format!("[ERROR] {e}"))
             },
         )
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
@@ -4099,6 +4642,133 @@ fn register_cache_apis<'js>(
                 |_ctx: rquickjs::Ctx<'js>, key: RhinoStr| -> bool {
                     cache_store::delete(&key);
                     true
+                },
+            )
+            .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // ── 批6b/G-06：数值/字节读取辅助（对齐 CacheManager.kt:109-149）──
+    //
+    // 上游 getInt/getLong/getDouble/getFloat 先查内存 LruCache（仅实例为
+    // 目标数值类型才返回），再 `get(key, true)` 仅磁盘层 `toXxxOrNull()`。
+    // 我方内存层为 string-only（putMemory 数值经 stringify_cache_value
+    // 转字面量），Int/Long/… 实例分支以「内存值可解析为目标数值类型 →
+    // 返回」等价模拟；解析失败落盘层（与上游 String 实例落盘同款）。
+    // 偏差登记：内存存数值串时上游落盘（String 实例不返回）而我方返回
+    // 解析值——putMemory(数) 后 getInt 读回是主流 usage，取其对等。
+    // 数值解析为 Rust from_str 口径（十进制/科学计数法/符号与 Kotlin
+    // toXxxOrNull 主形态一致；Java parseDouble 系的字面量尾巴属边缘）。
+    // 溢出：上游 toIntOrNull 越界 → null，Rust parse 同款。
+
+    // getInt(key) -> number | null（缺失/不可解析 → 显式 null）
+    cache
+        .set(
+            "getInt",
+            rquickjs::Function::new(
+                ctx.clone(),
+                |ctx: rquickjs::Ctx<'js>,
+                 key: RhinoStr|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let from_mem =
+                        cache_store::get_from_memory(&key).and_then(|s| s.parse::<i32>().ok());
+                    let from_disk =
+                        cache_store::get(&key, true).and_then(|s| s.parse::<i32>().ok());
+                    match from_mem.or(from_disk) {
+                        Some(n) => Ok(rquickjs::Value::new_int(ctx.clone(), n)),
+                        None => Ok(rquickjs::Value::new_null(ctx)),
+                    }
+                },
+            )
+            .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // getLong(key) -> number | null（i64 → JS number；> 2^53 精度损失为
+    // JS number 语义固有，上游 Rhino/QuickJS 桥的 Long 呈现同理）
+    cache
+        .set(
+            "getLong",
+            rquickjs::Function::new(
+                ctx.clone(),
+                |ctx: rquickjs::Ctx<'js>,
+                 key: RhinoStr|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let from_mem =
+                        cache_store::get_from_memory(&key).and_then(|s| s.parse::<i64>().ok());
+                    let from_disk =
+                        cache_store::get(&key, true).and_then(|s| s.parse::<i64>().ok());
+                    match from_mem.or(from_disk) {
+                        Some(n) => Ok(rquickjs::Value::new_float(ctx.clone(), n as f64)),
+                        None => Ok(rquickjs::Value::new_null(ctx)),
+                    }
+                },
+            )
+            .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // getDouble(key) -> number | null
+    cache
+        .set(
+            "getDouble",
+            rquickjs::Function::new(
+                ctx.clone(),
+                |ctx: rquickjs::Ctx<'js>,
+                 key: RhinoStr|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let from_mem =
+                        cache_store::get_from_memory(&key).and_then(|s| s.parse::<f64>().ok());
+                    let from_disk =
+                        cache_store::get(&key, true).and_then(|s| s.parse::<f64>().ok());
+                    match from_mem.or(from_disk) {
+                        Some(n) => Ok(rquickjs::Value::new_float(ctx.clone(), n)),
+                        None => Ok(rquickjs::Value::new_null(ctx)),
+                    }
+                },
+            )
+            .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // getFloat(key) -> number | null（f32 精度解析后按 JS number 呈现）
+    cache
+        .set(
+            "getFloat",
+            rquickjs::Function::new(
+                ctx.clone(),
+                |ctx: rquickjs::Ctx<'js>,
+                 key: RhinoStr|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    let from_mem =
+                        cache_store::get_from_memory(&key).and_then(|s| s.parse::<f32>().ok());
+                    let from_disk =
+                        cache_store::get(&key, true).and_then(|s| s.parse::<f32>().ok());
+                    match from_mem.or(from_disk) {
+                        Some(n) => Ok(rquickjs::Value::new_float(ctx.clone(), n as f64)),
+                        None => Ok(rquickjs::Value::new_null(ctx)),
+                    }
+                },
+            )
+            .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // getByteArray(key) -> Uint8Array | null
+    // 对齐 CacheManager.getByteArray → ACache.getAsBinary（ACache.kt:264）：
+    // 读**文件缓存层**原始字节（putFile 写的文本/二进制同一路径文件，
+    // 读取侧按自身类型解释）；过期 → 删并 null；缺失 → null。
+    // 不查磁盘 KV 层/内存层（上游 getAsBinary 只读 ACache 文件）。
+    // 底层 `cache_store::get_file_bytes`（meta deadline 与 getFile 同口径）。
+    cache
+        .set(
+            "getByteArray",
+            rquickjs::Function::new(
+                ctx.clone(),
+                |ctx: rquickjs::Ctx<'js>,
+                 key: RhinoStr|
+                 -> rquickjs::Result<rquickjs::Value<'js>> {
+                    js_bytes_or_null(ctx, cache_store::get_file_bytes(&key))
                 },
             )
             .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
@@ -4866,6 +5536,64 @@ fn register_archive_apis<'js>(
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
+    // ── 批6b/G-05：压缩字节族（原版 JsExtensions.kt:984-1046 的 ByteArray 版）──
+    // 三方法均为 `url`（绝对 URL / 本地路径（我方扩展）/ 十六进制串）+ `path`
+    // （条目名）→ Uint8Array | null；失败 null + 日志（对齐 Kotlin `ByteArray?`，
+    // 字符串版 `?: return ""` 的 null 依赖）。来源解析与字符串版共用
+    // `resolve_archive_bytes`（含批21-B 路径策略闸门），条目读取共用
+    // `archive_utils::*_entry_bytes`（含解压限额/条目名越界防护）。
+
+    // getZipByteArrayContent(url, path) -> Uint8Array | null
+    mount_dual(
+        java,
+        globals,
+        "getZipByteArrayContent",
+        rquickjs::Function::new(
+            ctx.clone(),
+            move |ctx: rquickjs::Ctx<'js>,
+                  url: RhinoStr,
+                  entry: RhinoStr|
+                  -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_null(ctx, get_zip_byte_array_content_js(&url, &entry, policy))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // get7zByteArrayContent(url, path) -> Uint8Array | null
+    mount_dual(
+        java,
+        globals,
+        "get7zByteArrayContent",
+        rquickjs::Function::new(
+            ctx.clone(),
+            move |ctx: rquickjs::Ctx<'js>,
+                  url: RhinoStr,
+                  entry: RhinoStr|
+                  -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_null(ctx, get_7z_byte_array_content_js(&url, &entry, policy))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
+    // getRarByteArrayContent(url, path) -> Uint8Array | null
+    mount_dual(
+        java,
+        globals,
+        "getRarByteArrayContent",
+        rquickjs::Function::new(
+            ctx.clone(),
+            move |ctx: rquickjs::Ctx<'js>,
+                  url: RhinoStr,
+                  entry: RhinoStr|
+                  -> rquickjs::Result<rquickjs::Value<'js>> {
+                js_bytes_or_null(ctx, get_rar_byte_array_content_js(&url, &entry, policy))
+            },
+        )
+        .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
+    )?;
+
     Ok(())
 }
 
@@ -5019,6 +5747,79 @@ fn get_rar_string_content_js(
         Err(e) => {
             eprintln!("[getRarStringContent] {e}");
             String::new()
+        }
+    }
+}
+
+/// getZipByteArrayContent 的 JS 入口实现（批6b/G-05）：解析 ZIP 来源并读取
+/// 指定条目字节；失败记录日志并返回 None（→ JS null，对齐 Kotlin
+/// `ByteArray?` 契约——`getZipStringContent` 的 `?: return ""` 即依赖此 null）
+fn get_zip_byte_array_content_js(url: &str, entry: &str, policy: FsPolicy) -> Option<Vec<u8>> {
+    let bytes = match resolve_zip_bytes(url, policy) {
+        Ok(b) => b,
+        Err(ArchiveResolveError::Denied(e)) => {
+            eprintln!("[getZipByteArrayContent] {e}");
+            return None;
+        }
+        Err(ArchiveResolveError::Other(e)) => {
+            eprintln!("[getZipByteArrayContent] ZIP 来源解析失败: {e}");
+            return None;
+        }
+    };
+    match archive_utils::zip_entry_bytes(&bytes, entry) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            eprintln!("[getZipByteArrayContent] {e}");
+            None
+        }
+    }
+}
+
+/// get7zByteArrayContent 的 JS 入口实现（批6b/G-05）：失败记录日志并返回
+/// None（→ JS null，对齐 Kotlin `ByteArray?`；`get7zStringContent` 的
+/// `?: return ""` 依赖此 null）
+fn get_7z_byte_array_content_js(url: &str, entry: &str, policy: FsPolicy) -> Option<Vec<u8>> {
+    let bytes = match resolve_archive_bytes(url, "7z", policy) {
+        Ok(b) => b,
+        Err(ArchiveResolveError::Denied(e)) => {
+            eprintln!("[get7zByteArrayContent] {e}");
+            return None;
+        }
+        Err(ArchiveResolveError::Other(e)) => {
+            eprintln!("[get7zByteArrayContent] 7z 来源解析失败: {e}");
+            return None;
+        }
+    };
+    match archive_utils::seven_z_entry_bytes(&bytes, entry) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            eprintln!("[get7zByteArrayContent] {e}");
+            None
+        }
+    }
+}
+
+/// getRarByteArrayContent 的 JS 入口实现（批6b/G-05）：失败记录日志并返回
+/// None（→ JS null，对齐 Kotlin `ByteArray?`）。RAR 条目名越界（P0 安全）
+/// 同样返回 null 并显式记日志——不提取即安全，且日志可查（字节版无
+/// `[ERROR]` 串契约可用，与字符串版的显式错误形态有意差异）。
+fn get_rar_byte_array_content_js(url: &str, entry: &str, policy: FsPolicy) -> Option<Vec<u8>> {
+    let bytes = match resolve_archive_bytes(url, "RAR", policy) {
+        Ok(b) => b,
+        Err(ArchiveResolveError::Denied(e)) => {
+            eprintln!("[getRarByteArrayContent] {e}");
+            return None;
+        }
+        Err(ArchiveResolveError::Other(e)) => {
+            eprintln!("[getRarByteArrayContent] RAR 来源解析失败: {e}");
+            return None;
+        }
+    };
+    match archive_utils::rar_entry_bytes(&bytes, entry) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            eprintln!("[getRarByteArrayContent] {e}");
+            None
         }
     }
 }
@@ -8449,5 +9250,498 @@ cipher.decryptStr(b64);
             "已知能力面不应登记任何未知符号：{:?}",
             capability_ledger::unknown_java_symbols()
         );
+    }
+
+    // ═══ 批6b/G-05/G-06：JS 宿主 API 补齐（字节级单测）═══
+
+    /// HMacHex = hmacHex 原版大写变体别名（JsEncodeUtils.kt:488）——
+    /// 已知答案向量（hmac crate 独立计算 HMAC-SHA256）+ 双名一致 + 错误路径
+    #[test]
+    fn test_hmac_hex_alias_known_answer() {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        type HmacSha256 = Hmac<Sha256>;
+        let mut mac = HmacSha256::new_from_slice(b"key").unwrap();
+        mac.update(b"data");
+        let expected = hex::encode(mac.finalize().into_bytes());
+
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                "JSON.stringify([java.HMacHex('data', 'HmacSHA256', 'key'), \
+                 java.hmacHex('data', 'HmacSHA256', 'key')])",
+            )
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed[0], serde_json::json!(expected), "HMacHex 已知答案");
+        assert_eq!(parsed[0], parsed[1], "HMacHex 与 hmacHex 同名同实现");
+
+        // MD5 变体（32 位 hex）+ 不支持算法 → [ERROR] 前缀
+        let out2 = engine
+            .eval(
+                "JSON.stringify([java.HMacHex('data', 'HmacMD5', 'key'), \
+                 java.HMacHex('data', 'NoSuchAlgo', 'key')])",
+            )
+            .unwrap();
+        let parsed2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+        assert_eq!(parsed2[0].as_str().unwrap().len(), 32, "MD5 hex 长度");
+        assert!(
+            parsed2[1].as_str().unwrap().starts_with("[ERROR]"),
+            "未知算法应 [ERROR] 前缀: {}",
+            parsed2[1]
+        );
+    }
+
+    /// deprecated AES 族（4 参 transformation 形态）：往返 + 怪癖照录
+    #[test]
+    fn test_deprecated_aes_family_roundtrip_and_quirks() {
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                r#"
+                var key = '0123456789abcdef';
+                var iv = 'fedcba9876543210';
+                var t = 'AES/CBC/PKCS5Padding';
+                var plain = 'legacy-payload';
+                var b64 = java.aesEncrypt(plain, key, iv);
+                var ctBytes = java.aesEncodeToByteArray(plain, key, t, iv);
+                var hexStr = Array.from(ctBytes).map(function(b){ return b.toString(16).padStart(2, '0'); }).join('');
+                var decBytes = java.aesDecodeToByteArray(hexStr, key, t, iv);
+                var decBytesB64 = java.aesBase64DecodeToByteArray(b64, key, t, iv);
+                var encB64 = java.aesEncodeToBase64String(plain, key, t, iv);
+                var encB64Bytes = java.aesEncodeToBase64ByteArray(plain, key, t, iv);
+                JSON.stringify({
+                    encBytesIsArr: ctBytes instanceof Uint8Array,
+                    decBytesIsArr: decBytes instanceof Uint8Array,
+                    hexRoundTrip: String.fromCharCode.apply(null, decBytes) === plain,
+                    b64RoundTrip: String.fromCharCode.apply(null, decBytesB64) === plain,
+                    encB64MatchesCurrent: encB64 === b64,
+                    encB64BytesIsAsciiOfB64: String.fromCharCode.apply(null, encB64Bytes) === encB64,
+                    encodeToStringQuirk: java.aesEncodeToString(b64, key, t, iv)
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(out.contains("\"encBytesIsArr\":true"), "got: {out}");
+        assert!(out.contains("\"decBytesIsArr\":true"), "got: {out}");
+        assert!(out.contains("\"hexRoundTrip\":true"), "got: {out}");
+        assert!(out.contains("\"b64RoundTrip\":true"), "got: {out}");
+        assert!(out.contains("\"encB64MatchesCurrent\":true"), "got: {out}");
+        assert!(
+            out.contains("\"encB64BytesIsAsciiOfB64\":true"),
+            "got: {out}"
+        );
+        // 怪癖照录：原版 aesEncodeToString 函数体 = decryptStr（名字 encode 实际解密）
+        assert!(
+            out.contains("\"encodeToStringQuirk\":\"legacy-payload\""),
+            "aesEncodeToString 应照录原版解密语义: {out}"
+        );
+    }
+
+    /// deprecated AES ArgsBase64 族：编码侧 key/iv 原始串（原版怪癖）、
+    /// 解码侧 key/iv 均 Base64（原版不对称照录）
+    #[test]
+    fn test_deprecated_aes_args_family_asymmetry() {
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                r#"
+                var key = '0123456789abcdef';
+                var iv = 'fedcba9876543210';
+                var plain = 'aes-args-payload';
+                var argsEnc = java.aesEncodeArgsBase64Str(plain, key, 'CBC', 'PKCS5Padding', iv);
+                var oracle = java.createSymmetricCrypto('AES/CBC/PKCS5Padding', key, iv).encryptBase64(plain);
+                var b64Key = java.base64Encode(key);
+                var b64Iv = java.base64Encode(iv);
+                var argsDec = java.aesDecodeArgsBase64Str(argsEnc, b64Key, 'CBC', 'PKCS5Padding', b64Iv);
+                // 反证：解码侧 key/iv 不做 Base64 包装 → 密钥长度非法 → [ERROR]
+                var argsDecRaw = java.aesDecodeArgsBase64Str(argsEnc, key, 'CBC', 'PKCS5Padding', iv);
+                JSON.stringify({
+                    encQuirkRawKey: argsEnc === oracle,
+                    decRoundTrip: argsDec === plain,
+                    decRawKeyErrors: String(argsDecRaw).indexOf('[ERROR]') === 0
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(out.contains("\"encQuirkRawKey\":true"), "got: {out}");
+        assert!(out.contains("\"decRoundTrip\":true"), "got: {out}");
+        assert!(out.contains("\"decRawKeyErrors\":true"), "got: {out}");
+    }
+
+    /// deprecated DES 族：往返 + 现役 desEncrypt/desDecrypt 交叉 +
+    /// desEncodeToString 怪癖（String(encrypt(data)) 有损解释，Rust oracle 比对）
+    #[test]
+    fn test_deprecated_des_family_roundtrip_and_quirks() {
+        // 怪癖 oracle：原版 desEncodeToString = String(encrypt(data))——
+        // 密文字节按默认 charset（UTF-8）有损解释；Rust from_utf8_lossy 同口径
+        let ct = crate::host_api::symmetric_crypto::legacy_encrypt_to_bytes(
+            "DES/CBC/PKCS5Padding",
+            b"12345678",
+            Some(b"87654321"),
+            "des-legacy-payload",
+        )
+        .unwrap();
+        let expected = String::from_utf8_lossy(&ct).into_owned();
+        let expected_json = serde_json::to_string(&expected).unwrap();
+
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                r#"
+                var key = '12345678';
+                var iv = '87654321';
+                var t = 'DES/CBC/PKCS5Padding';
+                var plain = 'des-legacy-payload';
+                var b64 = java.desEncodeToBase64String(plain, key, t, iv);
+                JSON.stringify({
+                    decode: java.desDecodeToString(b64, key, t, iv),
+                    decodeB64Alias: java.desBase64DecodeToString(b64, key, t, iv),
+                    currentEncryptMatches: java.desEncrypt(plain, key, iv) === b64,
+                    currentDecryptMatches: java.desDecrypt(b64, key, iv) === plain
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(
+            out.contains("\"decode\":\"des-legacy-payload\""),
+            "got: {out}"
+        );
+        assert!(
+            out.contains("\"decodeB64Alias\":\"des-legacy-payload\""),
+            "desBase64DecodeToString 与 desDecodeToString 原版同体: {out}"
+        );
+        assert!(out.contains("\"currentEncryptMatches\":true"), "got: {out}");
+        assert!(out.contains("\"currentDecryptMatches\":true"), "got: {out}");
+
+        let script = format!(
+            "java.desEncodeToString('des-legacy-payload', '12345678', 'DES/CBC/PKCS5Padding', '87654321') === {expected_json}"
+        );
+        assert_eq!(
+            engine.eval(&script).unwrap(),
+            "true",
+            "desEncodeToString 应照录原版 String(encrypt(data)) 有损语义"
+        );
+    }
+
+    /// deprecated 3DES 族：ArgsBase64 不对称怪癖（key Base64、iv 原始字节）
+    /// 以 createSymmetricCrypto 对象 API 为 oracle 交叉验证
+    #[test]
+    fn test_deprecated_triple_des_family() {
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                r#"
+                var rawKey = '0123456789abcdef';
+                var b64Key = java.base64Encode(rawKey);
+                var iv = 'fedcba98'; // DESede 块长 8 字节，IV 须为 8 字节（Java 同口径）
+                var plain = 'desede-legacy';
+                var t = 'DESede/CBC/PKCS5Padding';
+                var oracle = java.createSymmetricCrypto(t, rawKey, iv).encryptBase64(plain);
+                var argsEnc = java.tripleDESEncodeArgsBase64Str(plain, b64Key, 'CBC', 'PKCS5Padding', iv);
+                JSON.stringify({
+                    argsEncMatchesOracle: argsEnc === oracle,
+                    decodeRaw: java.tripleDESDecodeStr(oracle, rawKey, 'CBC', 'PKCS5Padding', iv),
+                    decodeArgs: java.tripleDESDecodeArgsBase64Str(oracle, b64Key, 'CBC', 'PKCS5Padding', iv),
+                    currentMatches: java.tripleDESEncodeBase64Str(plain, rawKey, 'CBC', 'PKCS5Padding', iv) === oracle
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(out.contains("\"argsEncMatchesOracle\":true"), "got: {out}");
+        assert!(
+            out.contains("\"decodeRaw\":\"desede-legacy\""),
+            "got: {out}"
+        );
+        assert!(
+            out.contains("\"decodeArgs\":\"desede-legacy\""),
+            "got: {out}"
+        );
+        assert!(out.contains("\"currentMatches\":true"), "got: {out}");
+    }
+
+    /// deprecated 族失败口径：String 返回族 → `[ERROR]` 前缀；
+    /// Uint8Array 返回族 → JS 异常（原版 Kotlin 无 catch 异常直传）
+    #[test]
+    fn test_deprecated_crypto_error_paths() {
+        let engine = make_engine();
+        // String 族：DES 密文长度非块倍数 → 解密失败 → [ERROR]
+        let bad = engine
+            .eval("java.desDecodeToString('aGVsbG8=', '12345678', 'DES/CBC/PKCS5Padding', '87654321')")
+            .unwrap();
+        assert!(
+            bad.contains("[ERROR]"),
+            "String 族失败应 [ERROR] 前缀: {bad}"
+        );
+        // 字节族：非法密钥长度 → JS 异常（eval Err）
+        let thrown = engine.eval(
+            "java.aesDecodeToByteArray('aGVsbG8=', 'short', 'AES/CBC/PKCS5Padding', 'fedcba9876543210')",
+        );
+        assert!(thrown.is_err(), "字节族失败应抛 JS 异常");
+        // 注册面齐全（15 名 + HMacHex 双挂）
+        for name in [
+            "aesDecodeToByteArray",
+            "aesBase64DecodeToByteArray",
+            "aesEncodeToByteArray",
+            "aesEncodeToString",
+            "aesEncodeToBase64ByteArray",
+            "aesEncodeToBase64String",
+            "aesEncodeArgsBase64Str",
+            "aesDecodeArgsBase64Str",
+            "desDecodeToString",
+            "desBase64DecodeToString",
+            "desEncodeToString",
+            "desEncodeToBase64String",
+            "tripleDESDecodeStr",
+            "tripleDESDecodeArgsBase64Str",
+            "tripleDESEncodeArgsBase64Str",
+            "HMacHex",
+        ] {
+            assert_eq!(
+                engine.eval(&format!("typeof java.{name}")).unwrap(),
+                "function",
+                "java.{name} 应已注册"
+            );
+            assert_eq!(
+                engine.eval(&format!("typeof {name}")).unwrap(),
+                "function",
+                "裸全局 {name} 应已注册（mount_dual）"
+            );
+        }
+    }
+
+    /// 压缩字节族夹具：内存 ZIP（Stored），hex 串入参
+    fn b6b_test_zip_hex() -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("hello.txt", options).unwrap();
+            writer.write_all(b"zip-bytes-payload").unwrap();
+            writer.start_file("bin.dat", options).unwrap();
+            writer.write_all(&[0u8, 1, 2, 255]).unwrap();
+            writer.finish().unwrap();
+        }
+        hex::encode(&buf)
+    }
+
+    /// getZipByteArrayContent：Uint8Array 字节精确 + 缺失条目 null +
+    /// 与字符串版同夹具一致
+    #[test]
+    fn test_get_zip_byte_array_content_js() {
+        let hex_src = b6b_test_zip_hex();
+        let engine = make_engine();
+        let out = engine
+            .eval(&format!(
+                r#"
+                var b = java.getZipByteArrayContent('{h}', 'bin.dat');
+                var t = java.getZipByteArrayContent('{h}', 'hello.txt');
+                var missing = java.getZipByteArrayContent('{h}', 'nope.txt');
+                JSON.stringify({{
+                    isArr: b instanceof Uint8Array,
+                    bytes: Array.from(b).join(','),
+                    text: String.fromCharCode.apply(null, t),
+                    missingIsNull: missing === null,
+                    stringVersionConsistent: java.getZipStringContent('{h}', 'hello.txt') === 'zip-bytes-payload'
+                }});
+                "#,
+                h = hex_src
+            ))
+            .unwrap();
+        assert!(out.contains("\"isArr\":true"), "got: {out}");
+        assert!(out.contains("\"bytes\":\"0,1,2,255\""), "got: {out}");
+        assert!(out.contains("\"text\":\"zip-bytes-payload\""), "got: {out}");
+        assert!(out.contains("\"missingIsNull\":true"), "got: {out}");
+        assert!(
+            out.contains("\"stringVersionConsistent\":true"),
+            "got: {out}"
+        );
+    }
+
+    /// get7zByteArrayContent：临时 7z 夹具（ArchiveWriter）→ Uint8Array + 缺失 null
+    #[test]
+    fn test_get_7z_byte_array_content_js() {
+        let dir = std::env::temp_dir().join(format!("legado_b6b_7z_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let z7_path = dir.join("test.7z");
+        let mut writer = sevenz_rust2::ArchiveWriter::create(&z7_path).unwrap();
+        writer
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file("hello.txt"),
+                Some(std::io::Cursor::new(b"7z-bytes-payload".to_vec())),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let bytes = std::fs::read(&z7_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let hex_src = hex::encode(&bytes);
+
+        let engine = make_engine();
+        let out = engine
+            .eval(&format!(
+                r#"
+                var b = java.get7zByteArrayContent('{h}', 'hello.txt');
+                JSON.stringify({{
+                    isArr: b instanceof Uint8Array,
+                    text: String.fromCharCode.apply(null, b),
+                    missingIsNull: java.get7zByteArrayContent('{h}', 'nope') === null
+                }});
+                "#,
+                h = hex_src
+            ))
+            .unwrap();
+        assert!(out.contains("\"isArr\":true"), "got: {out}");
+        assert!(out.contains("\"text\":\"7z-bytes-payload\""), "got: {out}");
+        assert!(out.contains("\"missingIsNull\":true"), "got: {out}");
+    }
+
+    /// getRarByteArrayContent：无效来源 → null（上游 ByteArray? 契约；
+    /// 条目读取本体由 archive_utils 既有 RAR5 测试覆盖）。注册面三名齐全。
+    #[test]
+    fn test_get_rar_byte_array_content_null_on_failure() {
+        let engine = make_engine();
+        let out = engine
+            .eval("java.getRarByteArrayContent('not-rar-data', 'x')")
+            .unwrap();
+        assert_eq!(out, "null", "无效来源应返回 null");
+        for name in [
+            "getZipByteArrayContent",
+            "getRarByteArrayContent",
+            "get7zByteArrayContent",
+        ] {
+            assert_eq!(
+                engine.eval(&format!("typeof java.{name}")).unwrap(),
+                "function",
+                "java.{name} 应已注册"
+            );
+        }
+    }
+
+    /// cache.getInt/getLong/getDouble/getFloat/getByteArray（CacheManager.kt:109-149）：
+    /// 内存模拟分支 + 磁盘分支 + 缺失/不可解析 null + 文件缓存原始字节
+    #[test]
+    fn test_cache_numeric_and_byte_helpers() {
+        let _lock = crate::host_api::cache_store::lock_cache_for_test();
+        let engine = make_engine();
+        let out = engine
+            .eval(
+                r#"
+                var K = 'b6b-' + java.currentTimeMillis() + '-' + Math.floor(Math.random() * 1e9);
+                cache.putMemory(K, 42);
+                var memInt = cache.getInt(K);
+                cache.put(K + '-d', '77', 0);
+                var diskInt = cache.getInt(K + '-d');
+                cache.put(K + '-bad', 'not-a-number', 0);
+                var badInt = cache.getInt(K + '-bad');
+                var missInt = cache.getInt(K + '-never');
+                cache.put(K + '-l', '1234567890123', 0);
+                var longV = cache.getLong(K + '-l');
+                var intOverflow = cache.getInt(K + '-l');
+                cache.put(K + '-f', '3.5', 0);
+                var dbl = cache.getDouble(K + '-f');
+                var flt = cache.getFloat(K + '-f');
+                cache.putFile(K + '-b', 'raw-bytes');
+                var ba = cache.getByteArray(K + '-b');
+                var baMiss = cache.getByteArray(K + '-never-b');
+                JSON.stringify({
+                    memInt: memInt, diskInt: diskInt, badInt: badInt, missInt: missInt,
+                    longV: longV, intOverflow: intOverflow, dbl: dbl, flt: flt,
+                    baIsArr: ba instanceof Uint8Array,
+                    baStr: String.fromCharCode.apply(null, ba),
+                    baMissIsNull: baMiss === null,
+                    tInt: typeof cache.getInt, tLong: typeof cache.getLong,
+                    tDbl: typeof cache.getDouble, tFlt: typeof cache.getFloat,
+                    tBa: typeof cache.getByteArray
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(out.contains("\"memInt\":42"), "内存模拟分支: {out}");
+        assert!(out.contains("\"diskInt\":77"), "磁盘分支: {out}");
+        assert!(out.contains("\"badInt\":null"), "不可解析 → null: {out}");
+        assert!(out.contains("\"missInt\":null"), "缺失 → null: {out}");
+        assert!(out.contains("\"longV\":1234567890123"), "getLong: {out}");
+        assert!(
+            out.contains("\"intOverflow\":null"),
+            "i32 溢出 → null（对齐 toIntOrNull）: {out}"
+        );
+        assert!(out.contains("\"dbl\":3.5"), "getDouble: {out}");
+        assert!(out.contains("\"flt\":3.5"), "getFloat: {out}");
+        assert!(
+            out.contains("\"baIsArr\":true"),
+            "getByteArray Uint8Array: {out}"
+        );
+        assert!(
+            out.contains("\"baStr\":\"raw-bytes\""),
+            "getByteArray 字节: {out}"
+        );
+        assert!(
+            out.contains("\"baMissIsNull\":true"),
+            "getByteArray 缺失 → null: {out}"
+        );
+        assert!(out.contains("\"tInt\":\"function\""), "got: {out}");
+        assert!(out.contains("\"tLong\":\"function\""), "got: {out}");
+        assert!(out.contains("\"tDbl\":\"function\""), "got: {out}");
+        assert!(out.contains("\"tFlt\":\"function\""), "got: {out}");
+        assert!(out.contains("\"tBa\":\"function\""), "got: {out}");
+    }
+
+    /// clearAllCookies 桥 + cookie.clear 补全脚本：注册面、守卫补全、
+    /// spy 接线（不真清全罐——并行 cookie 用例不持 COOKIE_STORE_TEST_LOCK）、
+    /// 幂等不覆盖、无 cookie 对象 no-op
+    #[test]
+    fn test_clear_all_cookies_bridge_and_augment() {
+        let engine = make_engine();
+        assert_eq!(
+            engine.eval("typeof java.clearAllCookies").unwrap(),
+            "function"
+        );
+        assert_eq!(engine.eval("typeof clearAllCookies").unwrap(), "function");
+
+        // setup 形态：cookie 对象无 clear → 补全脚本挂上，接线走 java.clearAllCookies
+        engine
+            .eval("globalThis.cookie = { getCookie: function() { return 'x'; } };")
+            .unwrap();
+        engine.eval(super::COOKIE_CLEAR_AUGMENT_JS).unwrap();
+        let out = engine
+            .eval(
+                r#"
+                var called = false;
+                var real = java.clearAllCookies;
+                java.clearAllCookies = function() { called = true; return 'spy'; };
+                var r = cookie.clear();
+                java.clearAllCookies = real;
+                JSON.stringify({
+                    hasClear: typeof globalThis.cookie.clear === 'function',
+                    called: called,
+                    ret: r
+                });
+                "#,
+            )
+            .unwrap();
+        assert!(out.contains("\"hasClear\":true"), "got: {out}");
+        assert!(
+            out.contains("\"called\":true"),
+            "clear 应接线到 java.clearAllCookies: {out}"
+        );
+        assert!(out.contains("\"ret\":\"spy\""), "got: {out}");
+
+        // 幂等守卫：已有 clear 的对象不被覆盖
+        engine
+            .eval("globalThis.cookie = { clear: function() { return 'mine'; } };")
+            .unwrap();
+        engine.eval(super::COOKIE_CLEAR_AUGMENT_JS).unwrap();
+        assert_eq!(
+            engine.eval("JSON.stringify({r: cookie.clear()})").unwrap(),
+            "{\"r\":\"mine\"}",
+            "补全脚本不得覆盖既有 clear"
+        );
+
+        // 无 cookie 对象（setup 失败形态）→ no-op 不报错
+        engine.eval("globalThis.cookie = null;").unwrap();
+        engine.eval(super::COOKIE_CLEAR_AUGMENT_JS).unwrap();
+        engine.eval("globalThis.cookie = undefined;").unwrap();
+        engine.eval(super::COOKIE_CLEAR_AUGMENT_JS).unwrap();
     }
 }

@@ -685,6 +685,9 @@ globalThis.cookie = {{
   }},
   setCookie: function(url, value) {{ return java.setCookie(String(url), String(value)); }},
   clearCookies: function(url) {{ return java.clearCookies(String(url)); }},
+  // 对齐上游 CookieStore.clear()（CookieStore.kt:150 deleteOkHttp）：清全罐
+  // （所有域）——批6b/G-06；宿主桥 clearAllCookies 见 quickjs_impl
+  clear: function() {{ return java.clearAllCookies(); }},
   removeCookie: function(url) {{ return java.removeCookie(String(url)); }},
   replaceCookie: function(url, value) {{
     return java.replaceCookie(String(url), String(value == null ? '' : value));

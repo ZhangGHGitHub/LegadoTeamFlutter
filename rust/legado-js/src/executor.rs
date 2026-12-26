@@ -164,6 +164,15 @@ pub(crate) fn create_engine_with_js_lib_with_status(
                 eprintln!("[legado-js] 书源 {source_tag} setup 加载失败（降级继续）: {e}");
             }
         }
+        // 批6b/G-06：cookie.clear() 守卫补全——setup/prelude/jsLib 求值全部
+        // 完成后执行；cookie 对象已有 clear 或缺失时均 no-op（语义与守卫
+        // 详见 quickjs_impl::COOKIE_CLEAR_AUGMENT_JS 文档）。
+        if let Err(e) = crate::JsEngine::eval(
+            &engine,
+            crate::host_api::quickjs_impl::COOKIE_CLEAR_AUGMENT_JS,
+        ) {
+            eprintln!("[legado-js] 书源 {source_tag} cookie.clear 补全失败（降级继续）: {e}");
+        }
         if let Err(e) =
             crate::JsEngine::eval(&engine, crate::host_api::quickjs_impl::RESPONSE_BRIDGE_JS)
         {
@@ -362,5 +371,26 @@ mod tests {
         // 不持 TEST_LOCK 合法写入同一进程级缓存，故只能断言上限而非精确计数；
         // 驱逐语义（LRU 最旧淘汰）由 legado-js engine_cache 单测锁定。
         assert!(crate::engine_cache::len_for_tests() <= crate::engine_cache::MAX_ENTRIES);
+    }
+
+    /// 批6b/G-06：setup 脚本构造的 cookie 对象（无 clear）经引擎
+    /// `COOKIE_CLEAR_AUGMENT_JS` 守卫补全后 `cookie.clear` 可用
+    /// （source_setup.rs 在 legado-fetcher、非本 crate 文件面——补全脚本
+    /// 是书源主链路 cookie.clear 的引擎侧落点）。
+    #[test]
+    fn test_setup_cookie_gets_clear_augment() {
+        let _guard = crate::engine_cache::lock_test();
+        crate::engine_cache::clear_for_tests();
+        let setup = "globalThis.cookie = { getCookie: function() { return ''; } };".to_string();
+        let executor = QuickJsExecutor::new("augment_tag").with_setup_script(Some(setup));
+        // 只探测类型不真调用（真调用会清全罐进程级 cookie 存储）
+        assert_eq!(
+            executor.execute_js("typeof cookie.clear").unwrap(),
+            "function"
+        );
+        assert_eq!(
+            executor.execute_js("typeof cookie.getCookie").unwrap(),
+            "function"
+        );
     }
 }

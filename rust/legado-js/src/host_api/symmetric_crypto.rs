@@ -226,6 +226,92 @@ pub fn aes_base64_decode_to_string(
     String::from_utf8(pt).map_err(|e| format!("UTF-8 decode: {e}"))
 }
 
+// ---------------------------------------------------------------------------
+// 已弃用对称加密族（原版 JsEncodeUtils「对称加密解密old」段）共享实现
+// （批6b：G-05/SUG-05 补齐 15 个 deprecated 别称的底层支撑）
+// ---------------------------------------------------------------------------
+
+/// 是否纯十六进制字符（空串为 true——对齐 Kotlin `String.isHex()` 的
+/// `all{}` 空集真语义，StringExtensions.kt:83-87）
+fn is_hex_text(s: &str) -> bool {
+    s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 原版密文入参解码：纯 hex → hex 解码；否则 → 宽松 Base64
+///
+/// 对齐原版 `SymmetricCryptoAndroid.decrypt(String)`（SymmetricCryptoAndroid.kt:38-45）：
+/// `if (data.isHex()) HexUtil.decodeHex(data) else Base64.decode(data)`。
+/// deprecated 族的 decrypt/decryptStr 都经此入口——hutool `decryptStr(String)`
+/// 内部调用 `decrypt(String)`，虚分发命中 Android 覆写。
+///
+/// 注意原版怪癖照录：全为 hex 字符的 Base64 串（如 `"abcdef"`）会被判 hex
+/// 而误解码——原版同款行为，不为「修」它而偏离语料已依赖的行为。
+/// 与本模块既有 `aes_base64_decode_to_string`（仅 Base64）的差异即在此 hex 分支。
+pub fn decode_ciphertext_arg(s: &str) -> Result<Vec<u8>, String> {
+    if is_hex_text(s) {
+        hex::decode(s).map_err(|e| format!("Hex decode: {e}"))
+    } else {
+        b64_decode_lenient(s)
+    }
+}
+
+/// ArgsBase64 族 key/iv 入参的 Base64 解码（宽松：去空白、补齐 padding）
+///
+/// 原版用 `android.util.Base64.decode(x, Base64.NO_WRAP)`（非法输入抛异常）；
+/// 此处复用本模块既有宽松解码——偏差方向「比原版更宽容」（原版拒绝的输入
+/// 这里可能接受），不会把原版可用的书源变失败。
+pub fn decode_base64_arg(s: &str) -> Result<Vec<u8>, String> {
+    b64_decode_lenient(s)
+}
+
+/// legacy 族共享：解密（hex/Base64 密文入参）→ 明文字符串（UTF-8 严格）
+pub fn legacy_decrypt_to_string(
+    transformation: &str,
+    key: &[u8],
+    iv: Option<&[u8]>,
+    cipher_arg: &str,
+) -> Result<String, String> {
+    let data = decode_ciphertext_arg(cipher_arg)?;
+    let pt =
+        crypto::symmetric_decrypt(transformation, key, iv, &data).map_err(|e| e.to_string())?;
+    String::from_utf8(pt).map_err(|e| format!("UTF-8 decode: {e}"))
+}
+
+/// legacy 族共享：解密（hex/Base64 密文入参）→ 明文字节
+pub fn legacy_decrypt_to_bytes(
+    transformation: &str,
+    key: &[u8],
+    iv: Option<&[u8]>,
+    cipher_arg: &str,
+) -> Result<Vec<u8>, String> {
+    let data = decode_ciphertext_arg(cipher_arg)?;
+    crypto::symmetric_decrypt(transformation, key, iv, &data).map_err(|e| e.to_string())
+}
+
+/// legacy 族共享：加密 → Base64 串（标准 alphabet 带 padding 无换行——对齐
+/// 本模块既有 `encryptBase64` 与原版 `SymmetricCryptoAndroid.encryptBase64`
+/// → `EncoderUtils.base64Encode` 口径）
+pub fn legacy_encrypt_to_base64(
+    transformation: &str,
+    key: &[u8],
+    iv: Option<&[u8]>,
+    plain: &str,
+) -> Result<String, String> {
+    let ct = crypto::symmetric_encrypt(transformation, key, iv, plain.as_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok(B64.encode(ct))
+}
+
+/// legacy 族共享：加密 → 密文字节
+pub fn legacy_encrypt_to_bytes(
+    transformation: &str,
+    key: &[u8],
+    iv: Option<&[u8]>,
+    plain: &str,
+) -> Result<Vec<u8>, String> {
+    crypto::symmetric_encrypt(transformation, key, iv, plain.as_bytes()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +361,111 @@ mod tests {
         };
         let pt = st.decrypt(&ct).unwrap();
         assert_eq!(&pt, plain);
+    }
+
+    // ── 批6b：deprecated 对称加密族共享助手（字节级）──
+
+    #[test]
+    fn test_decode_ciphertext_arg_hex_branch() {
+        // 纯 hex 字符 → hex 解码（原版 isHex 分支）
+        assert_eq!(decode_ciphertext_arg("0aff").unwrap(), vec![0x0a, 0xff]);
+        // 全 hex 字符的 Base64 串：对齐原版误判（isHex 优先于 Base64）
+        assert_eq!(
+            decode_ciphertext_arg("abcdef").unwrap(),
+            vec![0xab, 0xcd, 0xef]
+        );
+        // 奇数长度 hex → Err（hex::decode 拒绝）
+        assert!(decode_ciphertext_arg("abc").is_err());
+    }
+
+    #[test]
+    fn test_decode_ciphertext_arg_base64_branch() {
+        // 含非 hex 字符 → 宽松 Base64
+        assert_eq!(
+            decode_ciphertext_arg("aGVsbG8=").unwrap(),
+            b"hello".to_vec()
+        );
+        // 无 padding 短串：补齐后可解
+        assert_eq!(decode_ciphertext_arg("aGVsbG8").unwrap(), b"hello".to_vec());
+        // 含空白：先去空白再解（b64_decode_lenient 口径）
+        assert_eq!(
+            decode_ciphertext_arg("aGVs bG8=").unwrap(),
+            b"hello".to_vec()
+        );
+        // 非法 Base64 → Err
+        assert!(decode_ciphertext_arg("!!!!").is_err());
+    }
+
+    #[test]
+    fn test_legacy_aes_cbc_roundtrip_bytes_and_base64() {
+        let key = b"0123456789abcdef";
+        let iv = b"fedcba9876543210";
+        let plain = "legacy-family-payload";
+        let t = "AES/CBC/PKCS5Padding";
+        // 加密 → Base64 → 解密串 往返
+        let b64 = legacy_encrypt_to_base64(t, key, Some(iv), plain).unwrap();
+        assert_eq!(
+            legacy_decrypt_to_string(t, key, Some(iv), &b64).unwrap(),
+            plain
+        );
+        // 加密 → 字节 → hex 密文入参 解密字节 往返（isHex 分支）
+        let ct = legacy_encrypt_to_bytes(t, key, Some(iv), plain).unwrap();
+        let ct_hex = hex::encode(&ct);
+        assert_eq!(
+            legacy_decrypt_to_bytes(t, key, Some(iv), &ct_hex).unwrap(),
+            plain.as_bytes()
+        );
+        // 字节级：Base64 入参解密 == hex 入参解密 == 原始明文字节
+        assert_eq!(
+            legacy_decrypt_to_bytes(t, key, Some(iv), &b64).unwrap(),
+            plain.as_bytes()
+        );
+    }
+
+    #[test]
+    fn test_legacy_aes_ecb_roundtrip() {
+        let key = b"0123456789abcdef";
+        let plain = "ecb-legacy-payload!!"; // 19 字节 → PKCS5 填充
+        let t = "AES/ECB/PKCS5Padding";
+        // ECB 入参 iv 被忽略（原版 hutool 同款）：传任意 iv 不报错
+        let b64 =
+            legacy_encrypt_to_base64(t, key, Some(b"ignored----------------"), plain).unwrap();
+        assert_eq!(legacy_decrypt_to_string(t, key, None, &b64).unwrap(), plain);
+    }
+
+    #[test]
+    fn test_legacy_des_cbc_roundtrip() {
+        let key = b"12345678"; // DES 8 字节密钥
+        let iv = b"87654321";
+        let plain = "des-legacy";
+        let t = "DES/CBC/PKCS5Padding";
+        let b64 = legacy_encrypt_to_base64(t, key, Some(iv), plain).unwrap();
+        assert_eq!(
+            legacy_decrypt_to_string(t, key, Some(iv), &b64).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn test_legacy_desede_cbc_roundtrip() {
+        let key = b"0123456789abcdef"; // 3DES 16 字节密钥（双密钥 EDE2）
+        let iv = b"fedcba98"; // DESede 块长 8 字节，IV 须为 8 字节（Java 同口径）
+        let plain = "desede-legacy-payload";
+        let t = "DESede/CBC/PKCS5Padding";
+        let b64 = legacy_encrypt_to_base64(t, key, Some(iv), plain).unwrap();
+        assert_eq!(
+            legacy_decrypt_to_string(t, key, Some(iv), &b64).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn test_legacy_wrong_key_fails() {
+        let key = b"0123456789abcdef";
+        let wrong = b"abcdef9876543210";
+        let iv = b"fedcba9876543210";
+        let t = "AES/CBC/PKCS5Padding";
+        let b64 = legacy_encrypt_to_base64(t, key, Some(iv), "payload").unwrap();
+        assert!(legacy_decrypt_to_string(t, wrong, Some(iv), &b64).is_err());
     }
 }

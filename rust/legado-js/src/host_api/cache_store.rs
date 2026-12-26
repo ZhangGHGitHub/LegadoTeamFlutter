@@ -533,6 +533,29 @@ pub fn get_file(key: &str) -> Option<String> {
     fs::read_to_string(file_path(key)).ok()
 }
 
+/// 纯磁盘原始字节读取（`cache.getByteArray` 底层，批6b/G-06）：
+/// 旁路 meta 的 deadline 校验与 [`get_file`] 同口径（过期 → 删数据与 meta
+/// 并返回 None；无 meta/损坏 meta 按永久），但读**原始字节**而非 UTF-8 串。
+///
+/// 对齐原版 `CacheManager.getByteArray` → `ACache.getAsBinary`
+/// （ACache.kt:264-289 `file.readBytes()`）：原版字符串/二进制条目共用同一
+/// 文件路径（`putFile` 写文本、`put(key, ByteArray)` 写原始字节），读取侧
+/// 按自身类型解释同一文件——故本函数与 `get_file` 读同一 `file_path(key)`。
+pub fn get_file_bytes(key: &str) -> Option<Vec<u8>> {
+    let _guard = disk_read_guard();
+    let meta_path = file_meta_path(key);
+    if let Ok(raw) = fs::read_to_string(&meta_path) {
+        if let Ok(meta) = serde_json::from_str::<FileCacheMeta>(&raw) {
+            if meta.d != 0 && now_millis() > meta.d {
+                let _ = fs::remove_file(file_path(key));
+                let _ = fs::remove_file(&meta_path);
+                return None;
+            }
+        }
+    }
+    fs::read(file_path(key)).ok()
+}
+
 /// 删除（磁盘 + 文件缓存 + 文件缓存 meta + 内存）
 pub fn delete(key: &str) {
     let _guard = disk_read_guard();
@@ -801,6 +824,29 @@ mod tests {
         assert!(!file_meta_path(&k).exists());
         delete(&k);
         assert!(get_file(&k).is_none());
+    }
+
+    /// 批6b/G-06：`get_file_bytes`（cache.getByteArray 底层）——与 get_file
+    /// 读同一文件、meta 过期同口径，但返回原始字节
+    #[test]
+    fn test_get_file_bytes_roundtrip_and_expiry() {
+        let _lock = lock_cache_for_test();
+        let k = unique_key("filebytes");
+        assert!(get_file_bytes(&k).is_none(), "缺失键 → None");
+        assert!(put_file(&k, "byte-value", 0));
+        // 原始字节 == UTF-8 编码（put_file 写文本，读侧按字节解释）
+        assert_eq!(get_file_bytes(&k).as_deref(), Some("byte-value".as_bytes()));
+        // 与 get_file 读同一文件：两侧一致
+        assert_eq!(get_file(&k).as_deref(), Some("byte-value"));
+        // TTL 过期 → None 且顺带清理（与 get_file 同口径）
+        let k2 = unique_key("filebytes-ttl");
+        assert!(put_file(&k2, "ttl", 1));
+        assert!(get_file_bytes(&k2).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(get_file_bytes(&k2).is_none(), "saveTime=1 秒过期后必须失效");
+        assert!(!file_path(&k2).exists());
+        delete(&k);
+        assert!(get_file_bytes(&k).is_none());
     }
 
     /// P2-1：`putFile` 第三参 saveTime 必须生效（修复前被静默丢弃、永不过期）

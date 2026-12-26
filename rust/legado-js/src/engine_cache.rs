@@ -5,7 +5,7 @@
 #![cfg(feature = "quickjs")]
 
 use crate::engine::{JsEngine, QuickJsEngine};
-use crate::host_api::quickjs_impl::{JSOUP_BRIDGE_JS, RESPONSE_BRIDGE_JS};
+use crate::host_api::quickjs_impl::{COOKIE_CLEAR_AUGMENT_JS, JSOUP_BRIDGE_JS, RESPONSE_BRIDGE_JS};
 use crate::sandbox::SandboxConfig;
 use legado_core::{LegadoError, LegadoResult};
 use std::collections::{HashMap, VecDeque};
@@ -137,6 +137,8 @@ fn init_engine(
     for (name, code) in [
         ("jsLib", js_lib),
         ("setup", setup_script),
+        // 批6b/G-06：cookie.clear() 守卫补全（setup 之后；语义见常量文档）
+        ("cookie.clear 补全", COOKIE_CLEAR_AUGMENT_JS),
         ("Response 桥", RESPONSE_BRIDGE_JS),
         ("Jsoup 桥", JSOUP_BRIDGE_JS),
         ("mainJs", main_js),
