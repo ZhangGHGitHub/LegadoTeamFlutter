@@ -1,0 +1,4 @@
+http://qa-dup-test.invalid/dup-book|qa_dup_book_a|
+/data/user/0/io.legado.flutter_legado/app_flutter/archive_import/rar_normal.txt|rar_normal|
+--chapters--
+/data/user/0/io.legado.flutter_legado/app_flutter/archive_import/rar_normal.txt|1
