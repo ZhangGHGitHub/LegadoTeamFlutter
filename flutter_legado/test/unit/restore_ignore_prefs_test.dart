@@ -352,6 +352,70 @@ void main() {
       }
     });
 
+    /// [UI 四项对齐｜审查轮三建议项] 内置主题内容覆盖键（「恢复 → 应用
+    /// 预设」产生）随 JSON 备份 appPrefs 往返；勾选「忽略阅读配置」时
+    /// 不导出、不覆盖本机内置主题内容（属 readPrefKeys 阅读偏好组）。
+    test('内置主题覆盖键随备份往返且受 readConfig 忽略项约束', () async {
+      const overridesJson =
+          '{"builtin-preset-1":{"id":"builtin-preset-1","name":"预设3",'
+          '"style":{"backgroundColor":"#FFC2D8AA"}}}';
+      SharedPreferences.setMockInitialValues({
+        ReaderThemeService.builtinOverridesKey: overridesJson,
+      });
+
+      // 默认（不忽略）→ 收录进备份
+      final collected = await RestoreIgnorePrefs.collectForBackup(const {});
+      expect(collected[ReaderThemeService.builtinOverridesKey], overridesJson);
+      expect(
+        RestoreIgnorePrefs.keyIsNotIgnore(
+          ReaderThemeService.builtinOverridesKey,
+          const {},
+        ),
+        isTrue,
+        reason: '默认应可备份/恢复',
+      );
+
+      // 勾选「忽略阅读配置」→ 不导出
+      final ignoredCollect = await RestoreIgnorePrefs.collectForBackup({
+        'readConfig': true,
+      });
+      expect(
+        ignoredCollect.containsKey(ReaderThemeService.builtinOverridesKey),
+        isFalse,
+        reason: '内置主题覆盖属阅读偏好，应被 readConfig 忽略项排除',
+      );
+
+      // 不忽略 → 备份值恢复
+      SharedPreferences.setMockInitialValues({});
+      await RestoreIgnorePrefs.applyFromBackup(collected, const {});
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(ReaderThemeService.builtinOverridesKey),
+        overridesJson,
+      );
+
+      // 忽略阅读配置 → 不写入、本机值不被覆盖
+      SharedPreferences.setMockInitialValues({});
+      await RestoreIgnorePrefs.applyFromBackup(
+        collected,
+        {'readConfig': true},
+      );
+      final untouched = await SharedPreferences.getInstance();
+      expect(
+        untouched.getString(ReaderThemeService.builtinOverridesKey),
+        isNull,
+        reason: '忽略时不得写入本机',
+      );
+      expect(
+        RestoreIgnorePrefs.keyIsNotIgnore(
+          ReaderThemeService.builtinOverridesKey,
+          {'readConfig': true},
+        ),
+        isFalse,
+        reason: '该键属阅读偏好，应受 readConfig 忽略项覆盖',
+      );
+    });
+
     test('apply 尊重 ignore 不覆盖本地项', () async {      await RestoreIgnorePrefs.applyFromBackup(
         {
           PrefKeys.showRss: true,

@@ -2032,17 +2032,36 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     );
   }
 
-  /// 分类标签（本地书追加文件大小，对齐原版 upKinds）— Cursor UI
+  /// 标签行输入（自定义标签 + 分类标签；本地书追加文件大小）— Cursor UI
+  ///
+  /// [UI 四项对齐｜第二项] 对齐参考版 `Book.getDisplayTagList()`
+  /// （BookExtensions.kt:143-150）：customTag 在前（`splitNotBlank(",", "\n")`
+  /// + distinct），kind 在后去重；chips 行与标签高亮求值输入同源
+  /// （`_buildBody` / `_loadTagHighlight` 均经此函数）。
+  /// [UI 四项对齐｜审查轮二第二、三项] 自定义标签只去空白（customTag 是
+  /// 用户自填自由文本，不做模板残留拒收）；分类分隔补换行（参考版
+  /// `splitNotBlank(",", "\n")` 同口径），模板残留拒收兜底保留。
+  /// 本地书文件大小仍追加在末尾（既有行为）。
   List<String> _buildKindLabels(Book book) {
+    final labels = <String>[];
+    // 自定义标签在前（参考版 getCustomTagList：逗号/换行拆分、trim、去空白、去重）
+    for (final tag in _splitCustomTags(book.customTag)) {
+      if (!labels.contains(tag)) labels.add(tag);
+    }
+    // 分类（参考版 getSourceTagList：逗号 + 换行双分隔符拆分）
     final kinds = (book.kind ?? '')
-        .split(',')
+        .split(RegExp(r'[,\n]'))
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         // [U4 | 台账 0917] 未渲染模板残留（{{$.xxx}}）/ NaN 脏数据视为
         // 无数据不渲染（Rust 解析层 normalize_js_rule_result 已同源拒收，
-        // 此处为渲染层兜底：第三方书源 JS 字符串拼接产物可绕过清洗到达 UI）
+        // 此处为渲染层兜底：第三方书源 JS 字符串拼接产物可绕过清洗到达 UI；
+        // [UI 四项对齐｜审查轮二第三项] 该过滤保留）
         .where(isMeaningfulText)
         .toList();
+    for (final kind in kinds) {
+      if (!labels.contains(kind)) labels.add(kind);
+    }
     if (!_isOnlineBook(book)) {
       try {
         // [iOS 视角F C1] bookUrl 可能是「相对 Documents 可迁移标识」（books/x.epub），
@@ -2051,12 +2070,27 @@ extension _BookInfoBuilders on _BookInfoScreenState {
         if (file.existsSync()) {
           final size = file.lengthSync();
           if (size > 0) {
-            kinds.add(_formatFileSize(size));
+            labels.add(_formatFileSize(size));
           }
         }
       } catch (_) {}
     }
-    return kinds;
+    return labels;
+  }
+
+  /// 拆分自定义标签文本（对齐参考版 `splitNotBlank(",", "\n")` 与书架
+  /// `book_display_tags.dart` 同名语义：逗号/换行分隔、逐项 trim、丢空白项）
+  ///
+  /// [UI 四项对齐｜审查轮二第二项] 只去空白内容：customTag 是用户在详情页
+  /// 自填的自由文本，参考版仅做 trim + 去空，不做 isMeaningfulText 的
+  /// 模板残留/占位串拒收（该守卫面向书源解析产物，误伤用户自标签）。
+  List<String> _splitCustomTags(String? text) {
+    if (text == null || text.isEmpty) return const <String>[];
+    return text
+        .split(RegExp(r'[,\n]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   String _formatFileSize(int bytes) {

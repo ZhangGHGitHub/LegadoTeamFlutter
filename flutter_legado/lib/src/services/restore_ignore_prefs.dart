@@ -172,6 +172,10 @@ class RestoreIgnorePrefs {
     ReaderThemeService.themesKey,
     ReaderThemeService.currentIdKey,
     ReaderThemeService.gridColumnsKey,
+    // [UI 四项对齐｜审查轮二第一项] 内置主题内容覆盖（面板「恢复 →
+    // 应用预设」）：与主题库同属阅读界面偏好，随备份往返、随「忽略阅读
+    // 配置」过滤。
+    ReaderThemeService.builtinOverridesKey,
     // [批1a 阅读设置页 | 2026-10-31] 阅读设置页读写键（键名=参考版
     // PreferKey / 原版字段名）：属阅读界面偏好，随「忽略阅读配置」
     // 开关一并过滤 — 全栈工程师

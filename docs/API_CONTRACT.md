@@ -2048,7 +2048,7 @@
 >
 > **渲染接入（书籍详情页）**：`highlighted` 非空时详情页 chip 区额外渲染「高亮标签行」（每组：标题小字 + 命中标签 ` · ` 连接、主色，多组间细竖分隔，对齐参考版 `HighlightTagRow.kt`），chip 行只渲染 `regular` 标签 + 分组/字数 chip（两条 if 链独立，对齐参考版 `BookInfoScreen.kt:1343-1356`）；**求值失败优雅降级**：FFI 异常按「无高亮」捕获，chip 行照旧渲染全部标签，不阻断详情页。
 >
-> **已知差异（登记）**：① id 自增而非时间戳；② 无拖拽排序 FFI（与 §2.36 文本高亮规则管理屏一致，`order` 字段保留 JSON 保真）；③ 详情页高亮输入标签不含 `customTag`（我方详情页 chip 行不渲染 customTag，既有行为；标签分组来源含 customTag，见 §2.58，两者来源各自如实登记）。
+> **已知差异（登记）**：① id 自增而非时间戳；② 无拖拽排序 FFI（与 §2.36 文本高亮规则管理屏一致，`order` 字段保留 JSON 保真）；③【2026-12-27｜已对齐】详情页高亮输入标签已含 `customTag`：chip 行与高亮求值同源 `_buildKindLabels` = customTag（逗号/换行拆分、trim、去重、置前）+ kind 分类 + 本地书文件大小，对齐参考版 `getDisplayTagList()`（§2.58 差异②的标签分组来源登记已同步更新为已对齐）。
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|
@@ -2066,7 +2066,7 @@
 >
 > **归组语义**（对齐参考版 `applyTagGroupRules`）：① 逐条编译规则（Java 方言适配 + 安全编译，失败 warn 跳过）；② `groupName` → groupId 解析：按名查 `book_groups`，未命中则 `get_unused_id()` 建新组（2^n 位掩码）；③ 每书取显示标签（`customTag` + `kind` 各按 `,`/换行 split、展平去重保序——参考版 `getDisplayTagList`），任一标签命中任一规则正则（`containsMatchIn` 语义）则该规则组位 OR 入 `newGroupMask`；④ **`finalGroup = book.group | newGroupMask`——标签规则只加组、绝不摘除手动分组**（参考版本意）；⑤ 仅掩码变化的书回写，全量同步单事务包裹。
 >
-> **已知差异（登记）**：① 参考版在 `Book.save()` / TOC 刷新处钩子单书自动归组；我方不在书籍写入链内嵌钩子（避免全行写侵入书架查询路径），改以 `tagGroupRuleApplyToBook` 提供单书入口供 UI 在书籍信息编辑保存后调用、`tagGroupRuleSync` 全量同步由分组管理页手动触发；② 标签分组来源为 `customTag`+`kind`（对齐参考版 `getDisplayTagList`），详情页高亮来源为 kind+文件大小（见 §2.57 差异③），两来源各自如实登记；③ id 自增而非时间戳；④ 无拖拽排序 FFI。
+> **已知差异（登记）**：① 参考版在 `Book.save()` / TOC 刷新处钩子单书自动归组；我方不在书籍写入链内嵌钩子（避免全行写侵入书架查询路径），改以 `tagGroupRuleApplyToBook` 提供单书入口供 UI 在书籍信息编辑保存后调用、`tagGroupRuleSync` 全量同步由分组管理页手动触发；②【2026-12-27｜已对齐】标签分组来源为 `customTag`+`kind`（对齐参考版 `getDisplayTagList`）；详情页高亮/chip 输入与之同源且同含 `customTag`（= customTag + kind 分类 + 本地书文件大小，见 §2.57 差异③）；③ id 自增而非时间戳；④ 无拖拽排序 FFI。
 
 | 方法 | 入参 | 返回 | 说明 |
 |------|------|------|------|

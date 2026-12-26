@@ -436,6 +436,15 @@ class WebViewBridge {
                                     // WebView 返回 null → NPE，设备实测），必须显式
                                     // 限定为桥实例字段（下同）
                                     if (js.isNotEmpty()) {
+                                        // [UI 四项对齐｜第四项 | 2026-12-27 用户裁决]
+                                        // 页面加载后执行脚本前的基础等待：参考版
+                                        // BackstageWebView.kt:209/343 为 1000ms，
+                                        // 原版 upstream 最新代码为 100ms（commit
+                                        // d15ddaa45b 提速改动），两者不一致，需由
+                                        // 用户决定；我方原即 100ms，暂保持原样，
+                                        // 待用户裁决后再对齐。验证码通道
+                                        // （loadUrl/evaluateJs）自有 500ms 等待，
+                                        // 与本项无关，保持原样。
                                         this@WebViewBridge.handler.postDelayed({
                                             view?.evaluateJavascript(js, null)
                                         }, 100L + delayTime)
@@ -453,6 +462,14 @@ class WebViewBridge {
                                 }
                                 else -> {
                                     // webView：延时后执行 JS（缺省 outerHTML）
+                                    // [UI 四项对齐｜第四项 | 2026-12-27 用户裁决]
+                                    // 带脚本分支的基础等待保持我方原样 100ms：
+                                    // 参考版为 1000ms、原版最新代码为 100ms，
+                                    // 两者不一致待用户决定（详见
+                                    // webViewGetOverrideUrl 分支注释）。js 为空
+                                    // 的 900ms 兜底是另一语义（对应原版
+                                    // javaScript==null 时 delayTime=900 的缺省），
+                                    // 非「脚本执行前基础等待」，保持不动。
                                     val wait = if (js.isEmpty()) {
                                         if (delayTime > 0) delayTime else 900L
                                     } else {

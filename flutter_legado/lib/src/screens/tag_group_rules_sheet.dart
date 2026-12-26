@@ -289,13 +289,16 @@ class _TagGroupRuleEditDialogState extends State<_TagGroupRuleEditDialog> {
       );
       return;
     }
+    // [UI 四项对齐｜第三项｜批3 审查 F5] 与标签规则屏同款放宽：标签分组
+    // 规则同样由 Rust 双引擎执行（adapt_java_regex + fancy-regex 回退，
+    // 编译失败仅 warn 跳过，契约 §2.58 归组语义），本地 Dart 校验不通过
+    // 只弹非阻断提示，照常保存。
     try {
       RegExp(pattern);
     } catch (_) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppStrings.highlightInvalidRegex)),
       );
-      return;
     }
     final base = widget.rule;
     final rule = TagGroupRule(

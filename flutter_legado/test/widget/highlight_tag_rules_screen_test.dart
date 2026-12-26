@@ -4,7 +4,8 @@
 // - 空状态提示
 // - 列表渲染（displayName：title 空白回退 pattern / 正则 / 启用开关）
 // - 开关切换经 highlightTagRuleSave 保存翻转后的 enabled（order/title 保真）
-// - 新增 sheet 表单校验（pattern 必填 / 正则合法）与保存载荷（id=0 不写键）
+// - 新增 sheet 表单校验（pattern 必填；正则本地校验不通过仅提示不阻断，
+//   UI 四项对齐第三项：执行引擎 fancy-regex 语法更宽）与保存载荷（id=0 不写键）
 // - 编辑 sheet 保留原 id/order/pattern
 // - 删除走确认对话框并调用 highlightTagRuleDelete
 import 'dart:convert';
@@ -143,19 +144,31 @@ void main() {
     );
   });
 
-  testWidgets('非法正则拒绝保存', (tester) async {
+  testWidgets('本地校验不通过的正则：非阻断提示并照常保存', (tester) async {
     await pumpScreen(tester);
     await tester.tap(find.byKey(const ValueKey('highlight-tag-rule-add')));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField).at(1), '(');
+    // 原子组：Dart RegExp 拒绝（FormatException），但执行引擎 fancy-regex
+    // 回退支持（regex_safe.rs compile_fancy_regex_safe：lookbehind/
+    // backreference/原子组）——UI 四项对齐第三项：不再以 Dart 语法当门禁
+    await tester.enterText(find.byType(TextField).at(1), '(?>科幻)');
     await tester.tap(find.text('保存'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    expect(find.text('正则表达式无效，请检查'), findsOneWidget);
-    verifyNever(
-      () => mockApi.highlightTagRuleSave(ruleJson: any(named: 'ruleJson')),
+    expect(
+      find.text(
+        '正则未通过本地校验，已按原样保存；执行引擎支持更丰富语法，若规则未生效请检查写法',
+      ),
+      findsOneWidget,
     );
+    final captured = verify(
+      () => mockApi.highlightTagRuleSave(
+        ruleJson: captureAny(named: 'ruleJson'),
+      ),
+    ).captured.single as String;
+    final saved = jsonDecode(captured) as Map<String, dynamic>;
+    expect(saved['pattern'], '(?>科幻)', reason: '按原样保存');
   });
 
   testWidgets('编辑 sheet 保留原 id/order/pattern', (tester) async {

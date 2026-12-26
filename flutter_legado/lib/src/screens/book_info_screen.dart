@@ -297,8 +297,9 @@ class _BookInfoScreenState extends ConsumerState<BookInfoScreen> {
 
   /// [批3 | 审核 P0-2] 加载详情页标签高亮求值结果（契约 §2.57）
   ///
-  /// 输入标签 = `_buildKindLabels(book)`（kind 分类 + 本地书文件大小，
-  /// 与 chip 行同源；不含 customTag，契约 §2.57 差异登记③）。经
+  /// 输入标签 = `_buildKindLabels(book)`（customTag 自定义标签在前 +
+  /// kind 分类 + 本地书文件大小，与 chip 行同源；对齐参考版
+  /// `getDisplayTagList()`，契约 §2.57 差异登记③已对齐）。经
   /// [HighlightTagRulesNotifier.evaluate] 求值（JSON 解析下沉 notifier 层）。
   ///
   /// **优雅降级**：求值失败 / 无启用规则 → `_tagEvaluation = null`，

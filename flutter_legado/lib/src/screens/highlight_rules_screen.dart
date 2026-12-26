@@ -1214,6 +1214,10 @@ class _HighlightRuleEditSheetState extends State<_HighlightRuleEditSheet> {
       );
       return;
     }
+    // [UI 四项对齐｜第三项｜批3 审查 F5] 与标签规则屏同款放宽：执行引擎为
+    // Rust 双引擎（regex crate + fancy-regex 回退，支持 Dart RegExp 拒绝的
+    // 后顾/反引用等语法，编译失败仅跳过该条规则），UI 无同款纯校验 FFI，
+    // 本地校验不通过只弹非阻断提示，照常保存。
     if (_isRegex) {
       try {
         RegExp(pattern);
@@ -1221,7 +1225,6 @@ class _HighlightRuleEditSheetState extends State<_HighlightRuleEditSheet> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppStrings.highlightInvalidRegex)),
         );
-        return;
       }
     }
     final scope = _scopeCtrl.text.trim();

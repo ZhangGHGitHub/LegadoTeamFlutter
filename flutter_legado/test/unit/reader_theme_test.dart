@@ -6,8 +6,12 @@
 // 导入/导出往返、首载竞态（磁盘主题库不被空状态覆盖）、应用主题全字段
 // 写回、恢复默认（清空自建 + 应用预设1）、400 项惰性网格定位、
 // 整卡点击、加载中入口禁用、备份偏好透传（另见 restore_ignore_prefs_test）。
+// 审查轮三建议项：内置主题内容覆盖（「恢复 → 应用预设」落盘键）的损坏
+// 数据容错、恢复默认一并清除覆盖、覆盖随「重启」（新容器）保留。
 //
 // 编写：全栈工程师（批38） ｜ 2026-10-29（批38b 回修补测）
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide Provider, ChangeNotifierProvider;
@@ -386,6 +390,66 @@ void main() {
       expect([for (final theme in imported) theme.name], ['A', 'A (2)']);
       expect(imported[1].style.backgroundColor, 0xFF000000);
     });
+
+    /// [UI 四项对齐｜审查轮三建议项] 内置主题覆盖键容错：损坏 JSON /
+    /// 顶层非对象 / 未知 id / 非对象值 / 单条字段非法一律忽略，不抛错、
+    /// 不阻断启动；合法条目照常读回且恒重建为内置钉死身份。
+    test('内置主题覆盖容错：坏数据忽略不抛错，好条目照常读回', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final service = ReaderThemeService();
+
+      // 非法 JSON / 顶层非对象 → 空表
+      await prefs.setString(ReaderThemeService.builtinOverridesKey, 'not json');
+      expect(await service.loadBuiltinOverrides(), isEmpty);
+      await prefs.setString(ReaderThemeService.builtinOverridesKey, '[1,2,3]');
+      expect(await service.loadBuiltinOverrides(), isEmpty);
+      // 空串/空白 → 空表
+      await prefs.setString(ReaderThemeService.builtinOverridesKey, '   ');
+      expect(await service.loadBuiltinOverrides(), isEmpty);
+
+      // 混合脏数据：未知 id / 非对象值 / 颜色非法各忽略其一，合法条目保留
+      await prefs.setString(ReaderThemeService.builtinOverridesKey, jsonEncode(
+        <String, Object>{
+          'builtin-preset-1': <String, Object>{
+            'id': 'builtin-preset-1',
+            'name': '覆盖名',
+            'style': <String, Object>{
+              'backgroundColor': '#FFC2D8AA',
+              'fontSize': 26.0,
+            },
+          },
+          'theme-unknown': <String, Object>{
+            'name': '未知 id',
+            'style': <String, Object>{},
+          },
+          'builtin-preset-2': '不是对象',
+          'builtin-preset-3': <String, Object>{
+            'name': '坏颜色',
+            'style': <String, Object>{'backgroundColor': 'zzz'},
+          },
+        },
+      ));
+      final overrides = await service.loadBuiltinOverrides();
+      expect(overrides.keys, <String>['builtin-preset-1']);
+      final kept = overrides['builtin-preset-1']!;
+      expect(kept.id, 'builtin-preset-1');
+      expect(kept.name, '覆盖名');
+      expect(kept.style.backgroundColor, 0xFFC2D8AA);
+      expect(kept.style.fontSize, 26.0);
+      expect(kept.builtIn, isTrue, reason: '覆盖条目钉死属性不因覆盖而松动');
+
+      // 保存往返：写入后重读一致；空表清除键
+      await service.saveBuiltinOverrides(overrides);
+      final reloaded = await ReaderThemeService().loadBuiltinOverrides();
+      expect(reloaded.keys, <String>['builtin-preset-1']);
+      expect(reloaded['builtin-preset-1']!.style, kept.style);
+      await service.saveBuiltinOverrides(const <String, ReaderTheme>{});
+      expect(
+        prefs.getString(ReaderThemeService.builtinOverridesKey),
+        isNull,
+        reason: '空覆盖表应清除键',
+      );
+    });
   });
 
   group('应用主题的排版落点', () {
@@ -689,6 +753,88 @@ void main() {
       expect(state.themes, hasLength(5));
       expect(state.customThemes, isEmpty);
       expect(state.currentId, '');
+    });
+
+    /// [UI 四项对齐｜审查轮三建议项] 「恢复默认主题」除清空自建外，
+    /// 内置主题的内容级覆盖（面板「恢复 → 应用预设」产物）一并清除：
+    /// 内置回到代码常量原样（与「恢复默认」字面语义一致），落盘键同清。
+    test('恢复默认：内置主题内容覆盖一并清除，回到代码常量原样', () async {
+      await waitThemeLoaded(container);
+      final notifier = container.read(readerThemeProvider.notifier);
+      final preset3 = kBuiltInReaderThemes.firstWhere(
+        (t) => t.id == 'builtin-preset-3',
+      );
+
+      // 先给内置「预设1」应用预设3（内容级覆盖）
+      final applied = await notifier.applyPresetToTheme(
+        'builtin-preset-1',
+        preset3,
+      );
+      expect(applied, isNotNull);
+      expect(applied!.name, preset3.name);
+      final overridden = container
+          .read(readerThemeProvider)
+          .themes
+          .firstWhere((t) => t.id == 'builtin-preset-1');
+      expect(overridden.style.backgroundColor, 0xFFC2D8AA);
+      expect(overridden.builtIn, isTrue);
+
+      await notifier.restoreDefaults();
+      final state = container.read(readerThemeProvider);
+      final restored = state.themes.firstWhere(
+        (t) => t.id == 'builtin-preset-1',
+      );
+      // 内置回到代码常量原样（名称/样式/钉死属性/列表位置）
+      expect(
+        restored,
+        kBuiltInReaderThemes.firstWhere((t) => t.id == 'builtin-preset-1'),
+      );
+      expect(state.builtinOverrides, isEmpty);
+      expect(state.themes, hasLength(5));
+      // 覆盖键落盘同步清除
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(ReaderThemeService.builtinOverridesKey),
+        isNull,
+        reason: '恢复默认后覆盖键应清除',
+      );
+    });
+
+    /// [UI 四项对齐｜审查轮三建议项] 覆盖持久化往返：模拟关闭重开应用
+    /// （全新容器重读同一 SharedPreferences），内置主题仍显示替换后的
+    /// 内容，未覆盖的内置保持代码常量。
+    test('内置主题覆盖随重启保留：新容器重读后仍显示替换后内容', () async {
+      await waitThemeLoaded(container);
+      final notifier = container.read(readerThemeProvider.notifier);
+      final preset2 = kBuiltInReaderThemes.firstWhere(
+        (t) => t.id == 'builtin-preset-2',
+      );
+      // 给内置「微信读书」槽位应用预设2
+      final applied = await notifier.applyPresetToTheme(
+        'builtin-wechat-read',
+        preset2,
+      );
+      expect(applied, isNotNull);
+      expect(applied!.name, preset2.name);
+
+      // 模拟重启：全新容器重读同一 SharedPreferences
+      final reloaded = ProviderContainer();
+      addTearDown(reloaded.dispose);
+      await waitThemeLoaded(reloaded);
+      final state = reloaded.read(readerThemeProvider);
+      // 内置区恒在前且位置保留：第 1 槽 = 被覆盖的微信读书
+      final slot = state.themes.first;
+      expect(slot.id, 'builtin-wechat-read');
+      expect(slot.name, preset2.name);
+      expect(slot.style.backgroundColor, 0xFFDDC090);
+      expect(slot.builtIn, isTrue, reason: '钉死属性不因覆盖而松动');
+      expect(state.themes, hasLength(5));
+      expect(state.customThemes, isEmpty);
+      // 未覆盖的内置保持代码常量原样
+      expect(
+        state.themes.firstWhere((t) => t.id == 'builtin-preset-1'),
+        kBuiltInReaderThemes.firstWhere((t) => t.id == 'builtin-preset-1'),
+      );
     });
   });
 

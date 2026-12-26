@@ -252,13 +252,19 @@ class _HighlightTagRuleEditSheetState extends State<_HighlightTagRuleEditSheet> 
       );
       return;
     }
+    // [UI 四项对齐｜第三项｜批3 审查 F5] 正则校验放宽为「提示不阻断」：
+    // 执行引擎是 Rust 双引擎（adapt_java_regex 后先 regex crate、失败回退
+    // fancy-regex，支持 Dart RegExp 拒绝的后顾/反引用/原子组等语法；两者
+    // 皆败才 warn 跳过该条规则，契约 §2.57 求值语义），参考版 UI 同样不
+    // 校验正则（Regex() 构造异常在求值时静默跳过）。我方无与执行引擎同款
+    // 的纯校验 FFI，不能拿 Dart 语法当保存门禁：本地校验不通过只弹非阻断
+    // 提示（规则可能执行时被跳过），照常保存。
     try {
       RegExp(pattern);
     } catch (_) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppStrings.highlightInvalidRegex)),
       );
-      return;
     }
     final base = widget.rule;
     // order 不在编辑表单暴露（无拖拽排序 FFI，契约 §2.57 差异登记②）：

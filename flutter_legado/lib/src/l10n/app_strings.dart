@@ -3993,8 +3993,16 @@ class AppStrings {
       _locale == 'zh' ? '$count 条规则' : '$count rules';
   static String get highlightEmptyPattern =>
       _get('匹配模式不能为空', 'The pattern cannot be empty');
-  static String get highlightInvalidRegex =>
-      _get('正则表达式无效，请检查', 'Invalid regular expression, please check');
+  /// [UI 四项对齐｜第三项] 语义变更：正则校验不再阻断保存——执行引擎为
+  /// Rust 双引擎（regex crate + fancy-regex 回退，支持 Dart RegExp 拒绝的
+  /// 后顾/反引用等语法），UI 无同款纯校验 FFI，故此处仅提示「本地校验
+  /// 未通过、已按原样保存」，规则在执行引擎编译失败时会被跳过（契约 §2.57）。
+  /// [UI 四项对齐｜审查轮二第四项] 英文措辞修正：原句「local validation
+  /// unavailable」意为「校验不可用」，与实际语义（做了本地校验、未通过、
+  /// 已按输入原样保存）不符，改为与中文一致的表述。
+  static String get highlightInvalidRegex => _get(
+      '正则未通过本地校验，已按原样保存；执行引擎支持更丰富语法，若规则未生效请检查写法',
+      'Pattern did not pass local validation and was saved as-is; the execution engine supports richer syntax — check it if the rule has no effect');
   static String get highlightFollowTextColor =>
       _get('跟随文字色', 'Follow text color');
   static String get highlightNewTitle => _get('新增高亮规则', 'Add highlight rule');

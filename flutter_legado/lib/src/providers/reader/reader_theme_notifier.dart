@@ -21,9 +21,10 @@ class ReaderThemeState {
     this.currentId = '',
     this.gridColumns = ReaderThemeService.defaultGridColumns,
     this.loaded = false,
+    this.builtinOverrides = const <String, ReaderTheme>{},
   });
 
-  /// 内置 + 自建（内置恒在最前）
+  /// 内置 + 自建（内置恒在最前；内置槽位可被 [builtinOverrides] 原位替换）
   final List<ReaderTheme> themes;
 
   /// 当前主题 id（空 = 未应用任何命名主题）
@@ -34,6 +35,10 @@ class ReaderThemeState {
 
   /// 是否已完成首次本地加载（UI 据此决定要不要显示占位）
   final bool loaded;
+
+  /// 内置主题内容级覆盖（id → 覆盖后的主题；「恢复 → 应用预设」写入，
+  /// 见 `ReaderThemeService.builtinOverridesKey`）
+  final Map<String, ReaderTheme> builtinOverrides;
 
   /// 自建主题（管理/排序/删除只作用于这一段）
   List<ReaderTheme> get customThemes => <ReaderTheme>[
@@ -62,12 +67,14 @@ class ReaderThemeState {
     String? currentId,
     int? gridColumns,
     bool? loaded,
+    Map<String, ReaderTheme>? builtinOverrides,
   }) {
     return ReaderThemeState(
       themes: themes ?? this.themes,
       currentId: currentId ?? this.currentId,
       gridColumns: gridColumns ?? this.gridColumns,
       loaded: loaded ?? this.loaded,
+      builtinOverrides: builtinOverrides ?? this.builtinOverrides,
     );
   }
 }
@@ -125,15 +132,20 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       final custom = await _service.loadCustomThemes();
       final currentId = await _service.loadCurrentId();
       final columns = await _service.loadGridColumns();
+      final overrides = await _service.loadBuiltinOverrides();
       if (!_isAlive(lifecycle)) return;
       if (generation != _generation) continue;
-      final themes = ReaderThemeService.mergeThemes(custom);
+      final themes = ReaderThemeService.mergeThemes(
+        custom,
+        builtinOverrides: overrides,
+      );
       state = ReaderThemeState(
         themes: themes,
         // 当前 id 必须真实存在，否则视为未应用（历史/备份脏数据自愈）
         currentId: themes.any((t) => t.id == currentId) ? currentId : '',
         gridColumns: columns,
         loaded: true,
+        builtinOverrides: overrides,
       );
       return;
     }
@@ -159,7 +171,18 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
   Future<void> _persist() async {
     await _service.saveCustomThemes(state.customThemes);
     await _service.saveCurrentId(state.currentId);
+    await _service.saveBuiltinOverrides(state.builtinOverrides);
   }
+
+  /// 自建主题 + 内置（含内容覆盖）合并——state.themes 重建统一入口
+  ///
+  /// 各变更操作只改自建段/覆盖表，内置槽位恒由 [ReaderThemeService.mergeThemes]
+  /// 按当前覆盖还原，避免任何路径把覆盖冲掉。
+  List<ReaderTheme> _merged(List<ReaderTheme> customs) =>
+      ReaderThemeService.mergeThemes(
+        customs,
+        builtinOverrides: state.builtinOverrides,
+      );
 
   /// 应用主题后记录当前 id
   Future<void> markCurrent(String id) async {
@@ -183,10 +206,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       existingNames: _existingNames,
     );
     state = state.copyWith(
-      themes: ReaderThemeService.mergeThemes(<ReaderTheme>[
-        ...state.customThemes,
-        theme,
-      ]),
+      themes: _merged(<ReaderTheme>[...state.customThemes, theme]),
       loaded: true,
     );
     await _persist();
@@ -214,9 +234,30 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       for (var i = 0; i < customs.length; i++)
         i == index ? customs[i].copyWith(name: finalName) : customs[i],
     ];
-    state = state.copyWith(themes: ReaderThemeService.mergeThemes(updated));
+    state = state.copyWith(themes: _merged(updated));
     await _persist();
     return finalName;
+  }
+
+  /// 更新自建主题样式（背景样式配置面板：当前仅背景色可调）
+  ///
+  /// 内置主题不可改（返回 false，与重命名/删除的钉死规则一致）。
+  /// 落盘沿用既有主题库持久化链路（SharedPreferences），无需新外部接口；
+  /// 若该主题正被阅读页使用，由页面层负责把背景即时应用上去
+  /// （见 `ReaderThemeScreen._applyThemeBackgroundIfCurrent`）。
+  Future<bool> updateThemeStyle(String id, ReaderThemeStyle style) async {
+    await _ensureLoaded();
+    final customs = state.customThemes;
+    final index = customs.indexWhere((theme) => theme.id == id);
+    if (index < 0) return false;
+    _generation++;
+    final updated = <ReaderTheme>[
+      for (var i = 0; i < customs.length; i++)
+        i == index ? customs[i].copyWith(style: style) : customs[i],
+    ];
+    state = state.copyWith(themes: _merged(updated));
+    await _persist();
+    return true;
   }
 
   /// 删除自建主题（内置忽略）；删除当前主题时清空当前 id
@@ -234,7 +275,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     ];
     final currentRemoved = targets.contains(state.currentId);
     state = state.copyWith(
-      themes: ReaderThemeService.mergeThemes(remain),
+      themes: _merged(remain),
       currentId: currentRemoved ? '' : state.currentId,
     );
     await _persist();
@@ -251,7 +292,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     _generation++;
     final moved = customs.removeAt(index);
     customs.insert(target, moved);
-    state = state.copyWith(themes: ReaderThemeService.mergeThemes(customs));
+    state = state.copyWith(themes: _merged(customs));
     await _persist();
     return true;
   }
@@ -273,7 +314,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     final ordered = toTop
         ? <ReaderTheme>[...selected, ...remain]
         : <ReaderTheme>[...remain, ...selected];
-    state = state.copyWith(themes: ReaderThemeService.mergeThemes(ordered));
+    state = state.copyWith(themes: _merged(ordered));
     await _persist();
     return true;
   }
@@ -288,20 +329,71 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     );
     _generation++;
     state = state.copyWith(
-      themes: ReaderThemeService.mergeThemes(<ReaderTheme>[
-        ...state.customThemes,
-        ...imported,
-      ]),
+      themes: _merged(<ReaderTheme>[...state.customThemes, ...imported]),
       loaded: true,
     );
     await _persist();
     return imported;
   }
 
+  /// 把内置预设内容整份应用到主题（背景样式配置面板「恢复」；
+  /// 对齐参考版 `applyPreset` 语义）
+  ///
+  /// 参考版：预设深拷贝 → `replaceConfigAt(styleSelect, copy)` 整份替换
+  /// 当前样式条目——名称与全部样式字段随预设，id 与列表位置保留，不删除
+  /// 任何主题；无内置门槛（参考版内置槽位同样可被替换）。我方内置主题
+  /// 是代码常量（钉死：不可删/改名/排序/改背景色），故内容级覆盖单独落
+  /// `builtinOverrides`（持久化键见 `ReaderThemeService.builtinOverridesKey`），
+  /// 内置身份与钉死属性不变。
+  ///
+  /// 返回应用后的主题（`null` = 主题不存在）。
+  Future<ReaderTheme?> applyPresetToTheme(String id, ReaderTheme preset) async {
+    await _ensureLoaded();
+    final matches = state.themes.where((theme) => theme.id == id).toList();
+    if (matches.length != 1) return null;
+    _generation++;
+    var overrides = state.builtinOverrides;
+    final customs = state.customThemes;
+    if (matches.single.builtIn) {
+      overrides = <String, ReaderTheme>{
+        ...overrides,
+        id: ReaderTheme(
+          id: id,
+          name: preset.name,
+          style: preset.style,
+          builtIn: true,
+        ),
+      };
+    } else {
+      final index = customs.indexWhere((theme) => theme.id == id);
+      if (index < 0) return null;
+      customs[index] = ReaderTheme(
+        id: id,
+        name: preset.name,
+        style: preset.style,
+      );
+    }
+    state = state.copyWith(
+      themes: ReaderThemeService.mergeThemes(
+        customs,
+        builtinOverrides: overrides,
+      ),
+      builtinOverrides: overrides,
+      loaded: true,
+    );
+    await _persist();
+    for (final theme in state.themes) {
+      if (theme.id == id) return theme;
+    }
+    return null;
+  }
+
   /// 恢复默认（Notifier 层）：删除全部自建主题并清除当前主题（内置不可删）
   ///
   /// 页面层「恢复默认」还会随后把阅读样式应用为内置预设1
   /// （见 `ReaderThemeScreen._restoreDefaults`），此方法只负责主题库清理。
+  /// 内置主题内容覆盖一并清除（内置回到代码常量原样，与「恢复默认」
+  /// 字面语义一致）。
   Future<void> restoreDefaults() async {
     await _ensureLoaded();
     _generation++;
@@ -309,6 +401,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       themes: ReaderThemeService.mergeThemes(const []),
       currentId: '',
       loaded: true,
+      builtinOverrides: const <String, ReaderTheme>{},
     );
     await _persist();
   }

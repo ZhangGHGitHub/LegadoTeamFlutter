@@ -2,7 +2,8 @@
 //
 // 验证对标参考版 GroupManageSheet 内嵌 TagGroupRule 入口的对等实现：
 // - 空状态提示 / 列表渲染（groupName 空白回退 pattern）
-// - 添加/编辑对话框校验（groupName 必填 / 正则合法）与保存载荷
+// - 添加/编辑对话框校验（groupName 必填；正则本地校验不通过仅提示不阻断，
+//   UI 四项对齐第三项：执行引擎语法更宽）与保存载荷
 // - 「应用归组」全量同步：成功计数/无变化/失败 snackbar 三态
 // - 删除走确认对话框（明示「已建组与书籍归属保留」）
 //
@@ -147,20 +148,29 @@ void main() {
     );
   });
 
-  testWidgets('非法正则拒绝保存', (tester) async {
+  testWidgets('本地校验不通过的正则：非阻断提示并照常保存', (tester) async {
     await pumpHost(tester);
     await tester.tap(find.byKey(const ValueKey('tag-group-rule-add')));
     await tester.pumpAndSettle();
 
+    // 原子组：Dart RegExp 拒绝，但执行引擎 fancy-regex 回退支持
+    // （契约 §2.58 归组语义：编译失败仅 warn 跳过）——UI 四项对齐第三项
     await tester.enterText(find.byType(TextField).at(0), '有组名');
-    await tester.enterText(find.byType(TextField).at(1), '(');
+    await tester.enterText(find.byType(TextField).at(1), '(?>科幻)');
     await tester.tap(find.text('保存'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    expect(find.text('正则表达式无效，请检查'), findsOneWidget);
-    verifyNever(
-      () => mockApi.tagGroupRuleSave(ruleJson: any(named: 'ruleJson')),
+    expect(
+      find.text(
+        '正则未通过本地校验，已按原样保存；执行引擎支持更丰富语法，若规则未生效请检查写法',
+      ),
+      findsOneWidget,
     );
+    final captured = verify(
+      () => mockApi.tagGroupRuleSave(ruleJson: captureAny(named: 'ruleJson')),
+    ).captured.single as String;
+    final saved = jsonDecode(captured) as Map<String, dynamic>;
+    expect(saved['pattern'], '(?>科幻)', reason: '按原样保存');
   });
 
   testWidgets('编辑对话框保留原 id/order', (tester) async {
