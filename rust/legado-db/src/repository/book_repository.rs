@@ -674,6 +674,27 @@ impl<'a> BookRepository<'a> {
         Ok(())
     }
 
+    /// 判定 SQLite 约束错误是否为 (name, author) 唯一索引冲突。
+    ///
+    /// SQLite 约束拒绝消息形态（各版本稳定）：
+    /// "UNIQUE constraint failed: <表>.<列>, <表>.<列>"（列按索引定义顺序、
+    /// ", " 分隔）。index_books_name_author 冲突实际报告
+    /// "UNIQUE constraint failed: books.name, books.author"——端到端测试
+    /// test_insert_new_book_rejected_on_name_author_conflict 钉住该格式：
+    /// 若实际消息与下述判定不符，该测试会先失败（insert_new_book 退化为
+    /// 返回 Err）。
+    ///
+    /// [2.0.521 增量审查意见 4] 判定要求两列同时命中、且 `books.name` 后
+    /// 紧跟列分隔符：只找 "books.name" 子串会把将来新增的 name 前缀列
+    /// （如 books.name_verified 自身的唯一约束、或与 author 的复合约束）
+    /// 误判为同名冲突。主键 bookUrl 冲突只报 books.bookUrl，不命中，
+    /// 照常走 Err 原样上抛、不与同名冲突混淆。
+    fn is_name_author_unique_conflict(err_text: &str) -> bool {
+        err_text.contains("UNIQUE constraint failed")
+            && err_text.contains("books.name,")
+            && err_text.contains("books.author")
+    }
+
     /// 新建书籍专用插入：普通 INSERT，绝不替换/删除任何既有行。
     ///
     /// [2.0.521 验收 3.7 | 独立审查意见 2] `add_book` 的新建路径不得再依赖
@@ -753,12 +774,10 @@ impl<'a> BookRepository<'a> {
         ) {
             Ok(_) => Ok(true),
             Err(e) => {
-                // 约束拒绝消息形态（SQLite 各版本稳定）：
-                // "UNIQUE constraint failed: <表>.<列>[, <列>]"。
-                // 报出 books.name 即 index_books_name_author 冲突；主键
-                // bookUrl 冲突只报 books.bookUrl，走 Err 原样上抛。
+                // 同名同作者冲突（两列同时命中）返回 Ok(false) 由调用方
+                // 给冲突提示；其他约束错误（主键 bookUrl 等）走 Err 原样上抛
                 let text = e.to_string();
-                if text.contains("UNIQUE constraint failed") && text.contains("books.name") {
+                if Self::is_name_author_unique_conflict(&text) {
                     return Ok(false);
                 }
                 Err(LegadoError::Database(format!("插入失败: {e}")))
@@ -1732,6 +1751,10 @@ mod tests {
     /// `insert_new_book` 的普通 INSERT 必须被唯一索引 index_books_name_author
     /// 拒绝（返回 Ok(false)），原书及其章节完好、新地址未入库——先检查后写入
     /// 不在同一事务，并发窗口内也绝不发生 REPLACE 删行 + 章节级联清空。
+    ///
+    /// [2.0.521 增量审查意见 4] 本测试同时钉住 SQLite 实际消息格式与判定
+    /// 的一致性：is_name_author_unique_conflict 要求 "books.name," 与
+    /// "books.author" 同时命中，若实际报告格式变化，Ok(false) 断言会先失败。
     #[test]
     fn test_insert_new_book_rejected_on_name_author_conflict() {
         let db = crate::init_in_memory_database().unwrap();
@@ -1796,6 +1819,39 @@ mod tests {
         assert!(inserted, "无冲突的新建应成功入库");
         assert_eq!(repo.count().unwrap(), 2);
         assert!(repo.find_by_url("https://b.example/2").unwrap().is_some());
+    }
+
+    /// [2.0.521 增量审查意见 4] 冲突判定 helper 单测：命中本索引实际报告
+    /// 格式；主键冲突、name 前缀列自身约束、name 前缀列与 author 复合约束、
+    /// 非约束错误等近似消息一律不得误判为同名同作者冲突
+    #[test]
+    fn test_is_name_author_unique_conflict_matching() {
+        // 本索引（index_books_name_author ON books(name, author)）实际报告
+        // 格式：列按索引定义顺序、", " 分隔
+        assert!(BookRepository::is_name_author_unique_conflict(
+            "UNIQUE constraint failed: books.name, books.author"
+        ));
+        // rusqlite 可能带包装串展示原始消息：判定基于子串，包装不影响命中
+        assert!(BookRepository::is_name_author_unique_conflict(
+            r#"Error { code: 2067, message: "UNIQUE constraint failed: books.name, books.author" }"#
+        ));
+        // 主键冲突：只报 bookUrl
+        assert!(!BookRepository::is_name_author_unique_conflict(
+            "UNIQUE constraint failed: books.bookUrl"
+        ));
+        // 将来 name 前缀列自身的唯一约束：books.name 只是其子串，不得误判
+        assert!(!BookRepository::is_name_author_unique_conflict(
+            "UNIQUE constraint failed: books.name_verified"
+        ));
+        // name 前缀列与 author 的复合唯一约束：books.name 后无列分隔符，
+        // 不得误判
+        assert!(!BookRepository::is_name_author_unique_conflict(
+            "UNIQUE constraint failed: books.name_verified, books.author"
+        ));
+        // 非约束类错误
+        assert!(!BookRepository::is_name_author_unique_conflict(
+            "no such column: books.namex"
+        ));
     }
 
     /// [B9] 同名同作者换 URL 时 `book_memos` 必须跟着迁移（无级联外键，
