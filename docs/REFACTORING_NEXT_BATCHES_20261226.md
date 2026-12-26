@@ -171,6 +171,7 @@
 3. **契约变更三批（2a/3/4）必须先更新 API_CONTRACT.md 并冻结，再实施代码**；批1 完成前不启动任何契约变更批。
 4. **实机对拍口径**：凡「对齐参考版」项，验收须同机三包（我方/原版/参考版 kazusa）对拍，端点当次实测。
 5. **批次关闭**：验证证据（CI 运行号/实机报告路径/审查结论）写入 ACTIVE_PLAN 尾部日志并回销正文状态（防第四次「正文滞后」）。
+6. **提交前运行与 CI 相同的全库检查**（2026-12-26 追加）：各子代理只检查自己改动的模块，会漏掉其他模块或测试代码里的问题。凡是涉及 Rust 改动的批次，提交前以及多批次收尾推送前，须在 `rust/` 下依次运行并通过：`cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets -- -D warnings`；`cargo clippy --workspace --all-targets --features quickjs -- -D warnings`。Dart 侧对应 `flutter analyze`。当天的两次 Rust CI 失败（格式检查、批3 测试代码中的一处多余 `format!`）都是因为只做了分模块检查。
 
 ---
 
