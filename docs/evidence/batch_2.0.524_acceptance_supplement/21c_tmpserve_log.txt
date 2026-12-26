@@ -1,0 +1,9 @@
+# 临时静态服务访问日志归档（python -m http.server 18932 --directory qa_helper/qa_explore_serve，宿主机后台任务；
+# 用途：供给 C 项仓库外临时书源 JSON http://127.0.0.1:18932/qa_explore_tmp.json 网络导入）
+# 原文件：C:/Users/admin/AppData/Local/Temp/qa_helper/tmpserve_supp.log（清理阶段关闭服务前原样复制）
+# ------------------------------------------------------------
+::ffff:127.0.0.1 - - [27/Dec/2026 04:46:55] "GET /qa_explore_tmp.json HTTP/1.1" 200 -
+::ffff:127.0.0.1 - - [27/Dec/2026 04:46:55] "GET /qa_explore_tmp.json HTTP/1.1" 200 -
+::ffff:127.0.0.1 - - [27/Dec/2026 04:47:08] "GET /qa_explore_tmp.json HTTP/1.1" 200 -
+::ffff:127.0.0.1 - - [27/Dec/2026 04:48:26] "GET /qa_explore_tmp.json HTTP/1.1" 200 -
+::ffff:127.0.0.1 - - [27/Dec/2026 04:48:52] "GET /qa_explore_tmp.json HTTP/1.1" 200 -

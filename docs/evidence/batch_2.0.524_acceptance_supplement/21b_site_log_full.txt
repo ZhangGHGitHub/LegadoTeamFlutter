@@ -1,0 +1,40 @@
+# 测试网站完整访问日志归档（test_site_server.py --port 18931，宿主机后台任务运行期全量 stdout/stderr）
+# 原文件：C:/Users/admin/AppData/Local/Temp/qa_helper/site_supp.log（清理阶段关闭网站前原样复制）
+# 关键锚点：04:43:00 SERVE /sources.json sources=11（11 源网络导入）；
+#   GET /search/utf8?q=QA 200（A1 基本UTF8 搜索）；FLAKY /flaky/search/2 第1/2次 503 → 200（A2 失败重试消费 retry:2）；
+#   /flaky/book/2 503→200 + /toc/2.html 200（A2 详情兜底渲染路径）；
+#   04:49:25 GET /search/utf8?q=QA 200（C 项发现页拉取，经 explore 路径发出）。
+# ------------------------------------------------------------
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[04:42:26] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[04:42:29] 127.0.0.1 "GET / HTTP/1.0" 200 -
+[QA-SITE 04:43:00] SERVE /sources.json host=127.0.0.1 port=18931 sources=11
+[04:43:00] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[04:44:04] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:44:12] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:44:12] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:44:28] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[04:44:28] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:44:54] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:44:54] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[04:44:54] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[04:44:54] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[04:44:54] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[04:45:03] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[QA-SITE 04:45:33] FLAKY /flaky/search/2 第 1 次请求 -> 503
+[04:45:33] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[QA-SITE 04:45:33] FLAKY /flaky/search/2 第 2 次请求 -> 503
+[04:45:33] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[QA-SITE 04:45:33] FLAKY /flaky/search/2 请求 -> 200（失败次数已用尽）
+[04:45:33] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 200 -
+[QA-SITE 04:45:43] FLAKY /flaky/book/2 第 1 次请求 -> 503
+[04:45:43] 127.0.0.1 "GET /flaky/book/2 HTTP/1.1" 503 -
+[QA-SITE 04:45:43] FLAKY /flaky/book/2 第 2 次请求 -> 503
+[04:45:43] 127.0.0.1 "GET /flaky/book/2 HTTP/1.1" 503 -
+[QA-SITE 04:45:43] FLAKY /flaky/book/2 请求 -> 200（失败次数已用尽）
+[04:45:43] 127.0.0.1 "GET /flaky/book/2 HTTP/1.1" 200 -
+[04:45:43] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[04:49:25] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[04:50:40] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -

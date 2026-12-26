@@ -1,0 +1,10 @@
+# 安装版本复核（补验批次）
+    versionCode=525 minSdk=24 targetSdk=36
+    versionName=2.0.524
+    lastUpdateTime=2026-12-27 04:42:27
+      firstInstallTime=2026-11-19 08:20:16
+# versionName=2.0.524 / versionCode=525（与任务说明一致）
+# lastUpdateTime=2026-12-27 04:42:27 > 上次 04:07:56 → 新包确认装上
+# firstInstallTime 未变 → 覆盖安装
+# 冒烟脚本 scripts/emulator_smoke_test.ps1 -Device 192.168.100.62:5555 -SkipBuild -CheckUI → 7/7 PASS 退出码 0（00_smoke_build_install.log）
+# 后续未再运行任何构建命令

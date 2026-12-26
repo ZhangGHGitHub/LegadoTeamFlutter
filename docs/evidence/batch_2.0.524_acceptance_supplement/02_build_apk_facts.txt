@@ -1,0 +1,20 @@
+# 构建产物事实（2.0.524 补验批次，被测提交 adbfd0532c，仓库最新 72d38c32f2）
+# 构建窗口：宿主机 04:40:57 → 04:41:25；实例先关（MuMuManager control -v 1 shutdown，errcode 0，轮询至 is_process_started=False）后构建，构建期间未做其他事情
+
+Gradle assembleDebug: 23.6s（一次成功，BUILD_EXIT=0，无超时重跑）
+Rust 未重编：构建日志 cargo/rustc 匹配 0 次（grep -ci 实测）
+
+APK: flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+-rw-r--r-- 1 admin 197608 335705444 Dec 27 04:41 D:/OH-WorkSpace/LegadoTeam/legado/flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+
+aapt badging (build-tools/36.1.0):
+package: name='io.legado.flutter_legado' versionCode='525' versionName='2.0.524' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+sdkVersion:'24'
+
+GradleDaemon 清理：构建后检出 java 进程 1 个（PID 78956，命令行匹配 GradleDaemon）→ taskkill /F → java 进程计数 0 → 再启动模拟器（control -v 1 launch 04:41:35 errcode 0）
+实例启动轮询：poll1 starting_vm → poll2 True start_finished
+连接：sh -v 1 ip addr show → wlan0 inet 192.168.100.62/24（与上次相同）；adb connect → device；sys.boot_completed=1；id → uid=2000(shell) 非 root
+
+安装后（设备钟）：lastUpdateTime=2026-12-27 04:42:27（上次安装为 04:07:56 → 时间已更新，**确认装上新包**；versionCode 未变 525 故以安装时间为准）
+firstInstallTime=2026-11-19 08:20:16 未变（覆盖安装、数据保留、未卸载）
+注：设备钟与宿主机钟存在约 16s 偏差（宿主机 04:42:11 时设备已报 04:42:27），时间线以各自来源标注。

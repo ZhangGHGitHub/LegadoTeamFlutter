@@ -1,0 +1,129 @@
+# 清理执行记录（2026-12-27，2.0.524 补验批次 adbfd0532c）：各操作的核验输出汇总
+# 命令均可复现：adb -s 192.168.100.62:5555（MuMu Test测试，应用 io.legado.flutter_legado 2.0.524/525 debug 含 adbfd0532c）
+# 时间锚点（宿主机钟，dump 文件 mtime）：书籍/书源删除 UI 序列 dump_cl_* 04:50-04:51；
+#   残留表精确 DELETE 04:51-04:52；双服务停止与 reverse 移除 04:52；
+#   终复核重启冒烟 04:53（legado.db mtime 04:53 = 启动时 threadCount 自动同步写入）。
+# 全程约束遵守：未清除应用数据、未卸载应用、未修改应用源码与测试网站既有文件；
+#   DB 操作均为只读普查或精确 DELETE，且只删除了本次补验自己加入的测试数据。
+
+== 1. 删除验证中加入书架的书籍（2 本：QA测试书一 / QA测试书二）==
+操作（UI，约 04:50-04:51）：书架 → 更多菜单 (1020,168) → 书架管理 (684,1494) →
+  首行删除按钮 (948,413) → 确认框「确定要删除《QA测试书一》吗？」→「删除」(773,1134)；
+  次行删除按钮 (948,710) → 确认框《QA测试书二》同法删除。
+UI 核验（dump_cl_manage / dump_cl_del1_confirm / dump_cl_after_del1 / dump_cl_manage_empty /
+  dump_cl_bookshelf_empty）：
+  - 管理页逐本确认后为空态「书架为空 / 请先在书架添加书籍」；
+  - 返回书架：空态「(๑•́ ₃ •̀๑) / 书架还空着…」，全部 Tab 1 of 1，无任何 QA 残留节点。
+附带观察（非缺陷判定项，如实登记）：管理页两书的「来源」均显示 QA网络-临时发现源——
+  书一原经基本UTF8 源加架，C 项发现页批量加架为幂等重复加架（importBooks 判重计数仍报
+  「已加入书架 2 本」），来源字段被后写入覆盖，属重复加架的自然结果（与证据 20 §三登记一致）。
+DB：books → 0；chapters → 0（**章节行随 UI 删书联动清理**，无 chapters 孤儿，与主体验收
+  524 清理观察一致）。readRecord / readRecordDaily / cached_chapters 孤儿行见 §3 精确删除。
+注：QA重试书二（A2 用）从未入 DB、未加架，无需删除。
+
+== 2. 删除全部测试书源（12 个 = 网络导入 11 个 QA网络-* + 临时发现源 1 个）==
+操作（UI，约 04:51）：书源管理 → 底栏「全选」(252,1795) → 顶栏「全选（12/12）」→
+  「删除」(825,1796) → 确认框「确定要删除选中的 12 个书源吗？」→「删除」(780,1185)
+UI 核验（dump_cl_allsel / dump_cl_after_srcdel）：列表「暂无书源」+ SnackBar「已删除所选书源」
+  + 底栏「全选（0/0）」。
+DB：book_sources → 0；book_groups → 0（本次未手工建分组行；导入书源的分组标签
+  （QA网络测试 / QA临时测试）随书源删除消失，与 523 清理观察一致）。
+注：临时发现源（QA网络-临时发现源，仓库外构造供给）已包含在本次 12 源删除内；
+  其宿主机 JSON 文件位于仓库之外临时目录（见 §6）。
+
+== 3. 残留表普查与精确删除（先只读普查，后逐表精确 DELETE）==
+初查（只读普查，35 表）发现的本次补验残留 → 清理后复核值（终复核全表普查复认，见 §8）：
+  readRecord       1 行 → 0
+    （孤儿行：QA测试书一，lastRead=1798317936691——A1 期间普通点按封面进阅读器产生；
+      UI 删书不清理阅读记录，与 523 / 主体验收 524 清理观察一致）
+  readRecordDaily  1 行 → 0（date=2026-12-27、8 秒，全部来自本次测试书阅读会话）
+  cached_chapters  2 行 → 0（rowid 7/8，book_url=/book/1.html 第1/2章——A1 阅读器会话
+    缓存相邻章节；UI 删书时 chapters 联动清理但 cached_chapters 不联动，与既往残留模式一致）
+  search_keywords  1 行 → 0（word=QA、usage=2，本次 A1/A2 逐源搜索历史）
+  caches           3 行 → 1 行
+    删除：config:searchScope（本次单书源搜索范围残留、指向已删测试源）、
+          config:searchGroup（伴生空值行）
+    保留：config:threadCount（应用启动自动同步写入，非测试数据，删除后下次启动仍会重建——
+          本次终复核重启后该行仍在，legado.db mtime 04:53 即该次写入）
+  highlights=0、chapters=0、bookmarks=0、book_source_check_states=0（本次未产生，普查确认）
+删除方式：run-as sqlite3 精确条件 DELETE（沿用既往清理先例「孤儿行按精确条件 DELETE」）。
+  引号方案：设备侧双引号包整条 SQL、SQL 内字面量用单引号（如
+  WHERE book_url LIKE 'http://127.0.0.1:18931/%'、key IN ('config:searchScope','config:searchGroup')）；
+  应用全程未停止（DELETE 时 pid 4294 运行中）、未清数据。
+  各 DELETE 的 changes() 实测：readRecord=1、readRecordDaily=1、cached_chapters=2、
+  search_keywords=1、caches=2，与普查值逐一对账一致。
+highlight_tag_rules 1 行**保留未触碰**：id=2「验收高亮组|验收标签甲|0|0」为既有残留
+  （非本次批次产生——本次补验未做任何高亮/标签规则操作），按「未触碰项」原则如实登记
+  （与 523 §3、主体验收 524 §4 登记一致），留待后续处置（见 §9）。
+
+== 4. 测试网站与临时静态服务进程与端口 ==
+后台任务停止（TaskStop ×2，均 status: killed）：
+  - 测试网站 python test_site_server.py --port 18931（exec_1011d0b2-a50b-4898-828e-b664550cd760）
+  - 临时静态服务 python -m http.server 18932（供给仓库外临时书源 JSON，
+    exec_3feccd0c-9567-4c4e-b018-665b888f7316）
+日志存档（进程停止前原样复制到宿主机证据目录）：
+  - 21b_site_log_full.txt：站点日志终态 33 行 + 6 行头部注释；最后条目 04:50:40
+    GET /search/utf8?q=QA 200（C 项重做轮拉取）；关键锚点齐全（04:43:00 SERVE
+    /sources.json sources=11、FLAKY /flaky/search/2 503→200、/flaky/book/2 503→200、
+    04:49:25 与 04:50:40 两轮 /search/utf8?q=QA 200）。
+  - 21c_tmpserve_log.txt：临时服务日志终态 5 行 + 3 行头部注释（04:46:55 ×2 首次导入、
+    04:47:08、04:48:26、04:48:52 格式修正后重导入——与 C 项时间线对账一致）。
+宿主机端口核验（netstat -ano | grep -E '18931|18932'）：
+  - **无 LISTENING 条目**（两端口均无服务持有）；
+  - 仅余 1 条客户端 TIME_WAIT 套接字（127.0.0.1:2405 → 127.0.0.1:18931，本机 curl 探测
+    残留，内核瞬态自动消失，非服务占用）；
+  - curl 复测两端口均连接拒绝（HTTP 000）→ 端口释放确证。
+
+== 5. adb reverse 映射 ==
+adb -s 192.168.100.62:5555 reverse --remove tcp:18931 → 退出码 0
+adb -s 192.168.100.62:5555 reverse --remove tcp:18932 → 退出码 0
+adb reverse --list → **空**（无残留映射；终复核时再次核验仍为空）
+
+== 6. 设备文件清理（本会话产物）==
+/sdcard/ui.xml（本会话 uiautomator dump 产物）→ rm → 终复核重启冒烟 dump 再次生成 →
+  再 rm → 复核 ls: No such file or directory。
+/sdcard PNG：find /sdcard -maxdepth 2 -name '*.png' -newermt '2026-12-27' → **无任何今日
+  日期文件**——本次补验截图证据均经 adb exec-out screencap 直接存宿主机证据目录，
+  未推入 /sdcard。/sdcard 根目录现存大量旧批次既有 XML/PNG（_tmp_*.png、m1_*.png、
+  ui_b14_*.xml、p25ui*.xml 等，2026-09 至既往批次日期）——未触碰（见 §9）。
+宿主机临时目录 C:/Users/admin/AppData/Local/Temp/qa_helper/ 内本批次 dump/日志产物保留：
+  - 关键日志已存档证据目录（21b/21c）；dump_*.xml/txt 为过程证据（关键节点已固化为
+    证据目录截图与记录文本）。
+  - 临时书源 JSON qa_explore_serve/qa_explore_tmp.json 位于**仓库之外**（满足任务
+    「放在仓库之外，或验证结束后删除」之前件；临时目录非仓库内容，不入 git，无需清理授权）。
+
+== 7. 误建文件检查（既往先例对应项）==
+应用 HOME 目录（run-as 视角 .）下 stray legado.db → **不存在**（ls: No such file or directory）
+  ——本次全部 DB 操作均使用正确路径 app_flutter/legado.db（注意：本应用 DB 不在
+  databases/ 子目录）。
+app_flutter/ 完好（ls -la 实测）：legado.db 360,448B + legado.db-shm 32,768B +
+  legado.db-wal 0B（终复核重启后 checkpoint 正常，mtime 04:53）、app_log.txt 264B（既有）、
+  flutter_assets、backup、archive_import 目录结构正常；res_timestamp-525-1798317747249
+  （0B，04:42 安装/重启产生，应用自身运行行为，非测试残留，未触碰）。
+
+== 8. DB 终态（应用重启后只读全表普查，2026-12-27 04:53）==
+终复核（应用重启后）：am force-stop → monkey 启动 → 新 pid **5496** → 8s 后 dump：
+  书架空态「书架还空着」（count=1）+「全部 Tab 1 of 1」+ 底部导航（发现/订阅/我的）完整；
+  QA测试书*/QA重试书*/「书籍不存在」/「当前没有发现源」节点数全部 0（dump 双重复核：
+  设备侧 grep + 宿主机解析 dump_final_restart.xml）。
+  app_flutter/crash_log.txt → **不存在**（全程无崩溃记录生成；补验全程 pid 变迁
+  2294 → 4294（C 项清缓存重启）→ 5496（终复核重启），均为 QA 主动 force-stop，非崩溃）。
+DB 全表普查（.tables 35 表逐表 COUNT，应用重启后）：
+  **非零表仅 2**：
+    caches=1（仅 config:threadCount，保留，见 §3）
+    highlight_tag_rules=1（既有行「验收高亮组」，保留未触碰，见 §3/§9）
+  其余 33 表全部为 0：auto_task_rules、book_character_profiles、book_groups、book_marks、
+  book_memos、book_source_check_states、book_sources、bookmarks、cached_chapters、
+  chapter_reviews、chapters、cookies、coverRules、dictRules、download_tasks、highlightRules、
+  highlights、httpTTS、keyboardAssists、readRecord、readRecordDaily、replace_rules、
+  rssArticles、rssReadRecords、rssSources、rssStars、ruleSubs、searchBooks、search_keywords、
+  servers、tag_group_rules、txtTocRules、books。
+
+== 9. 未触碰项（非本次授权清单，如实记录供后续处置）==
+- 应用数据未清除（未 pm clear）、应用未卸载、应用源码未修改（全程只读核查）、
+  scripts/booksource_test_site/ 既有文件未修改（临时书源在仓库之外构造）。
+- highlight_tag_rules id=2「验收高亮组|验收标签甲」既有行（§3 详述；非本次批次产生）。
+- /sdcard/ 根目录旧批次既有 PNG/XML 文件（§6 列名）——未触碰。
+- app_flutter/backup/ 既有备份、archive_import、files/ 下应用内部档案（app_log.txt、
+  res_timestamp-*、bottomBarSkins 等）——未触碰。
+- shared_prefs/ 应用配置文件——未触碰（本次未做任何设置项验证）。

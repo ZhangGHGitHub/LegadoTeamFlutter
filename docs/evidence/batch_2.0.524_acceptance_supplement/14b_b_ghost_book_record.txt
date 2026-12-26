@@ -1,0 +1,65 @@
+# B 项验证记录 —— DB 手术构造幽灵态 → 详情页「书籍不存在」提示 + 返回 + 书架消失 + 无崩溃
+# 设备：MuMu Test测试（192.168.100.62:5555），应用 io.legado.flutter_legado 2.0.524 (525) debug
+#       含 adbfd0532c（详情页已删除判定两段式：getBook 空 + 书架仍列着 → 先 refresh() 复核）
+# 被测提交基线：仓库最新 72d38c32f2；lastUpdateTime=2026-12-27 04:42:27（新包确认，证据 03）
+# 日期：2026-12-27 约 04:47-04:49 宿主机钟
+# 任务口径：只删除自己加入的测试书；操作前后各记录一次书架上的书的数量。
+
+== 一、术前状态（证据 12_bookshelf_before_surgery.png + dump_b_bookshelf_before.txt）==
+- 书架页（停留中，全部 Tab 1 of 1）UI 书数：**2 本**（QA测试书一 [24,1047][352,1167]、
+  QA测试书二 [376,1047][704,1167]）。
+- DB 只读：SELECT COUNT(*) FROM books → **2**
+  （QA测试书一|http://127.0.0.1:18931/book/1.html、QA测试书二|http://127.0.0.1:18931/book/2.html）
+- 另：chapters 2 行、cached_chapters 2 行（A1 期间打开书一阅读器产生；与本项无直接关系，清理阶段处理）。
+
+== 二、DB 手术（应用运行中，run-as sqlite3，仅删自己加入的测试书二）==
+命令（设备侧双引号包 SQL、SQL 字面量用单引号——首次尝试因引号嵌套被 shell 剥掉失败并报
+  "unrecognized token: ':'"，纠正后成功；失败尝试未删除任何行，books 仍 2，无副作用）：
+  run-as io.legado.flutter_legado sqlite3 app_flutter/legado.db
+    "DELETE FROM books WHERE bookUrl='http://127.0.0.1:18931/book/2.html'; SELECT changes();"
+结果：changes() → **1**；SELECT COUNT(*) FROM books → **1**（仅剩 QA测试书一|/book/1.html）。
+  QA重试书二（A2 用）从未入 DB，未受任何影响；书一未触碰。
+
+== 三、幽灵态构造确认（证据 13_bookshelf_ghost_state.png + dump_b_ghost_state.txt）==
+DELETE 后 **1 秒内**（未做任何应用操作）书架页 dump：UI 仍显示 **2 本**
+  （QA测试书一 + QA测试书二，全部 Tab 1 of 1）——应用 unaware 数据已变，
+  「DB 无书记录而书架内存态仍列着该书」的幽灵态成立。
+
+== 四、关键操作与预期判定（证据 14_ghost_book_toast_and_bookshelf.png + 两次 dump）==
+操作：长按书架「QA测试书二」封面 800ms（input swipe 540 800 540 800 800）
+  → 进入详情页（路由带旧 Book 对象）→ 详情页 getBook(/book/2.html) 返回空
+  → 命中 adbfd0532c 两段式判定：书架仍列着 → refresh() 重读数据源 → 复核已无此书
+  → 判「已删除」：置「书籍不存在」错误态 + SnackBar 提示 + maybePop 返回上一页。
+实测（+1.5s dump1）：
+  - 已回到**书架页面**（自动返回达成，未停留详情页）；
+  - SnackBar「**书籍不存在**」在屏（节点 [0,1491][1080,1680] desc='书籍不存在'，
+    文案与 AppStrings.bookNotExist 中文一致，app_strings.dart:1845）；
+  - 书架上「QA测试书二」**已消失**（仅剩 QA测试书一，全部 Tab 1 of 1）
+    ——refresh() 已把数据源重载进书架通知器，UI 与 DB 同步。
+实测（+4s dump2）：SnackBar 按时消散，书架稳定 1 本（QA测试书一），无残留异常。
+截图 14 于 +1.5s 与 dump1 同窗采集（dump 为 SnackBar 在屏的主证据，截图为同时间窗辅助）。
+
+== 五、术后状态与崩溃检查 ==
+- 术后书架 UI 书数：**1 本**（QA测试书一）；DB books=1（QA测试书一）——**UI 与 DB 一致**。
+  （前后书数对照：术前 UI 2 / DB 2 → 幽灵态 UI 2 / DB 1 → 术后 UI 1 / DB 1。）
+- pidof io.legado.flutter_legado → **2294**（与冒烟时同一 pid，进程从未重启/崩溃）。
+- run-as ls app_flutter/crash_log.txt → **No such file or directory**（无崩溃记录生成）。
+- 应用响应正常、无异常弹窗。
+
+== 六、与 adbfd0532c 改动语义的对应（只读代码核查）==
+book_info_screen_load.part.dart 两段式判定（该提交 diff 实读）：
+  dbBook==null && widget.book!=null && 书架仍列着 → await refresh() → 复核：
+    已无此书 → ErrorView「书籍不存在」+ SnackBar + maybePop + return（本项实证路径）；
+    仍列着 → 不按已删除处理，落到「回退路由旧对象」兜底渲染（A 项覆盖的路径不命中此分支）。
+本项走通「刷新复核后确认已删除」分支：提示、自动返回、书架同步消失、无崩溃，全部达成。
+
+== 附带观察（非缺陷判定项，如实登记）==
+- 书架**普通点按封面直接进入阅读器**（非详情页）；进详情页需**长按**（与主体验收 D-8
+  相同交互语义）。本项按任务意图「点击书架上的这本书 → 详情页判定路径」采用长按进入
+  详情页（普通点按会直接开阅读器，不经过 book_info_screen 的已删除判定）。
+- 首次 DELETE 尝试的 shell 引号嵌套失败已如实登记（见 §二），未产生任何数据副作用。
+
+== 判定 ==
+B：**PASS** —— 「DB 已无记录而书架仍列着」幽灵态下点击该书：出现「书籍不存在」提示、
+自动返回书架、书架上该书消失（refresh 复核生效）、应用无崩溃；前后书数已各记录一次，
+只删除了自己加入的测试书二。

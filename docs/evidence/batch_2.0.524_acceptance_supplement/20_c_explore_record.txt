@@ -1,0 +1,67 @@
+# C 项验证记录 —— 发现页批量加书架（上次 D-5 未验证项的补验）：临时发现源构造 → 发现页列表 → 加书架 → 书架立即显示
+# 设备：MuMu Test测试（192.168.100.62:5555），应用 io.legado.flutter_legado 2.0.524 (525) debug（含 adbfd0532c）
+# 日期：2026-12-27 约 04:46-04:56 宿主机钟（锚点：站点日志 04:49:25 发现页拉取 /search/utf8?q=QA 200）
+# 被测修复路径：explore_show_screen.dart「加入书架」批量入架（importBooks）后 bookshelfNotifier.refresh()
+#   （[同步修复 | 20261227]，提交 537919af37①——上次主体验收 D-5 因无发现源未验证）
+
+== 一、临时书源构造（仓库之外，未修改 scripts/booksource_test_site/ 任何文件）==
+- 文件：C:\Users\admin\AppData\Local\Temp\qa_helper\qa_explore_serve\qa_explore_tmp.json（JSON 数组，1 源）
+- 供给方式：宿主机 python -m http.server 18932 --directory <上述目录>（后台任务）+ adb reverse tcp:18932，
+  经应用「网络导入」URL http://127.0.0.1:18932/qa_explore_tmp.json 导入。
+- 书源要点：bookSourceName=QA网络-临时发现源、bookSourceGroup=QA临时测试、enabled=true、
+  **enabledExplore=true**、ruleExplore 参照基本UTF8 源 ruleSearch（class.book / class.title@text /
+  class.author@text / class.title@href），ruleSearch/ruleBookInfo/ruleToc/ruleContent 同基本UTF8 模板。
+- **发现页地址适配（如实说明）**：任务建议的 http://127.0.0.1:18931/qa/search 经只读核查为测试网站
+  书源占位页——test_site_server.py 对 /qa/* 前缀恒返回纯文本「QA 测试网站书源占位页面：<path>」
+  （200，无书籍列表元素），规则无法解析出书籍 → 不能作发现页数据源。改用测试网站**真实搜索页**
+  http://127.0.0.1:18931/search/utf8?q=QA（固定关键词 QA，返回 2 本测试书的 HTML 列表页）作为
+  发现页地址；任务原文亦言「测试网站没有单独提供发现页」，此适配符合任务意图。
+- **格式修正记录（QA 侧构造问题，非应用缺陷）**：首版 exploreUrl 为裸 URL
+  「http://127.0.0.1:18931/search/utf8?q=QA」。经 Rust parse_explore_url（rust/legado-core/src/explore.rs:130
+  纯文本分支）：无「::」分隔的行按「仅标题、url=None」分类处理 → 发现页展开区芯片 hasUrl=false
+  （explore_kind_layout.dart:778/181）不可点击（实测点按芯片区域无导航、站点无请求）。
+  修正为 Legado 标准「标题::URL」格式：「QA搜索::http://127.0.0.1:18931/search/utf8?q=QA」，
+  删除旧临时源（书源管理行菜单→删除→确认「确定要删除书源「QA网络-临时发现源」吗？」）后重新导入，
+  并重启应用（force-stop→monkey，清内存分类缓存；新 pid 4294）→ 展开行芯片「QA搜索」
+  [382,624][698,729] clickable=true（dump 实证）。
+
+== 二、导入与发现页列表 ==
+1. 网络导入确认页：「导入书源」1/1「QA网络-临时发现源 新增」默认全选（证据 15 截图）。确认 →
+   SnackBar「导入完成」；书源管理底栏「全选（0/12）」；DB book_sources=12，临时源行
+   enabledExplore=1、exploreUrl='QA搜索::http://127.0.0.1:18931/search/utf8?q=QA'（只读核验）。
+2. 发现页（底栏发现 Tab）：源行「QA网络-临时发现源」显示（**不再「当前没有发现源！」**，
+   证据 16 截图；行徽标「标志:发现已启用」——书源管理列表 dump 实证）。
+3. 点源行展开 → 芯片「QA搜索」（证据 16c 截图）→ 点芯片 → **发现书籍列表页**：
+   标题「QA搜索 - QA网络-临时发现源」，顶栏 筛选/切换为紧凑/**加入书架**/刷新，
+   列表 2 本：QA测试书一（QA作者甲）、QA测试书二（QA作者乙）（证据 17 截图）。
+   站点日志 [04:49:25] GET /search/utf8?q=QA 200（发现页拉取经 explore 路径发出）。
+   → 任务预期「进入发现页，应该能看到书籍列表」**达成**。
+
+== 三、批量加书架 → 书架立即显示（核心判定）==
+- 加架前状态：书架 1 本（QA测试书一；书二已在 B 项经 DB 删除消失）、DB books=1。
+- 点顶栏「加入书架」(750,156) → SnackBar「**已加入书架 2 本**」（dump 节点 [0,1731][1080,1920]，
+  证据 18 截图同窗采集）。注：书一原已在架，importBooks（Rust RoomImporter 判重）计数仍报 2，
+  如实登记；书二为重新插入（B 项已删其 DB 行）。
+- **返回书架（未手动刷新、未重启应用）**：dump 实证书架立即显示 **2 本**
+  （QA测试书一 [24,1047][352,1167]、QA测试书二 [376,1047][704,1167]，全部 Tab 1 of 1；
+  证据 19 截图 + dump_c_bookshelf_after）。DB books=2（/book/1.html、/book/2.html）。
+  → 任务预期「返回书架页面，书架页面上立即显示这些书」**达成**（D-5 修复路径实机验证通过）。
+
+== 四、交互事故登记（无数据副作用，如实记录）==
+- ① 首次「加入书架」点击坐标误用 (618,156)（按记忆估算）→ 实际命中「切换为紧凑」按钮
+  （列表行高变化实证），未触发加架；按 dump 实际 bounds 纠正为 (750,156) 后成功。
+  误拍截图存 17b_c_compact_toggle_miss.png。
+- ② 重拍证据截图过程中一次链路断裂：发现页搜索栏处于展开态时点 (750,156) 命中「展开搜索/
+  收起搜索」而非列表页按钮，导致后续点击落空回到发现页；逐步 dump 核验后重做完整链路
+  （收起搜索 → 展开行 → 点芯片 → 列表页 → 点「加入书架」→ SnackBar）。核心判定
+  （书架立即显示）在断裂前的一轮已达成（dump_c_bookshelf_after + 证据 19），重做轮为
+  幂等重复加架（SnackBar 仍「已加入书架 2 本」），书架状态不变（2 本）。
+- ③ 应用重启一次（C 项格式修正后清分类缓存，force-stop→monkey，新 pid 4294）——非崩溃、
+  非异常，属 QA 侧构造修正操作；重启后应用一切正常（发现页/书源管理/书架均正常渲染）。
+
+== 五、判定 ==
+C：**PASS** —— 临时发现源（仓库外构造，标题::URL 标准格式）导入后：发现页显示该源（不再
+「当前没有发现源」）→ 芯片进入发现书籍列表（2 本，站点日志可证拉取）→ 顶栏「加入书架」
+批量入架（SnackBar「已加入书架 2 本」）→ 返回书架**立即显示**（未手动刷新、未重启）。
+上次主体验收 D-5 未验证项（explore_show_screen.dart importBooks 后刷新书架，537919af37①）
+本次实机验证通过。
