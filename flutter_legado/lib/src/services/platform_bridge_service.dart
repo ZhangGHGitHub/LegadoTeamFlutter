@@ -350,11 +350,36 @@ class PlatformBridgeService {
 
     // Android：走原生 BackstageWebView（真实 cacheMode + java/source 注入
     // + cookie 回流信封）
+    //
+    // [2026-12-27 修复] 超时预算关系（原生上限 15s 的取值理由，与
+    // WebViewBridge.kt companion 注释同步）：
+    // - Rust 侧等待预算：搜索路径 25s（SEARCH_WEBVIEW_WAIT_TIMEOUT，单源
+    //   30s）；详情/目录/正文 60s（DEFAULT_WEBVIEW_TIMEOUT）；规则级
+    //   Mode.WebJs 10s（RULE_WEBVIEW_TIMEOUT）；
+    // - Kotlin 原生上限 BACKSTAGE_TIMEOUT_MS=15s（加载完成轮询兜底 14s
+    //   上限）→ 原生失败时本回退最迟约 15s 启动；
+    // - 回退全程约 3–8s（WebView 创建 + 页面重载 + 延时等待 + eval），
+    //   搜索预算 25s 仍余约 10s，回退取到的内容能在等待窗口内交回
+    //   submitWebviewResultWithCookies 被使用；旧原生上限 60s ≥ 搜索
+    //   预算 25s，回退永远来不及启动（孤儿重载，
+    //   docs/DEBUG_20261227_SEARCH_FAILS.md §4.6 次因）。
     if (Platform.isAndroid) {
+      final nativeStartMs = DateTime.now().millisecondsSinceEpoch;
       try {
-        return await _nativeBackstageEval(action, payload);
+        final outcome = await _nativeBackstageEval(action, payload);
+        // [2026-12-27 修复] 可观测性：原生路径返回（已用时间/结果长度，
+        // 不记内容；与 Kotlin 侧 WebViewBridge tag 日志相互印证）
+        debugPrint(
+          '[PlatformBridge] 原生 backstageEval 返回 action=$action '
+          'elapsed=${DateTime.now().millisecondsSinceEpoch - nativeStartMs}ms '
+          'len=${outcome.result.length}',
+        );
+        return outcome;
       } catch (e) {
-        debugPrint('[PlatformBridge] 原生 backstageEval 失败，回退 Flutter WebView：$e');
+        debugPrint(
+          '[PlatformBridge] 原生 backstageEval 失败，回退 Flutter WebView：$e '
+          '(elapsed=${DateTime.now().millisecondsSinceEpoch - nativeStartMs}ms)',
+        );
       }
     }
 
@@ -600,6 +625,8 @@ class PlatformBridgeService {
         '[PlatformBridge] cacheFirst=true（非 Android 回退路径无 cacheMode）',
       );
     }
+    // [2026-12-27 修复] 回退已用时间锚点（完成日志用，与原生侧日志相互印证）
+    final fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
     final controller = _newController();
     // B4：load 前预写属域 cookie（同 _webViewSniffSource /
     // _webViewSniffOverrideUrl；cookie 与 url 同生同灭，html-only 无
@@ -672,6 +699,12 @@ class PlatformBridgeService {
         debugPrint('[PlatformBridge] document.cookie 读取失败（不影响结果）：$e');
       }
     }
+    // [2026-12-27 修复] 可观测性：回退路径脚本已执行并取到结果
+    //（长度/已用时间，不记内容）——与 Kotlin 侧「JS 执行返回结果」日志对应
+    debugPrint(
+      '[PlatformBridge] 回退 WebView JS 执行完成 len=${result.length} '
+      'elapsed=${DateTime.now().millisecondsSinceEpoch - fallbackStartMs}ms',
+    );
     // 批2a（加法式）：回退路径元信息——当前页 URL 即重定向/导航后的最终
     // URL（对齐 Kotlin 原生路径 wv.url 口径）；与请求 URL 不同即视为发生
     // 跳转（回退路径无 shouldOverrideUrlLoading 的 isRedirect 信号，尽力
