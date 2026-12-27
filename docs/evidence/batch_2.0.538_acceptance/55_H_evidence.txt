@@ -1,0 +1,96 @@
+H 组复验证据（2.0.538，DEF-537-01 修复复验）
+
+主题：自建「QA主题538」（id theme-1798412272514897-1）
+  日/夜背景图：23d8c7b8...png（日，橙底）/ a0391cdd...png（夜，青底+品红+粉带），bgAlpha=100
+  深色模式夜间 darkStatusIconNight 初始 false；H3 时切为 true，此后保持 true 至清理。
+  浅色模式出现在 R2 阶段（app_theme_mode=light），清理前恢复 dark。
+
+本机系统栏事实（重要，见 dumpsys）：
+  qemu.hw.mainkeys=1；dumpsys window windows 无 NavigationBar 窗口；dumpsys window displays 的 InsetsState
+  无 navigationBars source 条目（只有 statusBars / mandatorySystemGestures(顶部72) / tappableElement / ime）；
+  屏幕截图中无屏幕导航栏按键/手势条。因此「隐藏导航栏」视觉对比在本机不可行，导航栏显示/隐藏通过
+  logcat 中 InsetsController 的 requestedVisibleTypes 位图验证：
+    -9  = 全部显示（仅 ime 隐藏位）
+    -10 = statusBars + ime 隐藏（隐藏状态栏）
+    -11 = navigationBars + ime 隐藏（阅读菜单展开时状态栏显示、导航栏隐藏）
+    -12 = statusBars + navigationBars + ime 隐藏（同时隐藏状态栏与导航栏）
+  （位值：statusBars=1, navigationBars=2, ime=8；-9=...11110111, -10=...11110110, -11=...11110101, -12=...11110100）
+
+像素采样：截图顶部左侧 (20,20)-(150,65) 与右侧 (900,20)-(1050,65)；背景取 (500,40)。
+顶部非背景像素计数：取 (20..150, 20..65)。
+
+H1 隐藏状态栏（PASS，附 OBS-538-01 截图残影）：
+  基线可见：03_H_baseline_reader_visible.png
+    背景 (0,121,107)；图标纯白 (255,255,255)；左区非背景像素 1598；内容 bound top=144（可见布局）
+  开启路径：设置→更多→滚动→「隐藏状态栏」Switch on（prefs hideStatusBar=true，开关 checked），
+    关闭更多弹层→关闭设置弹层→点击阅读页中间关闭菜单，等 2s：
+    04_H1_hidden_statusbar.png
+    背景 (0,121,107)；图标观测为半透明 (140,195,188)（约 55% 白）；左区非背景像素 460；
+    顶部仍有时间 "07:01" 与电池残影；内容 bound top=123（相对可见上移 21px）；
+    dumpsys window displays：InsetsSource type=statusBars visible=false；
+    logcat InsetsController：requestedVisibleTypes -9 → -10（07:02:32 等记录同型）。
+  退出重进：07_H1_after_reopen_reader.png（顶部 "07:02" 残影 (140,195,188)，Insets visible=false，layout top=123，
+    requestedVisibleTypes -10），08_H1_wait_more.png 与 07 字节完全相同（hidden 期间残影时钟不刷新）。
+  等待/翻页期间：13_H2_after_page_turn_hidden.png（翻页后残影时间变为 07:07），布局仍 top=123，Insets false。
+
+H2 隐藏导航栏 / 同时开启（PASS（系统请求层），本机无屏幕导航栏）：
+  详细操作：H1 基础上再于 更多 打开「隐藏导航栏」Switch（prefs hideNavigationBar=true，checked），
+    关闭菜单后 logcat：07:06:25 InsetsController requestedVisibleTypes -12 (was -9)。
+  12_H2_both_hidden.png：背景 (0,121,107)，顶部状态栏残影 (140,195,188) 同 H1；Insets statusBars visible=false；
+    内容 bound top=123；requestedVisibleTypes=-12（statusBars+navigationBars 均请求隐藏）。
+  13_H2_after_page_turn_hidden.png：翻页后仍 requested 隐藏、布局隐藏、页面翻页正常（2/5→3/5）。
+  仅隐藏导航栏的独立视觉对比：本机 qemu.hw.mainkeys=1、无屏幕导航栏窗口/InsetsSource，无法截图对比；
+    以 requestedVisibleTypes 从 -9 到 -12 的 navigationBars 位变化作为系统侧证据，如实标注限制。
+
+H3 隐藏期间的其他操作（PASS，均保持隐藏）：
+  a) 打开再关闭阅读菜单：09_H3_menu_open_statusbar.png（菜单打开时状态栏显示，图标纯白 (255,255,255)，
+     背景菜单遮罩 (76,94,92)，requestedVisibleTypes 回到 -9）；
+     10_H3_menu_closed_hidden.png（关闭后回到 (140,195,188) 残影、Insets statusBars visible=false、layout top=123，
+     requestedVisibleTypes -10）。
+  b) 切换「深色状态栏图标」开关并从主题面板返回：theme QA538 night darkStatusIconNight true→false? 实际：
+     在 H1 基础上切 true（原 false，prefs 落盘 darkStatusIconNight=true），经面板关闭/返回主题页/关闭主题页/
+     关闭设置/关闭菜单；
+     11_H3_icon_toggled_hidden.png：状态栏仍为隐藏（Insets visible=false；layout top=123；requestedVisibleTypes -10）；
+     顶部残影保持 (140,195,188)（未恢复显示；图标颜色因隐藏残影特性未变）。
+     更早一次切换（hideStatusBar 单开阶段，切 true）同样保持隐藏，日志见 07:02~07:04 InsetsController 序列。
+  c) 隐藏状态栏+导航栏同时开启时打开/关闭菜单、从目录页返回：见 H4；返回并关闭菜单后 requestedVisibleTypes -12，
+     Insets false、layout top=123，隐藏保持。
+
+H4 目录页显示状态栏和导航栏、返回再隐藏（PASS）：
+  设置：hideStatusBar=true, hideNavigationBar=true；阅读页隐藏态（12/13/16/17 等）。
+  打开目录：14_H4_toc_show_bars.png：目录页背景 (16,20,24)，顶部时间/电池图标纯白 (255,255,255) 完整可见；
+    logcat 07:08:30 requestedVisibleTypes -9 (was -11)（statusBars+navigationBars 均请求显示）。
+  返回（Back 键）：15_H4_toc_back_t0.png（仍在目录页）→ 15_H4_toc_back_t1/t2.png 与 15_H4_after_toc_hidden.png
+    （返回后阅读页菜单处于展开态，背景遮罩 (76,94,92)、图标深色 (30,38,37) 属于阅读主题设置）；
+    关闭菜单（16_H4_after_toc_menu_closed_hidden.png）后：Insets statusBars visible=false，layout top=123，
+    requestedVisibleTypes 07:08:50 -11 → 07:09:05 -12，隐藏恢复。
+  目录选择章节返回：17_H4_toc_select_chapter_hidden.png：选第2章后直接回阅读页（菜单未展开），
+    第2章 1/5 10.0%，layout top=123，Insets false，requestedVisibleTypes 07:09:30.551 -11 → 07:09:30.567 -12
+    （过渡中瞬间切换后恢复隐藏）。
+  动画观察（文字描述）：截取 TOC 返回前后帧（间隔 0/0.4/1.1/3.1s）：未捕获到黑屏或白屏闪烁帧；
+    目录页→阅读页为正常路由过渡，状态栏从可见切回隐藏，内容位置仅表现为正常页面切换；未见明显跳动异常。
+    说明：未录制高帧率视频，仅依据上述时序截图与系统请求日志描述。
+
+H5 退出阅读页恢复到应用设置（PASS）：
+  隐藏状态（hideStatusBar=true, hideNavigationBar=true）下退出：20_H5_after_exit_visible.png（详情页）/
+    21_H5_after_exit_both_visible.png（详情页）/ 22_H5_bookshelf_restored.png（书架页）。
+    logcat InsetsController：07:12:59 -12 (was -9) → 07:13:13 -11 (菜单展开) → 07:13:19 -9 (退出后全部显示)；
+    dumpsys InsetsSource statusBars visible=true；详情/书架顶部时间与电池图标纯白完整 (255,255,255)；
+    内容 bound top=144（布局恢复）。导航栏请求位由 -12 恢复为 -9（navigationBars 请求显示）；
+    本机无屏幕导航栏，视觉受限同 H2。
+  早前一次 exit（仅 hideStatusBar=true）：05_H5_after_exit_bookshelf.png（详情页）与 06_H5_bookshelf_visible.png
+    （书架页）顶部图标均为纯白 (255,255,255) 完整可见。
+
+H6 HOME 返回（记录实际现象：保持隐藏）：
+  阅读页隐藏状态（hideStatusBar+hideNavigationBar）按 HOME → 等 2s → am start 返回；
+  18_H6_after_home_hidden.png 与返回前 17 截图一致（顶部状态栏残影、layout top=123、Insets statusBars visible=false）；
+  logcat 无 requestedVisibleTypes 回到 -9 的记录（仅有 hide(ime) 系统日志）。状态栏/导航栏保持隐藏，无重新弹出。
+
+H7 关闭隐藏立即恢复显示、图标与主题一致（PASS）：
+  在当前 hideStatusBar/hideNavigationBar=true 下打开 更多，将两个 Switch 依次关掉（prefs 均为 false，开关均 unchecked），
+  关闭菜单后：19_H7_after_unhide_reader.png：
+    顶部时间/电量图标完整显示，颜色 (0,48,43) = 深色图标（夜间 darkStatusIconNight=true，对应主题设置），
+    背景 (0,121,107)；前次 H7 独立验证同样为 (0,48,43)；
+    dumpsys InsetsSource statusBars visible=true；layout top=144；
+    logcat InsetsController：07:11:14 requestedVisibleTypes -9 (was -11)（全部显示）。
+  导航栏：requestedVisibleTypes 回到 -9（navigationBars 请求显示）。

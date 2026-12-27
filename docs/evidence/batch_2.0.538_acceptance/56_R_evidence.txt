@@ -1,0 +1,29 @@
+R 组回归证据（2.0.538）
+
+R1 抽验 2.0.537 已通过三项（全部 PASS）：
+  1) 切换「深色状态栏图标」开关后图标随之改变：
+     - 23_R1_visible_dark_icons.png：可见状态、深色模式、night darkStatusIconNight=true → 图标 (0,48,43)（深色）
+     - 切换为 false（prefs 实读）并返回：24_R1_icon_toggle_off.png → 图标 (255,255,255)（浅色）
+     - 再切回 true 并返回：25_R1_icon_toggle_on_again.png → 图标 (0,48,43)（深色）
+     （背景 (0,121,107) 均为夜间青底图）
+  2) 从目录页返回阅读页后恢复主题设置：
+     - 26_R1_toc.png：目录页 bg(16,20,24) 图标 (255,255,255)（app 深色统一样式）
+     - 27_R1_after_toc_reader.png：返回阅读页后（阅读菜单展开态）bg(76,94,92) 图标 (30,38,37) 深色 = 主题设置恢复
+  3) 冷启动直接进入阅读页图标正确：
+     - force-stop → am start → 点书架卡片进入阅读页：28_R1_cold_reader.png
+       bg(0,121,107) 图标 (0,48,43)（夜间 darkStatusIconNight=true 一致）；停在 第2章 1/5 10.0%
+
+R2 阅读位置保持 + 无崩溃提示（PASS）：
+  - 翻页：第2章第1页（1/5 10.0%，DB 1|第2章|0）→ 右点翻页 → 2/5 10.0%（dump 一致）
+  - 切章：目录选第5章（TOC 行 [0,816][1080,960]）→ 第5章 1/5 25.0%，DB 4|第5章|0
+  - 切深浅模式：退出→设置外观切浅色（app_theme_mode=light）→重开书：
+    仍第5章 1/5 25.0%，DB 4|第5章|0（29_R2_light_reader_position.png，浅色日图背景）
+  - 无「上次运行发生崩溃」提示：全程多次 force-stop/am start；清理后最终启动书架空态
+    （30_cleanup_bookshelf_baseline.png），无崩溃/停止运行提示；prefs crash_last_crash=false；
+    logcat -b crash 无被测应用记录；启动 logcat 无 Flutter 错误/断言。
+
+R3 连续进出阅读页 5 次（PASS）：
+  logcat -c 后执行 5 轮“菜单→退出阅读→书架点卡片重开”；
+  结束后阅读页停在 第5章 1/5 25.0%，进程 pid 存活（16327 等，未崩溃）；
+  logcat grep -iE "E/flutter|FATAL EXCEPTION|Assertion|deactivated|Looking up|Unhandled" 0 条；
+  crash buffer 无被测应用记录。
