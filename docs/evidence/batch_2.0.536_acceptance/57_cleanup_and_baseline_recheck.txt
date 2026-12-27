@@ -1,0 +1,41 @@
+清理与基线复核（2026-12-28 05:35 左右完成）
+
+应用数据清理（UI 删除 + 停止进程后 run-as sqlite3 补删，均未清除应用数据/未卸载应用）：
+1) 删除自建主题「QA主题536」：阅读页→设置→阅读主题→长按 QA主题536→删除→确认。
+   prefs flutter.reader_theme_list=[]；files/reader_backgrounds/ 目录为空；
+   主题库中仅内置主题（截图/ dump 确认只剩 微信读书/预设1..4/新建主题）。
+2) 删除测试书籍「qa_book_536」：书架更多→书架管理→删除→勾选删除源文件→确认。
+   书架空态（54_cleanup_bookshelf_baseline.png），books=0、book_sources=0、cached_chapters=0；
+   该书 chapters 行已随删除清除（chapters 表剩 8 行为 2.0.535 批历史遗留行：18931/18933 书源，非本批产生，未动）；
+   readRecord 中本批 qa_book_536 行已删除，剩 2 行为 2.0.535 历史行；
+   cache/file_picker 下本批目录 1798404473342/1798404589924/1798405291944 已删除（历史 1798328010104 未动）。
+3) 设备存储测试素材删除：/sdcard/Pictures/qa536_day_bg.png、qa536_night_bg.png、QA主题536.zip；
+   /sdcard/Download/qa_book_536.txt；/sdcard/qa536_dump.xml；/data/local/tmp/qa_prefs_restored.xml。
+   复核 `ls /sdcard /sdcard/Download /sdcard/Pictures | grep -i qa536` 无输出。
+
+设置恢复（force-stop 后改写 shared_prefs/FlutterSharedPreferences.xml，重启后核对）：
+  保持基线（未变）：app_theme_mode=dark、reader_layout_is_night=true、reader_theme_current_id=builtin-preset-1、
+  reader_theme_list=[]、reader_bg_color_index=0、shareLayout=false、reader_font_size=28.0、
+  reader_adv_custom_text_color=4278190080、reader_layout_day_custom_text_color=4278190080、
+  reader_bg_use_custom=false、reader_custom_bg_color=4278190080、deleteBookOriginal=true、
+  themeAmoled 缺省、preDownloadNum 缺省。
+  本批改动后已写回的键：
+    reader_bg_use_custom true→false
+    reader_custom_bg_color 4293848814→4278190080
+    reader_adv_custom_text_color 4294967295→4278190080
+    reader_layout_day_custom_text_color 4294967295→4278190080
+    deleteBookOriginal false→true（删除书籍对话框取消勾选所致）
+    lastBackup 1798404371635→1798299231682（基线值；但应用启动后会自动刷新该键）
+    reader_theme_current_id 缺失→补回 builtin-preset-1
+  最终全量 XML 与基线 02_baseline_prefs.xml 对比：唯一差异为 flutter.lastBackup 被应用启动自动更新为
+  1798407129375（基线 1798299231682；应用管理键，非用户设置，属于启动自动写入，无法在不改应用行为前提下保持静止）。
+  crash_last_crash=false。
+
+环境清理：
+  adb forward --remove tcp:37395 / tcp:2038：`adb forward --list` 为空。
+  flutter attach 后台进程已在 force-stop 后退出。
+  MuMu 实例保持运行；应用保持安装未卸载，停留在书架空态基线（54_cleanup_bookshelf_baseline.png）。
+
+DB 终态（run-as sqlite3）：
+  books=0 book_sources=0 cached_chapters=0 book_groups=5 rssSources=4 caches=3 chapters=8(历史) readRecord=2(历史)
+  与验证前基线一致（books/book_sources/cached_chapters 均为 0）。

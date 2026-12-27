@@ -1,0 +1,31 @@
+C 组 / D 组 证据摘录
+
+C1 「更多」弹层最后一项完整显示（PASS）：
+  入口：阅读页菜单→设置→「更多」页签（全高弹层，标题 更多 y226）。
+  连续上滑 4 次后 dump：
+    边缘点击阈值 [168,325][912,426]
+    页面边距 [120,510][960,936]
+    顶栏按钮 [120,972][960,1464]
+    共用布局 [108,1620][972,1824]  Switch clickable=true
+  再次上滑无变化（静止最大滚动位），共用布局卡片底部距屏幕底部 96px，完整显示；
+  截图 48_C1_more_sheet_maxscroll.png；初次打开 47_C_more_sheet_initial.png。
+C2 弹层只有一个拖动条（PASS）：
+  47/48 截图：仅在顶部标题上方的居中短横条（sheet 拖动条）出现一次；无第二个拖动条/重复把手。
+
+D1 阅读位置保持（PASS）：
+  1) 第4章第4页（4/5 20.0%，DB 3|第4章|4）→ 右点翻页 → 第5页（5/5 20.0%），DB 退出后 3|第4章|4。
+  2) 退出阅读→设置→外观切浅色（prefs app_theme_mode=light）→重开书：
+     dump 仍 5/5 20.0%，DB 3|第4章|4；截图 50_D1_D3_reader_light_after_switch.png。
+  3) 目录切第6章：dump 第6章 1/5 30.0%，DB 5|第6章|0；截图 51_D1_chapter6_light.png。
+  4) 切深色（app_theme_mode=dark）→重开书：仍第6章 1/3 30.0%（preset1 每章 3 页），DB 5|第6章|0；
+     截图 53_D3_preset1_dark.png。
+D2 无「上次运行发生崩溃」提示（PASS）：
+  多次 force-stop → am start，最后一次清理后启动 dump 为书架空态（54_cleanup_bookshelf_baseline.png），
+  无崩溃/停止运行类节点；prefs crash_last_crash=false；logcat -b crash 无被测应用记录；
+  最终启动 logcat 无 E/flutter/FATAL/Assertion。
+D3 日/夜背景颜色切换（PASS，应用内置预设1）：
+  prefs reader_theme_current_id=builtin-preset-1。
+  浅色模式截图 52_D3_preset1_light.png：主背景 (255,255,255)=#FFFFFF，文字主色 (0,0,0)=#000000。
+  深色模式截图 53_D3_preset1_dark.png：主背景 (0,0,0)=#000000，文字主色 (255,255,255)=#FFFFFF。
+观察项 OBS-536-01（低置信，未定向复测）：A6 中删除/重新导入主题后从主题页返回阅读页，曾见阅读页从第1章第5页回到第1章第1页；
+  后续 D1 定向测试（翻页/切章/切深浅模式）4 条路径均保持位置，未能复现，记录为观察项不作为缺陷结论。

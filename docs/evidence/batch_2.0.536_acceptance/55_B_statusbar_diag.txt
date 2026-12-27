@@ -1,0 +1,54 @@
+B 组状态栏图标验证证据（像素采样 + VM service 只读诊断；未修改源码）
+
+环境：SM-G9900（MuMu Test测试），2.0.536/537 debug，app_theme_mode 与 reader_theme 如下注明。
+状态栏图标颜色采样方法：截图顶部左侧时间区域 (20,20)-(150,65) 非背景主色（背景色见各条）。
+
+1) 主题设置（prefs 实读）：
+   QA主题536(导入后 id theme-1798405292070182-2) style: darkStatusIcon=false, darkStatusIconNight=true,
+   bgType=2, bgImage=reader_backgrounds/23d8c7b8ccee44da75c26c5b12aa900d.png,
+   nightBgImage=reader_backgrounds/f574489bb3c26058b7a967e776228ff9.png, bgAlpha=50。
+   深色模式下按主题设置应为“深色状态栏图标”（iconDark=true，黑色系图标）。
+
+2) 浅色模式 day 侧开关前后（19_A7_reader_imported_theme.png 为 day=true；24_B1_reader_light_icons.png 为 day=false）：
+   darkStatusIcon 预置 true→面板切换为 false（23_B1_panel_darkicon_off.png，prefs 落盘 false）。
+   背景色 (247,195,119)；图标色 (99,78,48) 两图完全一致 —— 切换开关后设备状态栏图标未变化（预期 day=false 时应为浅色图标）。
+   旧预设1参照（2.0.535 已证）：浅色阅读页图标 (102,61,0)；深色（纯黑）阅读页图标 (255,255,255)。
+
+3) 深色模式 night 侧开关（night=false→true，30_B1_night_panel_before.png / 31_B1_night_panel_on.png，prefs 落盘 true）：
+   阅读页背景 (119,179,172)。
+   - 32_B1_reader_dark_icons_in_dark_mode.png（返回面板前/后）：图标 (255,255,255) 未变化（预期 night=true 应为深色图标）。
+   - 33/34 B2 深色目录页→返回：目录页 bg(16,20,24) 图标 (255,255,255)（统一深色样式，正确）；
+     返回阅读页 34/46 图标仍 (255,255,255)（预期恢复深色图标）。
+   - 35 fresh reopen reader（未经过手工调用）：图标仍 (255,255,255)。
+
+4) 冷启动（force-stop 后重新 am start）→ 点书架卡片打开 reader（43_clean_open_reader.png）：
+   背景 (119,179,172)，图标 (255,255,255)，与主题 darkStatusIconNight=true 期望的深色图标不一致（B1 失败）。
+
+5) 诊断（只读，经 Dart VM service / DDS 访问运行中 heap，未改源码/设置）：
+   - readerStatusBarIconDark ValueNotifier 实例值 = true（SystemBarBinder._onOverrideChanged 已注册为其唯一监听器）。
+   - SystemBarState.loaded=true, transparentStatusBar=true, immNavigationBar=true。
+   - OpaquePageRouteObserver.routeStack = [ '/', '/', '/reader' ]（阅读页在栈顶，_hasOpaquePageAbove 应为 false）。
+   - 手工经 VM service 调用 SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark)：
+     38_probe_after_invoke_dark_style.png 图标立即变为 (38,41,41)（深色）→ Flutter imperative overlay style 生效。
+   - 手工经 VM service 调用 SystemBarBinder._apply()（目标对象为 live _SystemBarBinderState）：
+     40_probe_after_invoke_apply.png 图标变为 (38,41,41)（深色）→ SystemBarService.apply 原生通道/Flutter overlay 通道均正常，
+     且它读取到的覆盖值为 true。
+   - 正常自动路径（43 冷启动打开 reader）图标仍为白色 (255,255,255)。
+   - 按 HOME 再 am start 回到应用（44_B3_after_home_clean.png）：图标变为 (48,72,69)（深色）——
+     MainActivity.onPostResume() 用其存储的 systemBarLightIcons=true 重应用；说明之前通道 apply 确实收到并缓存了 true，
+     但在正常阅读页显示期间被后续 Flutter 侧 overlay style 覆盖。
+
+根因证据链（推断，未改源码验证）：
+   Flutter 3.44 RenderView.compositeFrame → _updateSystemChrome 每帧从场景中查找
+   AnnotatedRegion<SystemUiOverlayStyle>（Material AppBar 在 app_bar.dart:1229 创建）并调用
+   SystemChrome.setSystemUIOverlayStyle。阅读页本身无 AppBar，路由切换动画期间下层/上层页面
+   （书架 LegadoAppBar / 目录页 / 主题页 AppBar）仍在场景中绘制，其 AppBar 的系统栏样式（跟随 app 主题）
+   在动画帧中把阅读页刚设置的覆盖样式覆盖掉；动画结束后阅读页无 AnnotatedRegion，不再恢复。
+   因此“深色状态栏图标”开关在阅读主题面板中已落盘、Dart 覆盖值与 _apply 逻辑均正确，但设备上
+   最终状态栏图标仍跟随 app 全局主题。(与单元/组件测试只断言 SystemChrome 调用序列、且测试页面无 AppBar 有关。)
+
+6) B4 连续进出阅读页 5 次：
+   logcat -c 后执行 5 轮“菜单→退出阅读→点书架卡片重开”，每轮约 5s；
+   结束后进程 pid 仍存活（未崩溃），阅读位置保持第4章第4页 4/5 20.0%（dump 一致），
+   logcat grep -iE "E/flutter|FATAL EXCEPTION|Assertion|deactivated|Looking up|Unhandled" 命中 0 条；
+   crash buffer 无记录。未出现 "Looking up a deactivated widget's ancestor" 断言（2.0.535 退出断言修复有效）。

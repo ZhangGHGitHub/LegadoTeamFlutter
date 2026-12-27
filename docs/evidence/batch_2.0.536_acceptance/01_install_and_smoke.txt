@@ -1,0 +1,12 @@
+[2.0.536 构建与安装] 2026-12-28 04:45（UTC+8）
+设备：MuMu 模拟器「Test测试」实例（index 1），SM-G9900，Android 15，1080x1920 density 480
+端点探测：MuMuManager info -v all → index 1 is_android_started=true；MuMuManager sh -v 1 -c "ip addr show" → wlan0 192.168.100.62/24；adb connect 192.168.100.62:5555 成功；adb shell id → uid=2000(shell)
+源码状态：HEAD 1a2519a04c（工作区干净；被测功能提交 f44d6e11a7，版本提交 57f305fbef）
+构建前进程检查：cargo.exe/rustc.exe/dart.exe/flutter_tester.exe 均无运行
+.so 指纹：三 ABI .meta rustFingerprint 一致 b7562c049f84e0a4bf25d1ea96b015daad01267fa47ef704b50424c345d3ed4e（与任务书一致，未重编 Rust）
+构建：flutter build apk --debug → EXIT=0，Gradle 31.2s，APK 335,927,680 字节；构建日志 grep cargo|rustc = 0 次命中（00_build_log.txt）
+安装：adb install -r → Success (streamed 335927680 bytes)
+版本确认：dumpsys package io.legado.flutter_legado → versionCode=537 versionName=2.0.536
+启动：am start -n io.legado.flutter_legado/io.legado.flutter.MainActivity → topResumedActivity=...MainActivity
+界面：书架空态（03_initial_home_default.png），底部 5 个页签；crash buffer 仅系统 launcher 记录（am 启动前已有），无被测应用崩溃
+素材：推送 /sdcard/Pictures/qa536_day_bg.png（纯橙底+蓝块+绿带）、/sdcard/Pictures/qa536_night_bg.png（青底+品红块+黄带）、/sdcard/Download/qa_book_536.txt（20 章，每章 6 段）

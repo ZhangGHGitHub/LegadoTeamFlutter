@@ -1,0 +1,14 @@
+导出的主题包（A6）在设备端本地解包核对：
+文件：QA主题536.zip（1416 字节，从 /sdcard/Pictures/ 拉回后副本 19_A6_exported_theme.zip）
+条目：
+  config.json
+  23d8c7b8ccee44da75c26c5b12aa900d.png  (1123 B, 日间图)
+  f574489bb3c26058b7a967e776228ff9.png  (1318 B, 夜间图)
+config.json 关键字段：
+  schema=3, name="QA主题536"
+  bgImage="23d8c7b8ccee44da75c26c5b12aa900d.png", bgType=2
+  nightBgImage="f574489bb3c26058b7a967e776228ff9.png", bgTypeNight=2
+  bgAlpha=50
+  darkStatusIcon=false, darkStatusIconNight=true
+导入前已删除原主题（files/reader_backgrounds 为空）；导入后 files/reader_backgrounds 重新出现上述两文件（1123/1318 B），
+prefs reader_theme_list 新 id 主题内容与包内一致（18_A6_imported_theme_list.png 主题卡片显示日间图预览）。
