@@ -17,9 +17,12 @@
 //   另保留我方既有的「分享」动作卡——参考版面板无此项；「恢复」= 弹
 //   内置预设选择列表、选定后把预设内容整份应用到该主题（对齐参考版
 //   showPresetDialog + ApplyPresetTheme，不删除任何主题；「UI 四项对齐」
-//   审查轮二第一项）；参考版的深色状态图标/背景图/背景透明度/日夜双色
-//   背景我方无对应能力，未实现——bgAlpha 在参考版仅作用于背景图，我方
-//   无背景图故不涉及）；日夜切换钮未实现；
+//   审查轮二第一项）；参考版的日夜双色背景/深色状态栏图标已实现
+//   （2026-12-27 批「阅读主题四项设置」第 1/4 项：面板日/夜胶囊色块 +
+//   深色状态栏图标开关，交互对齐参考版 TinyColorModeSettingItem/
+//   TinySwitchSettingItem）；背景图/背景透明度仍未实现（模型 bgAlpha
+//   字段已预留、面板次序已留位，见 _showBgTextConfig 注释）；日夜
+//   切换钮未实现；
 // - 内置主题不可重命名/删除/排序/改背景色（与参考版预设钉死一致）；
 //   例外：「恢复 → 应用预设」按参考版语义可整份替换内置主题内容
 //   （内容级覆盖单独持久化，id/列表位置/钉死属性不变）。
@@ -210,25 +213,40 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
       readerNotifier.updateFontSize(style.fontSize);
       readerNotifier.updateLineHeight(style.lineHeight);
 
-      // 背景：命中既有预设色走「预设索引」链路，否则走「自定义背景」链路，
-      // 保证背景 chip 选中态与主题实际背景一致
-      final background = Color(style.backgroundColor);
-      final presetIndex = style.presetBackgroundIndex(
-        ReaderBackground.presets.map((color) => color.toARGB32()),
-      );
-      if (presetIndex >= 0) {
-        readerNotifier.updateBackgroundColor(
-          ReaderBackground.presets[presetIndex],
-        );
-      } else {
-        await readerNotifier.updateCustomBackgroundColor(background);
-      }
+      // [日夜双色背景] 背景走命名主题通道：applyThemeBackground 置位通道
+      // 标志并按当前日夜模式解析主题日/夜色（对齐参考版
+      // ReadStyleResolver.currentBackground 语义），同时同步既有 chip
+      // 链路（命中预设走索引、否则走自定义），背景 chip 选中态保持一致
+      await readerNotifier.applyThemeBackground(style);
 
+      // [日夜双色背景] 文字色日夜分桶（custom_text_color 已随布局字段
+      // 分桶）：主题日文字色写日桶、夜文字色（未设置继承日）写夜桶；
+      // 共用布局：日/夜文字色同样分别保存（日值→共用桶、夜值→夜槽键），
+      // 阅读页按当前模式取用（对齐参考版 ReadStyleResolver：
+      // textColor/textColorNight 按模式解析，与布局是否共用无关）。
+      // 当前模式桶最后写（同时复位 reader_layout_is_night 标志）
       final base =
           ref.read(readerAdvConfigProvider) ??
           await ReaderAdvancedConfig.load();
-      final adv = base.withThemeStyle(style);
-      await adv.save(isNight: isNight);
+      final ReaderAdvancedConfig adv;
+      if (base.shareLayout) {
+        // 共用布局：withThemeStyle 在 shareLayout 下同时写入日值
+        // （customTextColor）与夜值（nightCustomTextColor），save 将
+        // 两值分别持久化到共用桶与夜槽键
+        adv = base.withThemeStyle(style);
+        await adv.save(isNight: isNight);
+      } else {
+        final dayCfg = (await ReaderAdvancedConfig.load(
+          isNight: false,
+        )).withThemeStyle(style);
+        await dayCfg.save(isNight: false);
+        final nightCfg = (await ReaderAdvancedConfig.load(
+          isNight: true,
+        )).withThemeStyle(_nightTextTextStyle(style));
+        await nightCfg.save(isNight: true);
+        adv = isNight ? nightCfg : dayCfg;
+        await adv.save(isNight: isNight);
+      }
       if (!mounted) return;
       ref.read(readerAdvConfigProvider.notifier).apply(adv);
 
@@ -248,6 +266,12 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
       if (mounted) setState(() => _applying = false);
     }
   }
+
+  /// [日夜双色背景] 夜间文字色取值快照：夜桶用主题夜文字色
+  /// （未设置继承日文字色语义，含 0=自动），见
+  /// `ReaderThemeStyleApply.effectiveNightTextColor`
+  static ReaderThemeStyle _nightTextTextStyle(ReaderThemeStyle style) =>
+      style.copyWith(textColor: style.effectiveNightTextColor);
 
   // ===== 新建 / 重命名 / 删除 / 排序 =====
 
@@ -281,9 +305,11 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
         .read(readerThemeProvider.notifier)
         .renameTheme(theme.id, newName);
     if (!mounted) return;
-    _showSnack(actualName == null
-        ? AppStrings.renameFailed
-        : AppStrings.themeRenamed(actualName));
+    _showSnack(
+      actualName == null
+          ? AppStrings.renameFailed
+          : AppStrings.themeRenamed(actualName),
+    );
   }
 
   Future<void> _confirmDelete(Set<String> ids) async {
@@ -434,8 +460,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
         : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
             for (final theme in themes) theme.toJson(),
           ]);
-    final name =
-        themes.length == 1 ? themes.single.name : AppStrings.readingTheme;
+    final name = themes.length == 1
+        ? themes.single.name
+        : AppStrings.readingTheme;
     try {
       final saved = await const ExportFileService().saveToLocal(
         fileName: '${_safeFileName(name)}.json',
@@ -458,8 +485,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
         : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
             for (final theme in themes) theme.toJson(),
           ]);
-    final name =
-        themes.length == 1 ? themes.single.name : AppStrings.readingTheme;
+    final name = themes.length == 1
+        ? themes.single.name
+        : AppStrings.readingTheme;
     try {
       final dir = await getTemporaryDirectory();
       final file = File(
@@ -697,8 +725,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
   ///   面板无此项，按用户要求保留，置于导出之后——与旧长按面板「导出、
   ///   分享」相邻次序一致）；六卡定宽 + 横向滚动，窄屏不挤压不溢出
   ///   （与参考版/我方管理态底栏处理密集操作条的做法一致）；
-  /// - 设置区 = 背景色（我方主题为单背景色，参考版的日夜双色背景/背景图/
-  ///   背景透明度/深色状态图标无对应能力，未实现，见文件头差异说明）。
+  /// - 设置区 = 深色状态栏图标开关 + 背景颜色日/夜胶囊行（对齐参考版
+  ///   BgTextConfigSheet 设置次序；背景图/背景透明度未实现、次序已留位，
+  ///   见文件头差异说明与行内注释）。
   ///
   /// 「恢复」对齐参考版：面板保持打开，弹预设选择列表对话框（见
   /// [_showPresetRestore]）；编辑/删除仍先关面板再走既有对话框流程
@@ -708,6 +737,11 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
   /// 每次构建与每次操作都经 [_liveThemeById] 按 id 重读最新内容，避免
   /// 「应用预设整份替换后，旧快照把预设设置覆盖回去」。
   Future<void> _showBgTextConfig(ReaderTheme theme) async {
+    // [日夜双色背景] 日/夜胶囊的编辑模式（面板内独立切换，与 App 当前
+    // 模式无关；初始值 = App 当前日夜，参考版 ColorModePill
+    // remember(currentDarkMode) 语义）。闭包变量跨 StatefulBuilder
+    // 重建持续，切日/夜后 setSheetState 重建即按新模式显示色块
+    var capsuleIsNight = Theme.of(context).brightness == Brightness.dark;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -804,8 +838,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
                           _BgConfigActionCard(
                             icon: Icons.upload_file_outlined,
                             label: AppStrings.exportAction,
-                            onTap: () =>
-                                unawaited(_exportThemes(<ReaderTheme>[latest()])),
+                            onTap: () => unawaited(
+                              _exportThemes(<ReaderTheme>[latest()]),
+                            ),
                           ),
                           _BgConfigActionCard(
                             icon: Icons.share_outlined,
@@ -813,27 +848,66 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
                             // 分享 JSON：与旧长按面板行为一致（单份主题走
                             // _shareThemes 系统分享链路）；内置/自建主题均可
                             // 分享；不关闭面板（与导入/导出同排一致）
-                            onTap: () =>
-                                unawaited(_shareThemes(<ReaderTheme>[latest()])),
+                            onTap: () => unawaited(
+                              _shareThemes(<ReaderTheme>[latest()]),
+                            ),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 12),
-                    // 背景色行（单色；内置主题钉死不可改）
-                    _buildBgColorRow(
+                    // [深色状态栏图标] 开关行（面板次序对齐参考版
+                    // BgTextConfigSheet：动作行 → 深色状态栏图标 →
+                    // 背景颜色）；显示值与写入目标均按 App 当前日夜模式
+                    // （上游原版 curStatusIconDark() 语义）；内置主题钉死
+                    _buildDarkStatusIconRow(
                       context,
                       live.style,
                       editable: !live.builtIn,
-                      onPick: (color) async {
-                        // 以最新样式为底只改背景色（应用预设后的字号/文字
-                        // 色/行距等设置原样保留），落盘后重建面板刷新色块
-                        final next =
-                            await _updateThemeBackground(latest(), color);
+                      onToggle: (dark) async {
+                        final isNight =
+                            Theme.of(sheetContext).brightness ==
+                            Brightness.dark;
+                        await _updateThemeStatusIcon(
+                          latest(),
+                          isNight: isNight,
+                          dark: dark,
+                        );
                         if (sheetContext.mounted) {
                           setSheetState(() {});
                         }
-                        return next;
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    // [日夜双色背景] 背景颜色行（日/夜胶囊 + 色块；内置
+                    // 主题钉死不可改）。
+                    // 预留位置：参考版在本行之后依次是「背景图片」
+                    // （TinyBgImageModeSettingItem）与「背景透明度」
+                    // （TinySliderSettingItem）——本次两项不实现，后续
+                    // 在此处插入对应行即可，模型/通道/面板结构无需推翻
+                    //（bgAlpha 字段已预留，bgImage 沿用透传占位）。
+                    _buildBgColorModeRow(
+                      context,
+                      live.style,
+                      capsuleIsNight: capsuleIsNight,
+                      editable: !live.builtIn,
+                      onToggleMode: () {
+                        setSheetState(() {
+                          capsuleIsNight = !capsuleIsNight;
+                        });
+                      },
+                      onPickColor: (color) async {
+                        // 以最新样式为底只改对应模式的背景色（应用预设后
+                        // 的字号/文字色/行距等设置原样保留），落盘后重建
+                        // 面板刷新色块
+                        await _updateThemeBackground(
+                          latest(),
+                          color,
+                          isNight: capsuleIsNight,
+                        );
+                        if (sheetContext.mounted) {
+                          setSheetState(() {});
+                        }
                       },
                     ),
                   ],
@@ -964,35 +1038,123 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     );
   }
 
-  /// 背景色行：标签 + 当前色块（点击弹色板）
-  Widget _buildBgColorRow(
+  /// [深色状态栏图标] 面板开关行：标签 + 开关
+  ///
+  /// 显示值与写入目标均按 App 当前日夜模式（上游原版
+  /// BgTextConfigDialog `curStatusIconDark()` 语义，规避参考版面板
+  /// 「显示日值/写入按当前模式」的不一致 quirk）；内置主题钉死不可改。
+  Widget _buildDarkStatusIconRow(
     BuildContext context,
     ReaderThemeStyle style, {
     required bool editable,
-    required Future<ReaderThemeStyle> Function(Color color) onPick,
+    required ValueChanged<bool> onToggle,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final current = Color(style.backgroundColor);
+    final isNight = Theme.of(context).brightness == Brightness.dark;
+    final value = isNight ? style.darkStatusIconNight : style.darkStatusIcon;
     return Row(
       children: <Widget>[
-        Expanded(
-          child: Text(AppStrings.bgColor),
+        Expanded(child: Text(AppStrings.darkStatusIcon)),
+        Switch(
+          key: const ValueKey('bg-config-status-icon-switch'),
+          value: value,
+          onChanged: editable ? onToggle : null,
         ),
-        InkWell(
-          key: const ValueKey('bg-config-swatch'),
-          onTap: editable
-              ? () => unawaited(_showThemeColorPicker(context, current, (color) {
-                    unawaited(onPick(color));
-                  }))
-              : null,
-          borderRadius: BorderRadius.circular(6),
+      ],
+    );
+  }
+
+  /// [日夜双色背景] 面板背景色行：标签 + 日/夜胶囊色块
+  ///
+  /// 对齐参考版 TinyColorModeSettingItem/ColorModePill 交互：胶囊内含
+  /// 日/夜两枚图标，点按胶囊切换编辑模式（面板内独立，与 App 当前模式
+  /// 无关）；圆形旋钮显示当前所选模式的背景色，点按旋钮弹色板，选定
+  /// 颜色写入对应模式的背景色字段（参考版选色即写 BgStr/BgStrNight）。
+  /// 内置主题钉死：胶囊与旋钮均不响应。
+  Widget _buildBgColorModeRow(
+    BuildContext context,
+    ReaderThemeStyle style, {
+    required bool capsuleIsNight,
+    required bool editable,
+    required VoidCallback onToggleMode,
+    required ValueChanged<Color> onPickColor,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final current = Color(
+      capsuleIsNight
+          ? style.effectiveNightBackgroundColor
+          : style.backgroundColor,
+    );
+    return Row(
+      children: <Widget>[
+        Expanded(child: Text(AppStrings.bgColor)),
+        GestureDetector(
+          key: const ValueKey('bg-config-mode-pill'),
+          onTap: editable ? onToggleMode : null,
           child: Container(
-            width: 32,
+            width: 64,
             height: 32,
             decoration: BoxDecoration(
-              color: current,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: colorScheme.outlineVariant),
+              color: colorScheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Stack(
+              children: <Widget>[
+                // 日/夜图标（不拦截手势：胶囊整体响应模式切换）
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: <Widget>[
+                        Icon(
+                          Icons.dark_mode_rounded,
+                          size: 16,
+                          color: !capsuleIsNight
+                              ? colorScheme.onSurface
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                        Icon(
+                          Icons.light_mode_rounded,
+                          size: 16,
+                          color: capsuleIsNight
+                              ? colorScheme.onSurface
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                // 颜色旋钮（参考版 tween 200ms 滑动）
+                AnimatedAlign(
+                  alignment: capsuleIsNight
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeInOut,
+                  child: GestureDetector(
+                    key: const ValueKey('bg-config-swatch'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: editable
+                        ? () => unawaited(
+                            _showThemeColorPicker(
+                              context,
+                              current,
+                              (color) => onPickColor(color),
+                            ),
+                          )
+                        : null,
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: current,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: colorScheme.outlineVariant),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1074,17 +1236,23 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     );
   }
 
-  /// 更新主题背景色：落盘（既有主题库链路）+ 当前主题即时应用到阅读页
+  /// 更新主题背景色（日/夜分字段）：落盘（既有主题库链路）+ 当前主题
+  /// 即时应用到阅读页
   ///
   /// 只动背景色，不触字号/行距/排版/字体——正文测量、分页与手势完全不受
   /// 影响；背景在正文层之下按色绘制（既有渲染链路），不参与布局。
   /// [theme] 须为最新内容（面板经 [_liveThemeById] 按 id 重读后传入，
-  /// 审查轮三第一项）；返回更新后的样式（内置主题原样返回）。
+  /// 审查轮三第一项）；[isNight] 决定写入夜间还是日间背景色字段
+  /// （参考版 TinyColorModeSettingItem 胶囊语义：选色即写当前模式字段）。
+  /// 返回更新后的样式（内置主题原样返回）。
   Future<ReaderThemeStyle> _updateThemeBackground(
     ReaderTheme theme,
-    Color color,
-  ) async {
-    final style = theme.style.copyWith(backgroundColor: color.toARGB32());
+    Color color, {
+    required bool isNight,
+  }) async {
+    final style = isNight
+        ? theme.style.copyWith(nightBackgroundColor: color.toARGB32())
+        : theme.style.copyWith(backgroundColor: color.toARGB32());
     final updated = await ref
         .read(readerThemeProvider.notifier)
         .updateThemeStyle(theme.id, style);
@@ -1093,26 +1261,35 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     return style;
   }
 
+  /// [深色状态栏图标] 更新主题状态栏图标设置（按胶囊当前模式写字段，
+  /// 参考版 withCurStatusIconDark 语义：写当前 App 模式的日/夜字段）
+  Future<ReaderThemeStyle> _updateThemeStatusIcon(
+    ReaderTheme theme, {
+    required bool isNight,
+    required bool dark,
+  }) async {
+    final style = isNight
+        ? theme.style.copyWith(darkStatusIconNight: dark)
+        : theme.style.copyWith(darkStatusIcon: dark);
+    final updated = await ref
+        .read(readerThemeProvider.notifier)
+        .updateThemeStyle(theme.id, style);
+    if (!updated || !mounted) return theme.style;
+    // 当前主题：阅读页经 readerThemeProvider 监听重设状态栏图标，
+    // 此处只需落盘 + 面板重建刷新开关值
+    return style;
+  }
+
   /// 若 [id] 正是当前主题，把新背景即时应用到阅读页
   ///
-  /// 落点与 [_applyTheme] 一致：命中既有预设色走「预设索引」链路，否则走
-  /// 「自定义背景」链路，保证背景 chip 选中态与实际背景一致。
+  /// [日夜双色背景] 落点与 [_applyTheme] 一致：走命名主题通道
+  /// （applyThemeBackground 按当前模式解析主题日/夜色并同步 chip 链路）。
   Future<void> _applyThemeBackgroundIfCurrent(
     String id,
     ReaderThemeStyle style,
   ) async {
     if (ref.read(readerThemeProvider).currentId != id) return;
-    final notifier = ref.read(readerNotifierProvider.notifier);
-    final presetIndex = style.presetBackgroundIndex(
-      ReaderBackground.presets.map((color) => color.toARGB32()),
-    );
-    if (presetIndex >= 0) {
-      notifier.updateBackgroundColor(ReaderBackground.presets[presetIndex]);
-    } else {
-      await notifier.updateCustomBackgroundColor(
-        Color(style.backgroundColor),
-      );
-    }
+    await ref.read(readerNotifierProvider.notifier).applyThemeBackground(style);
   }
 
   // ===== 选中集合操作 =====
@@ -1680,6 +1857,9 @@ class ReaderThemeGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final itemCount = themes.length + (showAddTile ? 1 : 0);
+    // [日夜双色背景] 网格卡预览按当前 App 日夜模式渲染背景/文字色
+    // （参考版 ThemeListContent 网格卡按模式渲染）
+    final isNight = Theme.of(context).brightness == Brightness.dark;
     return GridView.builder(
       controller: controller,
       padding: gridPadding,
@@ -1697,6 +1877,7 @@ class ReaderThemeGrid extends StatelessWidget {
             isCurrent: theme.id == currentId,
             manageMode: manageMode,
             checked: selectedIds.contains(theme.id),
+            isNight: isNight,
             onTap: () => onTap(theme),
             onLongPress: () => onLongPress(theme),
           ),
@@ -1707,6 +1888,11 @@ class ReaderThemeGrid extends StatelessWidget {
 }
 
 /// 网格主题卡：背景色 + 文字色样张 + 名称
+///
+/// [isNight]（[日夜双色背景]）：true 时样张按主题夜间取值渲染
+/// （背景 [ReaderThemeStyle.effectiveNightBackgroundColor]、文字
+/// [ReaderThemeStyle.effectiveNightTextColor]），对齐参考版网格卡
+/// 按当前模式渲染背景的行为。
 class ReaderThemeCard extends StatelessWidget {
   const ReaderThemeCard({
     super.key,
@@ -1714,6 +1900,7 @@ class ReaderThemeCard extends StatelessWidget {
     required this.isCurrent,
     required this.manageMode,
     required this.checked,
+    this.isNight = false,
     required this.onTap,
     required this.onLongPress,
   });
@@ -1722,13 +1909,25 @@ class ReaderThemeCard extends StatelessWidget {
   final bool isCurrent;
   final bool manageMode;
   final bool checked;
+  final bool isNight;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
-  /// 样张文字色：主题文字色优先，0=自动时按背景明暗取黑/白
+  /// 样张背景色：按当前模式取日/夜生效值（夜间未设置继承日间色）
+  Color get _background => Color(
+    isNight
+        ? theme.style.effectiveNightBackgroundColor
+        : theme.style.backgroundColor,
+  );
+
+  /// 样张文字色：主题文字色优先（夜间模式取夜文字色），0=自动时按
+  /// 背景明暗取黑/白
   Color get _foreground {
-    if (theme.style.textColor != 0) return Color(theme.style.textColor);
-    final background = Color(theme.style.backgroundColor);
+    final textColor = isNight
+        ? theme.style.effectiveNightTextColor
+        : theme.style.textColor;
+    if (textColor != 0) return Color(textColor);
+    final background = _background;
     return background.computeLuminance() > 0.5
         ? const Color(0xDD000000)
         : const Color(0xCCFFFFFF);
@@ -1737,7 +1936,7 @@ class ReaderThemeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final background = Color(theme.style.backgroundColor);
+    final background = _background;
     final borderColor = isCurrent
         ? colorScheme.primary
         : colorScheme.outlineVariant;
@@ -2025,8 +2224,10 @@ class ReaderThemeAddChip extends StatelessWidget {
                 color: colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
-              Text(AppStrings.newTheme,
-                  style: Theme.of(context).textTheme.labelLarge),
+              Text(
+                AppStrings.newTheme,
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
             ],
           ),
         ),

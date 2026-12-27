@@ -18,12 +18,15 @@ import '../providers/audio/audio_notifier.dart';
 import '../providers/bookmark/bookmark_notifier.dart';
 import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/privacy/privacy_notifier.dart';
+import '../models/reader_theme.dart';
 import '../providers/providers.dart';
 import '../providers/reader/reader_notifier.dart';
+import '../providers/reader/reader_theme_notifier.dart';
 import '../routes.dart';
 import '../services/headset_media_button_service.dart';
 import '../services/platform_bridge_service.dart';
 import '../services/privacy_record_alias_store.dart';
+import '../services/system_bar_service.dart';
 import '../utils/app_route_observer.dart';
 import '../utils/book_open_utils.dart';
 import '../widgets/reader/read_aloud_bar.dart';
@@ -126,6 +129,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// 离页兜底停止朗读不再触发 `Bad state: Cannot use "ref" after the widget
   /// was disposed`（会话停止语义不变，仅去掉异常日志）。
   late final AudioNotifier _audioNotifier;
+
+  /// [预下载批量] dispose 阶段不能读 ref：提前捕获阅读器 Notifier，
+  /// 离页取消在途批量预下载任务（对齐原版 releaseAndCancel →
+  /// cancelPreDownloadTask）
+  late final ReaderNotifier _readerNotifier;
 
   /// 最近一次构建时的当前书 URL（dispose 撤销授权用）
   String? _privateBookUrl;
@@ -312,6 +320,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _privacyNotifier = ref.read(privacyNotifierProvider.notifier);
     // [TTS P3 | 2026-11-11] 同理由：dispose 兜底停止朗读只使用该引用
     _audioNotifier = ref.read(audioNotifierProvider.notifier);
+    // [预下载批量] 同理由：dispose 取消在途批量预下载任务只使用该引用
+    _readerNotifier = ref.read(readerNotifierProvider.notifier);
     // F6：音量键翻页（对标 volumeKeyPage / volumeKeyPageOnPlay）
     // [设备验收 P1] Android 走原生 ReaderKeysBridge 捕获（不依赖
     // FlutterView 焦点）；桌面/iOS 无该通道，保留 HardwareKeyboard。
@@ -363,9 +373,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // 而非 initState：ModalRoute 依赖在此可用）；首帧后再同步一次，覆盖
     // 路由 isCurrent 尚未稳定的瞬间。_sync 内部按状态去重，不会重复 enable。
     _syncVolumeKeyCapture();
+    // [深色状态栏图标] 首次进入与日夜切换（Theme 依赖变化必触发本回调）
+    // 后按当前主题重设状态栏图标深浅
+    _syncReaderStatusBarIcon();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncVolumeKeyCapture();
     });
+  }
+
+  /// [深色状态栏图标] 按当前命名主题设置状态栏图标深浅（对齐参考版
+  /// ReadBookController 生效路径：工具栏隐藏时用当前模式的
+  /// `curStatusIconDark()`）
+  ///
+  /// 日取主题 `darkStatusIcon`、夜取 `darkStatusIconNight`（参考版
+  /// ReadBookConfig 默认 日=true/夜=false）；未应用命名主题时按默认
+  /// 日=深色图标/夜=浅色图标。经 [SystemBarService.readerStatusBarIconDark]
+  /// 覆盖由 SystemBarBinder 统一重应用，退出阅读页 dispose 置回 null
+  /// 恢复全局推算。
+  void _syncReaderStatusBarIcon() {
+    if (!mounted) return;
+    final isNight = Theme.of(context).brightness == Brightness.dark;
+    final brightness = isNight ? Brightness.dark : Brightness.light;
+    final style = ref.read(readerThemeProvider).currentTheme?.style;
+    SystemBarService.readerStatusBarIconDark.value =
+        style?.statusIconDarkFor(brightness) ?? !isNight;
   }
 
   @override
@@ -401,6 +432,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // 对标原版 ReadBookActivity 退出时 upSystemUiMode 还原）— Qoder
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(const []);
+    // [深色状态栏图标] 清除阅读页覆盖：SystemBarBinder 监听置回 null
+    // 即重应用全局推算的状态栏图标样式（防污染其它页面）
+    SystemBarService.readerStatusBarIconDark.value = null;
     // [批1b-1 审查回修 P1-2] 退出阅读器：取消超时定时器 + 清除保持亮屏
     // flag，恢复系统息屏策略（对齐参考版销毁路径
     // restoreActivityWindowState → keepScreenOn(originalKeepScreenOn)）—
@@ -417,6 +451,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     } catch (e) {
       // [设备验收 P1] 不再静默：记录原因，但不改变退出流程
       debugPrint('阅读器 dispose 停止朗读失败（忽略）：$e');
+    }
+    // [预下载批量] 退出阅读器：取消在途批量预下载任务（对齐原版
+    // ReadBook.releaseAndCancel → cancelPreDownloadTask；单章预取泵语义
+    // 不变）。用 initState 捕获的 Notifier（dispose 阶段 ref 已
+    // unmounted）；异常吞掉，退出流程不因清理失败中断。
+    try {
+      _readerNotifier.cancelPreDownloadBatch();
+    } catch (e) {
+      debugPrint('阅读器 dispose 取消预下载批量失败（忽略）：$e');
     }
     // [批9c] 离开文本阅读器撤销 EveryTime 目标授权（路由层 PrivateReadGate
     // 也会撤销，此处覆盖“gate 未被重建但阅读器被销毁”的边角路径）。
@@ -579,6 +622,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // [设备验收 P1] 配置落定后重算原生捕获（volumeKeyPage /
     // volumeKeyPageOnPlay 可能关闭捕获，交还系统音量）
     _syncVolumeKeyCapture();
+  }
+
+  /// [日夜双色背景 | shareLayout 修正] 按当前日夜模式取文字色：
+  /// shareLayout=true 时夜用 nightCustomTextColor（0 回落日值）、日用
+  /// customTextColor；shareLayout=false 时 customTextColor 已是当前模式
+  /// 桶值，直接返回。对齐参考版 ReadStyleResolver 的
+  /// textColor/textColorNight 按模式解析（与布局是否共用无关）
+  int _advTextColorForMode() {
+    final cfg = _advConfig;
+    if (!cfg.shareLayout || _layoutIsNight != true) {
+      return cfg.customTextColor;
+    }
+    final night = cfg.nightCustomTextColor;
+    return night != 0 ? night : cfg.customTextColor;
   }
 
   /// [设备验收 P1] 原生音量键捕获通道是否支持（Android 壳；桌面/iOS false）
@@ -1259,6 +1316,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _syncVolumeKeyCapture();
       }
     });
+    // [深色状态栏图标] 当前主题切换/主题内容变化（面板改图标开关、
+    // 恢复应用预设等）→ 按新内容重设状态栏图标深浅
+    ref.listen(readerThemeProvider, (_, _) {
+      _syncReaderStatusBarIcon();
+    });
     // [设备验收 P1] volumeKeyPage / 朗读时翻页开关变化 → 重算原生捕获
     ref.listen(
       readerAdvConfigProvider.select(
@@ -1449,7 +1511,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       textBold: _advConfig.textBold,
                       // [C3 斜体 | Qoder UI] 斜体透传（参考版行内面板开关）
                       italic: _advConfig.italic,
-                      customTextColor: _advConfig.customTextColor,
+                      // [日夜双色背景 | shareLayout 修正] 共用布局下按当前
+                      // 日夜模式取日/夜文字色（非共用时即当前桶值）
+                      customTextColor: _advTextColorForMode(),
                       mouseWheelPage: _advConfig.mouseWheelPage,
                       // [UI-fix v2.0.5 | 2026-08-10] 双页模式档位透传（对标原版
                       // doubleHorizontalPage 0-3 档）— Reasonix
@@ -1989,9 +2053,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
       if (!mounted) return;
       if (target == null) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(AppStrings.autoChangeSourceNoSource)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppStrings.autoChangeSourceNoSource)),
+        );
         return;
       }
       final updatedJson = await api.switchSource(
@@ -2031,11 +2095,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _autoSwitchAttempts = 0;
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
-        SnackBar(content: Text(AppStrings.autoChangeSourceFailed(errorMessage(e)))),
-      );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppStrings.autoChangeSourceFailed(errorMessage(e))),
+          ),
+        );
       }
     } finally {
       _autoSwitching = false;

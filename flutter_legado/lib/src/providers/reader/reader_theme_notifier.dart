@@ -151,6 +151,11 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     }
   }
 
+  /// 等待首次加载完成（对外只读入口：跨 Provider 同步点使用，如
+  /// `ReaderNotifier` 启动时解析「命名主题背景通道」需要主题库就绪，
+  /// 避免首帧拿不到当前主题而回落默认色）
+  Future<void> waitUntilLoaded() => _ensureLoaded();
+
   /// 等待首次加载完成（未完成则等待；加载被丢弃时等待重试后的加载）
   ///
   /// provider 重建/销毁后立即返回，不得再启动加载（否则会空转）。
@@ -239,7 +244,8 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     return finalName;
   }
 
-  /// 更新自建主题样式（背景样式配置面板：当前仅背景色可调）
+  /// 更新自建主题样式（背景样式配置面板：日/夜背景色、深色状态栏图标
+  /// 等字段可调；整份样式替换，未涉及字段原样保留）
   ///
   /// 内置主题不可改（返回 false，与重命名/删除的钉死规则一致）。
   /// 落盘沿用既有主题库持久化链路（SharedPreferences），无需新外部接口；

@@ -2900,18 +2900,24 @@ impl BookSourceFetcher for RealBookSourceFetcher {
     /// 真实实现：hint 注入 `@js:[{title: book.name, …}]` 类 chapterList
     /// 规则的 `book` 绑定（上游 BookChapterList.kt:196 `AnalyzeRule(book,
     /// bookSource)` 语义）；None 退化为无 hint 行为。
+    ///
+    /// `book_key`（换源已知目录页路径 book 变量对齐，2026-12-27）：书籍
+    /// meta 缓存键（换源流程 = 新源详情页 URL），命中时目录请求与分页请求
+    /// 注入 `book`；None/未命中不注入（见 trait 方法文档）。
     async fn get_chapters_with_vars_and_name_hint(
         &self,
         source: &BookSource,
         toc_url: &str,
         variables: &std::collections::HashMap<String, String>,
         book_name_hint: Option<&str>,
+        book_key: Option<&str>,
     ) -> LegadoResult<Vec<WebChapter>> {
         self.get_chapters_from_known_toc_and_vars_with_hint(
             source,
             toc_url,
             variables,
             book_name_hint,
+            book_key,
         )
         .await
     }
@@ -3396,7 +3402,9 @@ impl RealBookSourceFetcher {
         toc_url: &str,
         variables: &std::collections::HashMap<String, String>,
     ) -> LegadoResult<Vec<WebChapter>> {
-        self.get_chapters_from_known_toc_and_vars_with_hint(source, toc_url, variables, None)
+        // book_key 传 None：本入口无书籍身份入参（无法确认属于当前书）→
+        // `book` 不注入（既有守卫口径）
+        self.get_chapters_from_known_toc_and_vars_with_hint(source, toc_url, variables, None, None)
             .await
     }
 
@@ -3412,12 +3420,19 @@ impl RealBookSourceFetcher {
     /// WebBook.kt:346-352 顺序（get response → login check → parse；
     /// 旧详情路径均有此步，新路径此前缺失，`login_check_js="false"` 的
     /// 需登录源会错误地直接返回目录）。
+    ///
+    /// `book_key`（换源已知目录页路径 book 变量对齐，2026-12-27）：本书
+    /// meta 缓存键（换源流程 = 新源详情页 URL）。非空且缓存命中 → 目录
+    /// 请求与目录分页请求（串行/并发）的 bodyJs 及规则解析注入 `book`
+    /// （上游 BookChapterList.kt:196/74/104 分页 AnalyzeUrl 同传
+    /// ruleData=book）；None/空白/未命中 → 不注入（守卫口径不变）。
     async fn get_chapters_from_known_toc_and_vars_with_hint(
         &self,
         source: &BookSource,
         toc_url: &str,
         variables: &std::collections::HashMap<String, String>,
         book_name_hint: Option<&str>,
+        book_key: Option<&str>,
     ) -> LegadoResult<Vec<WebChapter>> {
         self.deps.rate_limiter.acquire(source).await;
         // 书山聚合等聚合源目录规则 `<js>` 脚本依赖 jsLib 函数（getServerHost
@@ -3426,6 +3441,13 @@ impl RealBookSourceFetcher {
         let t0 = std::time::Instant::now();
         // P2-2：None 时 trim 后为空串（= 原 `String::new()` 行为）
         let book_name = book_name_hint.map(str::trim).unwrap_or("").to_string();
+        // 审查修正（2026-12-27，换源已知目录页路径 book 变量对齐）：按
+        // book_key 查本书 meta——命中 → 目录请求/分页请求注入 `book`；
+        // None/空白/未命中 → 不注入（绝不注入别的书的信息，守卫口径）
+        let book_meta = book_key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .and_then(lookup_book_meta_by_book_url);
 
         // 目录 URL 可能是「url,{json}」带请求选项的格式（七猫四合一
         // qmGetUrl 生成 https://.../chapter/chapter-list?...,{...}）：必须
@@ -3435,9 +3457,9 @@ impl RealBookSourceFetcher {
             .map_err(|e| LegadoError::Internal(format!("tocUrl 解析失败: {e}")))?;
         // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
         // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
-        // 审查修正（2026-12-27）：bodyJs `book` 绑定传 None——本路径无
-        // bookUrl 入参，无法确认书籍信息属于当前这本书（见下方
-        // parse_chapters_from_toc_body 调用处 book_meta 注释，同口径）
+        // 审查修正（2026-12-27）：bodyJs `book` 绑定按 book_key 查得的本书
+        // meta 传入（上方 book_meta 计算处）——命中注入、None/未命中不注入
+        //（下方 parse_chapters_from_toc_body 调用处 book_meta 同口径）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_toc);
         let page = self
             .fetch_page(
@@ -3446,7 +3468,7 @@ impl RealBookSourceFetcher {
                 Some(source),
                 None,
                 None,
-                None,
+                book_meta.as_ref(),
             )
             .await?;
         let toc_final_url = page.final_url;
@@ -3470,17 +3492,17 @@ impl RealBookSourceFetcher {
             t0.elapsed()
         );
 
-        // P2-9 ②：本路径无 bookUrl 入参（调用方未传入 book 上下文）→
-        // book_meta 传 None：`book` 绑定回退既有 `{"name":…}` 字面量，
+        // P2-9 ② / 审查修正（2026-12-27，换源已知目录页路径 book 变量对齐）：
+        // book_meta 命中（调用方提供 book_key 且缓存查到）→ 目录规则解析与
+        // 目录分页请求（串行 fetch_toc_page_optional / 并发 body_js_book_binding）
+        // 注入 `book`；None/未命中 → `book` 绑定回退既有 `{"name":…}` 字面量，
         // 且不记录章节→book 映射（正文阶段该路径的 book 绑定走降级面）。
-        // 审查修正（2026-12-27）：目录页抓取请求的 bodyJs `book` 绑定同因
-        // 传 None（上方 fetch_page 调用）——无法确认书籍信息时不注入。
         self.parse_chapters_from_toc_body(
             source,
             toc_url,
             toc_body,
             &book_name,
-            None,
+            book_meta.as_ref(),
             js_lib_sanitized.as_deref(),
             t0,
             &toc_final_url,
@@ -12245,6 +12267,155 @@ mod tests {
         }
         if let Ok(mut map) = chapter_book_cache().lock() {
             map.remove(&(source_url, chapter_url));
+        }
+    }
+
+    /// 审查修正（2026-12-27，换源已知目录页路径 book 变量对齐）：「已知目录
+    /// 页」直抓路径在调用方传 `book_key` 且 meta 缓存命中时，目录请求与
+    /// 目录分页请求的 bodyJs 提供 `book` 变量（上游
+    /// ChangeBookSourceViewModel.loadBookToc → getChapterListAwait(source,
+    /// book)，BookChapterList.kt:196/74/104 分页 AnalyzeUrl 同传
+    /// ruleData=book）；book_key 为 None / 缓存未命中 → 不注入（「绝不注入
+    /// 别的书的信息」守卫口径不变）。
+    ///
+    /// 探针形态：每页 URL 带 `,{"bodyJs":…}` 选项，脚本把响应体改写为
+    /// JSON 目录——章节标题携带 `book.name|book.bookUrl`（book 不可见时
+    /// 退化 `no-book|none`，即负例断言面）；页 1 脚本同时产出 nextPage
+    /// 指向页 2（页 2 自带 bodyJs 选项），覆盖串行分页路径
+    /// （fetch_toc_page_optional 透传 book_meta）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_known_toc_path_provides_book_for_toc_and_pagination_requests() {
+        let _lock = crate::test_support::lock_global_store();
+        let pid = std::process::id();
+        let book_key = format!("https://r2-known-toc.example.com/b/{pid}");
+        let missing_key = format!("https://r2-known-toc.example.com/b/missing-{pid}");
+        // 播种本书 meta（与生产同键族：换源 seed_switch_book_meta /
+        // webbook_info 记录点 record_book_meta_from_info）
+        {
+            let mut map = book_meta_cache().lock().expect("meta 缓存锁");
+            map.insert(
+                book_key.clone(),
+                BookMeta {
+                    name: "换源书名".to_string(),
+                    author: "换源作者".to_string(),
+                    book_url: book_key.clone(),
+                    toc_url: String::new(),
+                    last_chapter: String::new(),
+                    variable: None,
+                },
+            );
+        }
+        let expected_title = format!("换源书名|{book_key}");
+        // 每页探针脚本片段（只用单引号——页 2 URL 需嵌入 JSON 选项，
+        // 由 serde_json 转义产出合法 JSON 字符串）
+        let probe_title =
+            "(typeof book==='object'&&book!==null?book.name+'|'+book.bookUrl:'no-book|none')";
+        // 组装一对「目录页 + 串行分页页」URL：base 定服务器、path 定页体
+        // 缓存键（负例换路径，防命中正例已缓存的分页页）
+        let build_toc_urls = |base: &str, path1: &str, path2: &str| -> String {
+            let p2 = format!("JSON.stringify({{rows:[{{title:{probe_title},url:'/c2'}}]}})");
+            let page2_url = format!(
+                "{base}{path2},{{\"bodyJs\":{}}}",
+                serde_json::to_string(&p2).expect("页 2 脚本 JSON 转义")
+            );
+            // nextPage 字面量用 JS 双引号（页 2 URL 含双引号 → 脚本源码
+            // 内转义），整段脚本再经 serde_json 转义为 bodyJs 选项值
+            let page2_in_js = page2_url.replace('"', "\\\"");
+            let p1 = format!(
+                "var u=\"{page2_in_js}\";JSON.stringify({{rows:[{{title:{probe_title},url:'/c1'}}],nextPage:u}})"
+            );
+            let opt1 = serde_json::to_string(&serde_json::json!({"bodyJs": p1}))
+                .expect("页 1 脚本 JSON 转义");
+            format!("{base}{path1},{opt1}")
+        };
+        // 正例/负例各用一台服务器：页体缓存按键含端口，隔离防串
+        let (port_pos, _seen_pos) = spawn_loopback_server("raw-body");
+        let (port_neg, _seen_neg) = spawn_loopback_server("raw-body");
+        let source = BookSource {
+            book_source_url: format!("https://r2-known-toc-src-{pid}.example.com"),
+            rule_toc: Some(legado_core::models::rule::TocRule {
+                chapter_list: Some("$.rows[*]".into()),
+                chapter_name: Some(".title".into()),
+                chapter_url: Some(".url".into()),
+                next_toc_url: Some("$.nextPage".into()),
+                ..Default::default()
+            }),
+            ..BookSource::default()
+        };
+        let fetcher = test_fetcher();
+        let vars = HashMap::new();
+
+        // ── 正例：book_key = 本书 → 目录页与串行分页页均读到 book ──
+        let base_pos = format!("http://127.0.0.1:{port_pos}");
+        let toc_pos = build_toc_urls(&base_pos, "/toc1", "/toc2");
+        let chapters = block_on(fetcher.get_chapters_with_vars_and_name_hint(
+            &source,
+            &toc_pos,
+            &vars,
+            None,
+            Some(&book_key),
+        ))
+        .expect("已知目录页路径（带 book_key）不应失败");
+        assert_eq!(chapters.len(), 2, "目录页 1 章 + 分页页 1 章: {chapters:?}");
+        assert_eq!(
+            chapters[0].title, expected_title,
+            "目录请求 bodyJs 应能读到 book（name|bookUrl）"
+        );
+        assert_eq!(
+            chapters[1].title, expected_title,
+            "目录分页请求 bodyJs 应同样能读到 book（串行路径透传 book_meta）"
+        );
+
+        // ── 负例①：book_key = None → 目录/分页请求均不注入 book ──
+        let base_neg = format!("http://127.0.0.1:{port_neg}");
+        let toc_neg = build_toc_urls(&base_neg, "/toc1", "/toc2");
+        let chapters_neg = block_on(
+            fetcher.get_chapters_with_vars_and_name_hint(&source, &toc_neg, &vars, None, None),
+        )
+        .expect("无 book_key 路径不应失败");
+        assert_eq!(
+            chapters_neg.len(),
+            2,
+            "book 不注入时章节仍保留: {chapters_neg:?}"
+        );
+        assert_eq!(
+            chapters_neg[0].title, "no-book|none",
+            "book_key=None 时目录请求 bodyJs 不应可见 book"
+        );
+        assert_eq!(
+            chapters_neg[1].title, "no-book|none",
+            "book_key=None 时分页请求 bodyJs 也不应可见 book"
+        );
+
+        // ── 负例②：book_key 提供但缓存未命中 → 同样不注入（宁缺勿错书）──
+        let toc_miss = build_toc_urls(&base_neg, "/toc1m", "/toc2m");
+        let chapters_miss = block_on(fetcher.get_chapters_with_vars_and_name_hint(
+            &source,
+            &toc_miss,
+            &vars,
+            None,
+            Some(&missing_key),
+        ))
+        .expect("缓存未命中路径不应失败");
+        assert_eq!(
+            chapters_miss.len(),
+            2,
+            "缓存未命中时章节仍保留: {chapters_miss:?}"
+        );
+        assert_eq!(
+            chapters_miss[0].title, "no-book|none",
+            "book_key 缓存未命中时目录请求 bodyJs 不应注入 book"
+        );
+        assert_eq!(
+            chapters_miss[1].title, "no-book|none",
+            "book_key 缓存未命中时分页请求 bodyJs 也不应注入 book"
+        );
+
+        // 测试卫生：移除播种 meta（防污染并行用例）
+        if let Ok(mut map) = book_meta_cache().lock() {
+            map.remove(&book_key);
+            map.remove(&missing_key);
         }
     }
 

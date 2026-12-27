@@ -7196,4 +7196,10 @@ class AppStrings {
   static String get volumeManagement => _get('卷管理', 'Volume Management');
   static String get expandAllVolumes => _get('展开所有卷', 'Expand All Volumes');
   static String get collapseAllVolumes => _get('折叠所有卷', 'Collapse All Volumes');
+
+  // ----- [阅读主题四项设置 | 2026-12-27] 长按背景样式配置面板文案
+  // （中文文案对齐参考版 values-zh-rCN strings.xml：dark_status_icon
+  // 「深色状态栏图标」；背景色行复用既有 bgColor「背景色」，日/夜胶囊
+  // 为纯图标切换无文字） -----
+  static String get darkStatusIcon => _get('深色状态栏图标', 'Dark status bar icon');
 }

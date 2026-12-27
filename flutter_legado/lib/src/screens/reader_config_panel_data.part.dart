@@ -54,6 +54,12 @@ class ReaderAdvancedConfig {
   bool shareLayout;
   int customTextColor;
 
+  // [日夜双色背景 | shareLayout 修正] 夜间文字色：shareLayout=true 时持久化
+  // 到独立夜槽键（日值仍走共用桶 + 旧键双写），阅读页按当前日夜模式取用；
+  // shareLayout=false 时本字段仅为加载时的夜桶值快照（供来回切换
+  // shareLayout 时继承夜色，持久化仍走日/夜桶机制）。0 = 跟随背景自动
+  int nightCustomTextColor;
+
   // [UI-fix v2.0.3 | 2026-08-06] 页面边距（对标原版 ReadBookConfig
   // paddingTop/paddingBottom/paddingLeft/paddingRight） — Qoder
   double pageMarginTop;
@@ -276,6 +282,7 @@ class ReaderAdvancedConfig {
     this.italic = false,
     this.shareLayout = false,
     this.customTextColor = 0,
+    this.nightCustomTextColor = 0,
     this.pageMarginTop = 24,
     this.pageMarginBottom = 24,
     this.pageMarginLeft = 20,
@@ -518,6 +525,22 @@ class ReaderAdvancedConfig {
     int layoutInt(String key, int def) =>
         prefs.getInt('$lp$key') ?? prefs.getInt('$_prefix$key') ?? def;
 
+    // [日夜双色背景 | shareLayout 修正] 夜间文字色：shareLayout=true 时读
+    // 夜槽键（缺失回落当前模式值，兼容修正前的共用布局存量数据）；
+    // shareLayout=false 时取夜桶值快照（仅供来回切换 shareLayout 时继承
+    // 夜色，持久化仍走日/夜桶机制）
+    final customText = layoutInt('custom_text_color', 0);
+    int nightText;
+    if (shareLayout) {
+      nightText = prefs.getInt('${_prefix}custom_text_color_night') ?? customText;
+    } else {
+      nightText =
+          prefs.getInt(
+            '${layoutPrefix(shareLayout: false, isNight: true)}custom_text_color',
+          ) ??
+          customText;
+    }
+
     double letterSpacingEm() {
       final raw = layoutDouble('letter_spacing', 0);
       return raw.clamp(-0.5, 1.0);
@@ -619,7 +642,13 @@ class ReaderAdvancedConfig {
       // [C3 斜体 | Qoder UI] 斜体（参考版行内面板开关；双基准补齐）
       italic: prefs.getBool('${_prefix}italic') ?? false,
       shareLayout: shareLayout,
-      customTextColor: prefs.getInt('${_prefix}custom_text_color') ?? 0,
+      // [日夜双色背景] 文字色随布局字段日夜分桶（与边距/字距同款
+      // 「桶优先、旧 reader_adv_ 键回落」迁移路径）：命名主题的日/夜
+      // 文字色分别写入各自桶，切换日夜模式经 reloadForNight 按桶重载，
+      // 对齐参考版 textColor/textColorNight 按模式解析的语义。共用布局
+      // 下夜值另存夜槽键（见上方 nightText），阅读页按当前模式取用
+      customTextColor: customText,
+      nightCustomTextColor: nightText,
       pageMarginTop: layoutDouble('margin_top', 24).clamp(0.0, 400.0),
       pageMarginBottom: layoutDouble('margin_bottom', 24).clamp(0.0, 400.0),
       pageMarginLeft: layoutDouble('margin_left', 20).clamp(0.0, 100.0),
@@ -865,7 +894,18 @@ class ReaderAdvancedConfig {
     await prefs.setInt('${lp}textBold', textBold);
     await prefs.setInt('textBold', textBold);
     await prefs.setBool('shareLayout', shareLayout);
+    // [日夜双色背景] 文字色写入当前日夜/共用桶（并对齐旧 reader_adv_
+    // 键，供未分桶的历史数据回落读取，与 textBold 同款双写）
+    await prefs.setInt('${lp}custom_text_color', customTextColor);
     await prefs.setInt('${_prefix}custom_text_color', customTextColor);
+    // [日夜双色背景 | shareLayout 修正] 共用布局：夜文字色另写独立夜槽键
+    // （日值仍按上文双写共用桶 + 旧键）；非共用时夜桶自有值，不写夜槽
+    if (shareLayout) {
+      await prefs.setInt(
+        '${_prefix}custom_text_color_night',
+        nightCustomTextColor,
+      );
+    }
     await prefs.setBool('volumeKeyPage', volumeKeyPage);
     await prefs.setBool('volumeKeyPageOnPlay', volumeKeyPageOnPlay);
     await prefs.setBool('keyPageOnLongPress', keyPageOnLongPress);
@@ -914,6 +954,13 @@ class ReaderAdvancedConfig {
     cfg.italic = style.italic;
     // 0 = 跟随背景自动，与界面自定义配色对话框的「自动」同一语义
     cfg.customTextColor = style.textColor;
+    // [日夜双色背景 | shareLayout 修正] 共用布局下夜文字色同样分别保存：
+    // 主题夜值（未设置继承日，含 0=自动）→ 夜槽键，阅读页按当前模式取用
+    // （对齐参考版 ReadStyleResolver：textColor/textColorNight 按模式解析，
+    // 与布局是否共用无关）；非共用布局夜桶自有值，无需处理
+    if (cfg.shareLayout) {
+      cfg.nightCustomTextColor = style.effectiveNightTextColor;
+    }
     cfg.pageMarginTop = style.marginTop;
     cfg.pageMarginBottom = style.marginBottom;
     cfg.pageMarginLeft = style.marginLeft;
@@ -1007,6 +1054,7 @@ class ReaderAdvancedConfig {
     italic: italic,
     shareLayout: shareLayout,
     customTextColor: customTextColor,
+    nightCustomTextColor: nightCustomTextColor,
     pageMarginTop: pageMarginTop,
     pageMarginBottom: pageMarginBottom,
     pageMarginLeft: pageMarginLeft,

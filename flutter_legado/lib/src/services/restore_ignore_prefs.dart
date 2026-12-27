@@ -181,6 +181,10 @@ class RestoreIgnorePrefs {
     // 应用预设」）：与主题库同属阅读界面偏好，随备份往返、随「忽略阅读
     // 配置」过滤。
     ReaderThemeService.builtinOverridesKey,
+    // [阅读主题四项设置 | 2026-12-27] 命名主题背景通道标志（键名=
+    // ReaderNotifier.followThemeBgKey；主题日/夜双色背景随备份往返，
+    // 勾选「忽略阅读配置」时恢复备份不覆盖本机标志）
+    'reader_bg_follow_theme',
     // [批1a 阅读设置页 | 2026-10-31] 阅读设置页读写键（键名=参考版
     // PreferKey / 原版字段名）：属阅读界面偏好，随「忽略阅读配置」
     // 开关一并过滤 — 全栈工程师

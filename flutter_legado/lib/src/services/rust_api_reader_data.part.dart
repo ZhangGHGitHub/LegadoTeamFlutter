@@ -276,6 +276,49 @@ mixin RustApiReaderData on RustApiDecode implements BookApi {
         ),
       );
 
+  /// 阅读器预下载批量正文获取（契约 §2.9，对齐原版 ReadBook.preDownloadBatch）
+  @override
+  Future<PreDownloadBatchOutcome> preDownloadContentBatch({
+    required String bookUrl,
+    required List<int> chapterIndexes,
+  }) async {
+    final json = await bridge.readerPreDownloadContentBatch(
+      bookUrl: bookUrl,
+      chapterIndexes: chapterIndexes,
+    );
+    return _parsePreDownloadBatchOutcome(json);
+  }
+
+  /// 解析 `preDownloadContentBatch` FFI 结果 JSON（camelCase：
+  /// supported/done/missing/cancelled；缺字段按 supported=false / 空列表 /
+  /// cancelled=false 兜底——对齐 chapterPayAction 缺字段兜底口径）
+  PreDownloadBatchOutcome _parsePreDownloadBatchOutcome(String json) {
+    final map = _decodeMap(json, 'preDownloadContentBatch');
+    List<int> intsOf(Object? value) {
+      if (value is! List) return const <int>[];
+      // 循环变量不叫 e：'$e' 形态会被 user_visible_error_interpolation_guard
+      // 守卫测试误判为异常对象插值
+      // 无法解析的元素直接丢弃（Rust 侧返回的始终是整数，此处仅防御——
+      // 丢弃优于误当第 0 章重复抓取）
+      return value
+          .map((item) => item is int ? item : int.tryParse('$item'))
+          .whereType<int>()
+          .toList();
+    }
+
+    return (
+      supported: map['supported'] == true,
+      done: intsOf(map['done']),
+      missing: intsOf(map['missing']),
+      cancelled: map['cancelled'] == true,
+    );
+  }
+
+  /// 取消指定书籍的阅读器预下载批量任务（换书/退出阅读器调用）
+  @override
+  Future<bool> cancelPreDownloadContentBatch(String bookUrl) =>
+      bridge.readerPreDownloadContentBatchCancel(bookUrl: bookUrl);
+
   /// 从网络获取章节正文（带 DB 缓存）
   @override
   Future<String> fetchChapterContent(
@@ -526,10 +569,8 @@ mixin RustApiReaderData on RustApiDecode implements BookApi {
   Future<bool> txtTocRuleDelete(int id) => bridge.txtTocRuleDelete(id: id);
 
   @override
-  Future<bool> txtTocRuleSetEnabled({
-    required int id,
-    required bool enabled,
-  }) => bridge.txtTocRuleSetEnabled(id: id, enabled: enabled);
+  Future<bool> txtTocRuleSetEnabled({required int id, required bool enabled}) =>
+      bridge.txtTocRuleSetEnabled(id: id, enabled: enabled);
 
   @override
   Future<int> txtTocRuleReorder(String idsJson) =>
@@ -586,7 +627,8 @@ mixin RustApiReaderData on RustApiDecode implements BookApi {
     final filePath = '$dirPath${Platform.pathSeparator}$fileName';
     // 未显式传入时回落到本机密码；空串视同未设置（Rust 侧也会判空）
     final effectivePassword =
-        password ?? await SettingsService().getStringPref(PrefKeys.localPassword);
+        password ??
+        await SettingsService().getStringPref(PrefKeys.localPassword);
     return bridge.backupCreate(
       path: filePath,
       password: effectivePassword.isEmpty ? null : effectivePassword,

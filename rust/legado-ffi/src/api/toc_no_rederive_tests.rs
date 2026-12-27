@@ -304,12 +304,15 @@ async fn known_toc_js_chapter_list_reads_book_name_hint() {
     let vars = HashMap::new();
 
     // hint 存在：章节标题 = 详情步解析出的书名
+    // （book_key 传 None：本用例只测 hint 注入，书籍 meta 注入见 fetcher
+    // 已知目录页路径 book 变量测试）
     let chapters = fetcher
         .get_chapters_with_vars_and_name_hint(
             &source,
             &format!("{base}/all-chapter"),
             &vars,
             Some("测试书名"),
+            None,
         )
         .await
         .expect("hint 路径不应失败");
@@ -320,7 +323,13 @@ async fn known_toc_js_chapter_list_reads_book_name_hint() {
     // hint 为 None：维持既有行为（book.name 为空 → 标题退化「无标题」，
     // URL 非空故章节保留）——默认 trait 实现与旧路径行为不变
     let chapters = fetcher
-        .get_chapters_with_vars_and_name_hint(&source, &format!("{base}/all-chapter"), &vars, None)
+        .get_chapters_with_vars_and_name_hint(
+            &source,
+            &format!("{base}/all-chapter"),
+            &vars,
+            None,
+            None,
+        )
         .await
         .expect("无 hint 路径不应失败");
     assert_eq!(chapters.len(), 1, "无 hint 时章节保留: {chapters:?}");

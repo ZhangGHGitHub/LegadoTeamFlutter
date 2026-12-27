@@ -24,6 +24,17 @@ class SystemBarService {
   /// 原版 status_bar_bag（非沉浸式 + fullScreen 时的状态栏底色）
   static const Color statusBarBag = Color(0x19000000);
 
+  /// [日夜双色背景/深色状态栏图标] 阅读页状态栏图标深浅临时覆盖：
+  /// true = 深色图标（配浅色背景）、false = 浅色图标、null = 无覆盖
+  /// （按全局 appBar 亮度推算）。
+  ///
+  /// 阅读页按当前命名主题的 `darkStatusIcon`/`darkStatusIconNight`
+  /// （对齐参考版 `ReadBookController` 生效路径 `curStatusIconDark()`）
+  /// 置位；[SystemBarBinder] 监听本通知器重应用全局样式，阅读页退出时
+  /// 置回 null 即恢复全局推算值。
+  static final ValueNotifier<bool?> readerStatusBarIconDark =
+      ValueNotifier<bool?>(null);
+
   /// 按当前主题与偏好应用系统栏样式
   static Future<void> apply({
     required bool transparentStatusBar,
@@ -31,11 +42,16 @@ class SystemBarService {
     required Color appBarColor,
     required Color navigationBarColor,
   }) async {
+    // 变量名沿用历史语义：appBar 为浅色 → 图标用深色
     final lightStatusBarIcons =
         ThemeData.estimateBrightnessForColor(appBarColor) == Brightness.light;
 
-    final statusBarColor =
-        transparentStatusBar ? Colors.transparent : statusBarBag;
+    // 阅读页覆盖优先（深色状态栏图标设置）
+    final iconDark = readerStatusBarIconDark.value ?? lightStatusBarIcons;
+
+    final statusBarColor = transparentStatusBar
+        ? Colors.transparent
+        : statusBarBag;
 
     final navBarColor = immNavigationBar
         ? navigationBarColor
@@ -57,13 +73,12 @@ class SystemBarService {
 
     final overlayStyle = SystemUiOverlayStyle(
       statusBarColor: statusBarColor,
-      statusBarIconBrightness:
-          lightStatusBarIcons ? Brightness.dark : Brightness.light,
-      statusBarBrightness:
-          lightStatusBarIcons ? Brightness.light : Brightness.dark,
+      statusBarIconBrightness: iconDark ? Brightness.dark : Brightness.light,
+      statusBarBrightness: iconDark ? Brightness.light : Brightness.dark,
       systemNavigationBarColor: navBarColor,
-      systemNavigationBarIconBrightness:
-          lightNavIcons ? Brightness.dark : Brightness.light,
+      systemNavigationBarIconBrightness: lightNavIcons
+          ? Brightness.dark
+          : Brightness.light,
       systemNavigationBarContrastEnforced: false,
     );
 

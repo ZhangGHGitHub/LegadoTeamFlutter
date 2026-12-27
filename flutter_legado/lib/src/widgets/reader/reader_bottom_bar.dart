@@ -259,11 +259,17 @@ class _ReaderBottomBarState extends ConsumerState<ReaderBottomBar>
                           .toggleDayNight(isNight: isNight),
                     );
                     // 同步阅读页预设背景，贴近原版日/夜配置桶切换观感
-                    notifier.updateBackgroundColor(
-                      isNight
-                          ? ReaderBackground.white
-                          : ReaderBackground.dark,
-                    );
+                    // [日夜双色背景] 命名主题背景通道置位时：日/夜背景由
+                    // 主题双色按模式解析（参考版 ReadStyleResolver 语义，
+                    // 模式切换经 ReaderNotifier 监听重解析），不再用
+                    // 白/深预设覆盖主题背景
+                    if (!notifier.isFollowingThemeBackground) {
+                      notifier.updateBackgroundColor(
+                        isNight
+                            ? ReaderBackground.white
+                            : ReaderBackground.dark,
+                      );
+                    }
                   },
                   child: Icon(
                     Theme.of(context).brightness == Brightness.dark

@@ -43,6 +43,8 @@ pub mod js_source_config_api;
 pub mod log_api;
 pub mod net_api;
 pub mod pay_action_api;
+/// 阅读器预下载批量正文获取（契约 §2.9，对齐原版 ReadBook.preDownloadBatch）
+pub mod pre_download_api;
 pub mod pre_update;
 /// [批9a | 2026-11-09] 隐私密码与私密标记数据层（契约 §2.53）
 pub mod privacy_api;

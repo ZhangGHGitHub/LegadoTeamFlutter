@@ -934,7 +934,12 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
       ReaderNotifier notifier, ReaderState state) {
     final effectiveAdv =
         adv ?? ref.read(readerAdvConfigProvider) ?? ReaderAdvancedConfig();
-    var textColorValue = effectiveAdv.customTextColor;
+    // [日夜双色背景 | shareLayout 修正] 共用布局按当前日夜模式显示当前色
+    // （夜显示夜槽值，含 0=自动）；非共用时 customTextColor 已是当前桶值
+    final dialogIsNight = Theme.of(context).brightness == Brightness.dark;
+    var textColorValue = (effectiveAdv.shareLayout && dialogIsNight)
+        ? effectiveAdv.nightCustomTextColor
+        : effectiveAdv.customTextColor;
     var bgColorValue = state.backgroundColor.toARGB32();
     showDialog<void>(
       context: context,
@@ -957,6 +962,9 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
                     _autoTextChip(dialogContext, textColorValue == 0, () {
                       setDialogState(() => textColorValue = 0);
                       final cfg = effectiveAdv.copy()..customTextColor = 0;
+                      // 共用布局：手动选色同时写日/夜两值（共用语义：日夜
+                      // 均生效）；非共用持久化走日/夜桶，不动夜值快照
+                      if (cfg.shareLayout) cfg.nightCustomTextColor = 0;
                       _commitAdv(cfg);
                     }),
                     for (final c in _palette)
@@ -969,6 +977,11 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
                               () => textColorValue = c.toARGB32());
                           final cfg = effectiveAdv.copy()
                             ..customTextColor = c.toARGB32();
+                          // 共用布局：手动选色同时写日/夜两值（与「自动」
+                          // chip 同款语义）
+                          if (cfg.shareLayout) {
+                            cfg.nightCustomTextColor = c.toARGB32();
+                          }
                           _commitAdv(cfg);
                         },
                       ),

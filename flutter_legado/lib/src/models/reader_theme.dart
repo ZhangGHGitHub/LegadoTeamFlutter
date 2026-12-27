@@ -11,19 +11,33 @@
 // 本模型只描述**主题快照**（不可变值对象），不持有任何 Flutter Widget /
 // SharedPreferences 状态；持久化见 `services/reader_theme_service.dart`。
 //
+// 日夜双色（对齐参考版 ReadBookConfig 的 bgStr/bgStrNight +
+// textColor/textColorNight 成套字段）：[backgroundColor]/[textColor] 为
+// 日间取值，[nightBackgroundColor]/[nightTextColor] 为夜间取值；夜间字段
+// 为 null = 未设置，生效值继承日间（旧主题迁移语义：显示效果与单色时代
+// 完全一致，见 `ReaderThemeStyleApply.effectiveNightBackgroundColor`）。
+//
 // 背景图说明：参考版 Config 支持 `bgType=2` 背景图，我方阅读页当前没有
 // 背景图能力（仅有背景色），故 `bgImage` 字段仅做导入/导出透传占位，
-// 应用主题时忽略（本批登记为未做项）。
+// 应用主题时忽略（本批登记为未做项）。后续实现背景图片/背景透明度时：
+// 图片按 [backgroundColor]/[nightBackgroundColor] 同款「日/夜成对」模式
+// 扩展（dayBgImage/nightBgImage + bgType/bgTypeNight，键名对齐参考版），
+// 透明度直接启用已预留的 [bgAlpha] 字段（0–100，默认 100，参考版
+// `ReadBookConfig.kt:548` 同语义），均无需推翻本结构。
 //
 // 编写：全栈工程师（批38） ｜ 2026-10-29
 import 'dart:convert';
+import 'dart:ui' show Brightness, Color;
 
 import 'package:flutter/foundation.dart' show immutable;
 
 import '../l10n/app_strings.dart';
 
 /// 阅读主题 JSON 结构版本（导入时只做提示，不强制拒绝高版本）
-const int kReaderThemeSchemaVersion = 1;
+///
+/// v2：新增夜间背景色/夜间文字色/深色状态栏图标（日夜成对）与背景透明度
+/// 预留字段；旧版本文件缺这些字段时按默认值回落（夜间色继承日间色）。
+const int kReaderThemeSchemaVersion = 2;
 
 /// 颜色编码为 `#AARRGGBB`（对齐参考版 Config 的 `#ffc0edc6` 形态）
 ///
@@ -76,7 +90,9 @@ class ReaderThemeStyle {
     this.fontSize = 20.0,
     this.lineHeight = 1.7,
     this.backgroundColor = 0xFFFFFFFF,
+    this.nightBackgroundColor,
     this.textColor = 0,
+    this.nightTextColor,
     this.fontFamily = '',
     this.titleFont = '',
     this.letterSpacing = 0.1,
@@ -89,6 +105,9 @@ class ReaderThemeStyle {
     this.textBold = 0,
     this.italic = false,
     this.bgImage = '',
+    this.bgAlpha = 100,
+    this.darkStatusIcon = true,
+    this.darkStatusIconNight = false,
   });
 
   /// 正文字号（对齐阅读页范围 5..50，默认 20）
@@ -97,11 +116,21 @@ class ReaderThemeStyle {
   /// 行高倍数（1.0..3.0，默认 1.7）
   final double lineHeight;
 
-  /// 背景色 ARGB（0xAARRGGBB）
+  /// 背景色 ARGB（0xAARRGGBB，日间；参考版 `bgStr`）
   final int backgroundColor;
 
-  /// 文字色 ARGB；0 = 跟随背景自动（`customTextColor` 语义）
+  /// 夜间背景色 ARGB；null = 未设置（生效值继承日间色，参考版 `bgStrNight`）
+  ///
+  /// 旧主题（单背景色时代）迁移语义：未设置即日夜同色，显示效果不变。
+  final int? nightBackgroundColor;
+
+  /// 文字色 ARGB；0 = 跟随背景自动（`customTextColor` 语义，参考版
+  /// `textColor`）
   final int textColor;
+
+  /// 夜间文字色 ARGB；null = 未设置（生效值继承日间文字色语义，参考版
+  /// `textColorNight`）
+  final int? nightTextColor;
 
   /// 正文字体 family（prefs `reader_font_family`，空=系统默认）
   final String fontFamily;
@@ -129,8 +158,23 @@ class ReaderThemeStyle {
   /// 正文斜体（参考版行内字体面板开关）
   final bool italic;
 
-  /// 背景图路径（预留：我方阅读页暂无背景图能力，仅导入/导出透传）
+  /// 背景图路径（预留：我方阅读页暂无背景图能力，仅导入/导出透传；
+  /// 后续背景图片能力按日/夜成对扩展，见文件头说明）
   final String bgImage;
+
+  /// 背景透明度（0–100，默认 100；参考版 `bgAlpha` 同语义同取值域）。
+  ///
+  /// 预留字段（背景透明度项未实现）：参考版/上游的 alpha 只作用于背景图
+  /// 层，我方暂无背景图能力，故本字段仅随主题保存/导出/导入往返，不参与
+  /// 渲染。
+  final int bgAlpha;
+
+  /// 日间状态栏图标是否深色（true = 深色图标配浅色背景；参考版
+  /// `darkStatusIcon`，默认 true）
+  final bool darkStatusIcon;
+
+  /// 夜间状态栏图标是否深色（参考版 `darkStatusIconNight`，默认 false）
+  final bool darkStatusIconNight;
 
   /// 归一化到阅读页可接受的取值区间（导入/历史脏数据统一收敛）
   ReaderThemeStyle normalized() {
@@ -138,7 +182,9 @@ class ReaderThemeStyle {
       fontSize: fontSize.clamp(5.0, 50.0),
       lineHeight: lineHeight.clamp(1.0, 3.0),
       backgroundColor: backgroundColor,
+      nightBackgroundColor: nightBackgroundColor,
       textColor: textColor,
+      nightTextColor: nightTextColor,
       fontFamily: fontFamily.trim(),
       titleFont: titleFont.trim(),
       letterSpacing: letterSpacing.clamp(-0.5, 1.0),
@@ -151,6 +197,9 @@ class ReaderThemeStyle {
       textBold: textBold.clamp(0, 2),
       italic: italic,
       bgImage: bgImage.trim(),
+      bgAlpha: bgAlpha.clamp(0, 100),
+      darkStatusIcon: darkStatusIcon,
+      darkStatusIconNight: darkStatusIconNight,
     );
   }
 
@@ -158,7 +207,9 @@ class ReaderThemeStyle {
     double? fontSize,
     double? lineHeight,
     int? backgroundColor,
+    int? nightBackgroundColor,
     int? textColor,
+    int? nightTextColor,
     String? fontFamily,
     String? titleFont,
     double? letterSpacing,
@@ -171,12 +222,17 @@ class ReaderThemeStyle {
     int? textBold,
     bool? italic,
     String? bgImage,
+    int? bgAlpha,
+    bool? darkStatusIcon,
+    bool? darkStatusIconNight,
   }) {
     return ReaderThemeStyle(
       fontSize: fontSize ?? this.fontSize,
       lineHeight: lineHeight ?? this.lineHeight,
       backgroundColor: backgroundColor ?? this.backgroundColor,
+      nightBackgroundColor: nightBackgroundColor ?? this.nightBackgroundColor,
       textColor: textColor ?? this.textColor,
+      nightTextColor: nightTextColor ?? this.nightTextColor,
       fontFamily: fontFamily ?? this.fontFamily,
       titleFont: titleFont ?? this.titleFont,
       letterSpacing: letterSpacing ?? this.letterSpacing,
@@ -189,6 +245,9 @@ class ReaderThemeStyle {
       textBold: textBold ?? this.textBold,
       italic: italic ?? this.italic,
       bgImage: bgImage ?? this.bgImage,
+      bgAlpha: bgAlpha ?? this.bgAlpha,
+      darkStatusIcon: darkStatusIcon ?? this.darkStatusIcon,
+      darkStatusIconNight: darkStatusIconNight ?? this.darkStatusIconNight,
     );
   }
 
@@ -196,8 +255,15 @@ class ReaderThemeStyle {
     'fontSize': fontSize,
     'lineHeight': lineHeight,
     'backgroundColor': encodeReaderThemeColor(backgroundColor),
+    // null = 未设置（生效值继承日间色），导出为 null 与 textColor 同形态
+    'nightBackgroundColor': nightBackgroundColor == null
+        ? null
+        : encodeReaderThemeColor(nightBackgroundColor!),
     // 0 = 自动，导出为 null（比 "0" 更不易被误读成黑色）
     'textColor': textColor == 0 ? null : encodeReaderThemeColor(textColor),
+    'nightTextColor': nightTextColor == null
+        ? null
+        : encodeReaderThemeColor(nightTextColor!),
     'fontFamily': fontFamily,
     'titleFont': titleFont,
     'letterSpacing': letterSpacing,
@@ -210,6 +276,9 @@ class ReaderThemeStyle {
     'textBold': textBold,
     'italic': italic,
     'bgImage': bgImage,
+    'bgAlpha': bgAlpha,
+    'darkStatusIcon': darkStatusIcon,
+    'darkStatusIconNight': darkStatusIconNight,
   };
 
   /// 解析样式；缺省字段取默认值，类型非法抛 [FormatException]
@@ -244,15 +313,24 @@ class ReaderThemeStyle {
     }
 
     final rawTextColor = json['textColor'];
+    final rawNightBg = json['nightBackgroundColor'];
+    final rawNightText = json['nightTextColor'];
     return ReaderThemeStyle(
       fontSize: readDouble('fontSize', 20.0),
       lineHeight: readDouble('lineHeight', 1.7),
       backgroundColor: decodeReaderThemeColor(
         json['backgroundColor'] ?? '#FFFFFFFF',
       ),
+      // 旧格式（v1，无夜间字段）：null = 未设置 → 生效值继承日间色
+      nightBackgroundColor: rawNightBg == null
+          ? null
+          : decodeReaderThemeColor(rawNightBg),
       textColor: rawTextColor == null
           ? 0
           : decodeReaderThemeColor(rawTextColor),
+      nightTextColor: rawNightText == null
+          ? null
+          : decodeReaderThemeColor(rawNightText),
       fontFamily: readString('fontFamily', ''),
       titleFont: readString('titleFont', ''),
       letterSpacing: readDouble('letterSpacing', 0.1),
@@ -265,6 +343,9 @@ class ReaderThemeStyle {
       textBold: readInt('textBold', 0),
       italic: readBool('italic', false),
       bgImage: readString('bgImage', ''),
+      bgAlpha: readInt('bgAlpha', 100),
+      darkStatusIcon: readBool('darkStatusIcon', true),
+      darkStatusIconNight: readBool('darkStatusIconNight', false),
     ).normalized();
   }
 
@@ -274,7 +355,9 @@ class ReaderThemeStyle {
         other.fontSize == fontSize &&
         other.lineHeight == lineHeight &&
         other.backgroundColor == backgroundColor &&
+        other.nightBackgroundColor == nightBackgroundColor &&
         other.textColor == textColor &&
+        other.nightTextColor == nightTextColor &&
         other.fontFamily == fontFamily &&
         other.titleFont == titleFont &&
         other.letterSpacing == letterSpacing &&
@@ -286,7 +369,10 @@ class ReaderThemeStyle {
         other.marginRight == marginRight &&
         other.textBold == textBold &&
         other.italic == italic &&
-        other.bgImage == bgImage;
+        other.bgImage == bgImage &&
+        other.bgAlpha == bgAlpha &&
+        other.darkStatusIcon == darkStatusIcon &&
+        other.darkStatusIconNight == darkStatusIconNight;
   }
 
   @override
@@ -294,7 +380,9 @@ class ReaderThemeStyle {
     fontSize,
     lineHeight,
     backgroundColor,
+    nightBackgroundColor,
     textColor,
+    nightTextColor,
     fontFamily,
     titleFont,
     letterSpacing,
@@ -307,11 +395,36 @@ class ReaderThemeStyle {
     textBold,
     italic,
     bgImage,
+    bgAlpha,
+    darkStatusIcon,
+    darkStatusIconNight,
   ]);
 }
 
 /// 主题样式应用辅助
 extension ReaderThemeStyleApply on ReaderThemeStyle {
+  /// 夜间背景色生效值：未设置（null）继承日间色（旧主题迁移语义，
+  /// 对齐参考版 `ReadStyleResolver.currentBackground` 按模式取
+  /// bgStr/bgStrNight——我方旧主题单色时代显示效果保持不变）
+  int get effectiveNightBackgroundColor =>
+      nightBackgroundColor ?? backgroundColor;
+
+  /// 夜间文字色生效值：未设置（null）继承日间文字色语义（含 0=自动）
+  int get effectiveNightTextColor => nightTextColor ?? textColor;
+
+  /// 当前日夜模式下生效的背景色（参考版 `currentBackground` 语义：
+  /// 日间取 [backgroundColor]、夜间取 [effectiveNightBackgroundColor]）
+  Color backgroundColorFor(Brightness brightness) => Color(
+    brightness == Brightness.dark
+        ? effectiveNightBackgroundColor
+        : backgroundColor,
+  );
+
+  /// 当前日夜模式下状态栏图标是否深色（参考版 `curStatusIconDark` 语义：
+  /// 日间 [darkStatusIcon] / 夜间 [darkStatusIconNight]）
+  bool statusIconDarkFor(Brightness brightness) =>
+      brightness == Brightness.dark ? darkStatusIconNight : darkStatusIcon;
+
   /// 背景色在给定预设色表中的下标（-1 = 不在预设内，按自定义背景处理）
   ///
   /// 应用主题时据此选择既有持久化链路：命中预设走 `reader_bg_color_index`，
@@ -437,9 +550,7 @@ class ReaderThemeCodec {
             if (item is Map)
               ReaderTheme.fromJson(Map<String, dynamic>.from(item))
             else
-              throw FormatException(
-                AppStrings.readerThemeListNonObjectEntry,
-              ),
+              throw FormatException(AppStrings.readerThemeListNonObjectEntry),
         ];
       case final Map<String, dynamic> map:
         return <ReaderTheme>[ReaderTheme.fromJson(map)];
@@ -497,8 +608,9 @@ class ReaderThemeCodec {
 /// 因此必须避免重名（名称是用户唯一可辨识的标识）。
 String uniqueReaderThemeName(String base, Iterable<String> existingNames) {
   final trimmed = base.trim();
-  final normalized =
-      trimmed.isEmpty ? AppStrings.readerThemeDefaultName : trimmed;
+  final normalized = trimmed.isEmpty
+      ? AppStrings.readerThemeDefaultName
+      : trimmed;
   final names = existingNames.toSet();
   if (!names.contains(normalized)) return normalized;
   var index = 2;
@@ -510,11 +622,17 @@ String uniqueReaderThemeName(String base, Iterable<String> existingNames) {
 
 /// 内置主题（对齐参考版 `readConfig.json` 的 5 份预设色）
 ///
-/// 取值说明：
+/// 取值说明（日/夜取值逐份对照参考版 `assets/defaultData/readConfig.json`，
+/// 含 `bgStrNight/textColorNight/darkStatusIcon/darkStatusIconNight`）：
 /// - 微信读书：背景 `#ffc0edc6`、文字 `#ff0b0b0b`、字号 24、
-///   参考版 `lineSpacingExtra=10`（≈1.42 倍行距）、边距 5/4/22/22
+///   参考版 `lineSpacingExtra=10`（≈1.42 倍行距）、边距 5/4/22/22；
+///   夜间背景 `#000000`、夜间文字 `#ADADAD`
 /// - 预设1..4：背景 `#FFFFFF / #DDC090 / #C2D8AA / #DBB8E2`，
-///   文字 `#000000 / #3E3422 / #596C44 / #68516C`
+///   文字 `#000000 / #3E3422 / #596C44 / #68516C`；
+///   夜间背景 `#000000 / #3C3F43 / #3C3F43 / #3C3F43`，
+///   夜间文字 `#FFFFFF / #DCDFE1 / #88C16F / #F6AEAE`；
+///   深色状态栏图标 日/夜：预设1/2 `true/false`、预设3/4 `false/false`
+///   （微信读书取默认 `true/false`，与参考版 JSON 一致）
 /// - 未内置参考版第 6 份「预设5（#ABCEE0）」：参考版仅前 5 份钉死，
 ///   预设5 属可变的自建位，本批按「自建主题可删」语义留给用户导入/新建
 const List<ReaderTheme> kBuiltInReaderThemes = <ReaderTheme>[
@@ -526,7 +644,9 @@ const List<ReaderTheme> kBuiltInReaderThemes = <ReaderTheme>[
       fontSize: 24.0,
       lineHeight: 1.42,
       backgroundColor: 0xFFC0EDC6,
+      nightBackgroundColor: 0xFF000000,
       textColor: 0xFF0B0B0B,
+      nightTextColor: 0xFFADADAD,
       letterSpacing: 0.0,
       paragraphIndent: 2,
       marginTop: 5.0,
@@ -539,25 +659,47 @@ const List<ReaderTheme> kBuiltInReaderThemes = <ReaderTheme>[
     id: 'builtin-preset-1',
     name: AppStrings.readerThemeBuiltinPreset1,
     builtIn: true,
-    style: ReaderThemeStyle(backgroundColor: 0xFFFFFFFF, textColor: 0xFF000000),
+    style: ReaderThemeStyle(
+      backgroundColor: 0xFFFFFFFF,
+      nightBackgroundColor: 0xFF000000,
+      textColor: 0xFF000000,
+      nightTextColor: 0xFFFFFFFF,
+    ),
   ),
   ReaderTheme(
     id: 'builtin-preset-2',
     name: AppStrings.readerThemeBuiltinPreset2,
     builtIn: true,
-    style: ReaderThemeStyle(backgroundColor: 0xFFDDC090, textColor: 0xFF3E3422),
+    style: ReaderThemeStyle(
+      backgroundColor: 0xFFDDC090,
+      nightBackgroundColor: 0xFF3C3F43,
+      textColor: 0xFF3E3422,
+      nightTextColor: 0xFFDCDFE1,
+    ),
   ),
   ReaderTheme(
     id: 'builtin-preset-3',
     name: AppStrings.readerThemeBuiltinPreset3,
     builtIn: true,
-    style: ReaderThemeStyle(backgroundColor: 0xFFC2D8AA, textColor: 0xFF596C44),
+    style: ReaderThemeStyle(
+      backgroundColor: 0xFFC2D8AA,
+      nightBackgroundColor: 0xFF3C3F43,
+      textColor: 0xFF596C44,
+      nightTextColor: 0xFF88C16F,
+      darkStatusIcon: false,
+    ),
   ),
   ReaderTheme(
     id: 'builtin-preset-4',
     name: AppStrings.readerThemeBuiltinPreset4,
     builtIn: true,
-    style: ReaderThemeStyle(backgroundColor: 0xFFDBB8E2, textColor: 0xFF68516C),
+    style: ReaderThemeStyle(
+      backgroundColor: 0xFFDBB8E2,
+      nightBackgroundColor: 0xFF3C3F43,
+      textColor: 0xFF68516C,
+      nightTextColor: 0xFFF6AEAE,
+      darkStatusIcon: false,
+    ),
   ),
 ];
 

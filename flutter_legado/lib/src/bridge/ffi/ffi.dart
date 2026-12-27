@@ -689,6 +689,35 @@ Future<String> readerFetchContent({
   sourceUrl: sourceUrl,
 );
 
+/// 阅读器预下载批量正文获取（API_CONTRACT §2.9，对齐原版
+/// `ReadBook.preDownloadBatch`，ReadBook.kt:1909-1937）
+///
+/// `chapter_indexes` 为 Dart 侧会话级门控（去重/在途/失败 ≥3 门）后的
+/// 候选章索引（升序去重由 Rust 侧兜底）。书源不支持批量 →
+/// `supported=false`（Dart 侧回退单章路径）；支持 → 卷章/缓存已有/
+/// 不在 DB 的章入 `done`，其余按 `content_batch_size()` 分批复用
+/// §2.43.3 批量执行体抓取并直写章节缓存，脚本未保存章入 `missing`
+/// （Dart 侧单章泵回退）。同书新调用先取消旧任务（对齐原版
+/// `preDownloadTask?.cancel()`）；取消后终态 `cancelled=true`。
+/// 返回 JSON：`{supported, done, missing, cancelled}`。
+///
+/// 阻塞线程池执行（非阻塞 FFI，不阻塞 Dart 主 isolate）：链路内部
+/// 含 `runtime::block_on`，与缓存下载 worker 同模型。
+Future<String> readerPreDownloadContentBatch({
+  required String bookUrl,
+  required List<int> chapterIndexes,
+}) => RustLib.instance.api.crateFfiFfiReaderPreDownloadContentBatch(
+  bookUrl: bookUrl,
+  chapterIndexes: chapterIndexes,
+);
+
+/// 取消指定书籍的阅读器预下载批量任务（换书 / 退出阅读器调用；
+/// 对齐原版 `ReadBook.cancelPreDownloadTask()`）。返回是否存在在途任务。
+Future<bool> readerPreDownloadContentBatchCancel({required String bookUrl}) =>
+    RustLib.instance.api.crateFfiFfiReaderPreDownloadContentBatchCancel(
+      bookUrl: bookUrl,
+    );
+
 /// 设置阅读器繁简转换类型并持久化（0=不转换 / 1=繁转简 t2s / 2=简转繁 s2t）
 ///
 /// 语义对齐 Kotlin `AppConfig.chineseConverterType`；非法取值归一为 0。

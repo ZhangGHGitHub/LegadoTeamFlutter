@@ -7,6 +7,25 @@ import '../models/models.dart';
 /// [BookApi.putReadRecord] 返回 `false`。
 const int readRecordSkippedSentinel = -1;
 
+/// 阅读器预下载批量正文获取结果（契约 §2.9 `preDownloadContentBatch`，
+/// 对齐原版 `ReadBook.preDownloadBatch`）
+///
+/// - `supported=false`：书源不支持批量（或书籍/书源缺失）——调用方回退
+///   单章路径（行为与接入批量前一致）；
+/// - `done`：无需进一步处理的章（批量已保存 / 卷章 / 缓存已有 / 不在 DB）；
+/// - `missing`：需单章回退的章（可批量但脚本未保存，含批量执行失败/
+///   panic、批内不足 2 章）；
+/// - `cancelled=true`：任务被取消/被同书新触发取代——调用方丢弃整个结果。
+///
+/// record 类型的命名别名（Dart typedef）：签名较长，别名保持方法声明
+/// 单行可读（契约测试解析器按单行识别方法声明）。
+typedef PreDownloadBatchOutcome = ({
+  bool supported,
+  List<int> done,
+  List<int> missing,
+  bool cancelled,
+});
+
 /// 批量删除结果（批35b P3-5）
 ///
 /// UI 用 [deleted]（实际删除数）展示成功提示，而非选中数：[missing] 为
@@ -781,6 +800,25 @@ abstract class BookApi {
   /// 始终返回纯正文字符串，不返回 JSON 元数据。
   Future<String> getChapterContentFull(String bookUrl, int chapterIndex);
 
+  /// 阅读器预下载批量正文获取（契约 §2.9，对齐原版 `ReadBook.preDownloadBatch`）
+  ///
+  /// [chapterIndexes] 为 Dart 侧会话级门控（去重/在途/失败 ≥3 门）后的候选
+  /// 章索引。书源不支持批量（或书籍/书源缺失）→ `supported=false`（调用方
+  /// 回退单章路径，行为与接入批量前一致）；支持 → 卷章/缓存已有/不在 DB 的
+  /// 章入 `done`（无需进一步处理），其余章按书源 `maxBatchSize` 分批抓取并
+  /// 直写章节缓存，脚本未保存章（含批量执行失败/panic、批内不足 2 章）入
+  /// `missing`（调用方单章泵逐章回退）。同书新调用先取消旧任务（对齐原版
+  /// `preDownloadTask?.cancel()`）；取消后终态 `cancelled=true`，调用方应
+  /// 丢弃整个结果。
+  Future<PreDownloadBatchOutcome> preDownloadContentBatch({
+    required String bookUrl,
+    required List<int> chapterIndexes,
+  });
+
+  /// 取消指定书籍的阅读器预下载批量任务（换书/退出阅读器调用；对齐原版
+  /// `ReadBook.cancelPreDownloadTask()`）。返回是否存在在途任务。
+  Future<bool> cancelPreDownloadContentBatch(String bookUrl);
+
   /// 从网络获取章节正文
   Future<String> fetchChapterContent(
     String bookUrl,
@@ -1368,10 +1406,7 @@ abstract class BookApi {
   /// 返回**裸 JSON 数组**（非包装对象），按 `updatedAt DESC`、排除 `status=3`
   /// （DELETED）。`limit` 默认 50，`<=0` 取默认、`>500` 截断到 500。
   /// 数据源为本地表（用户手动录入），书源规则不参与。
-  Future<String> getBookCharacters({
-    required String bookUrl,
-    int limit = 50,
-  });
+  Future<String> getBookCharacters({required String bookUrl, int limit = 50});
 
   /// 保存角色卡（新建或更新），返回落库后的完整 JSON
   ///

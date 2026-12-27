@@ -23,11 +23,15 @@ class _SystemBarBinderState extends ConsumerState<SystemBarBinder>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // [深色状态栏图标] 阅读页临时覆盖（主题 darkStatusIcon*）变化时
+    // 重应用全局样式；阅读页退出置回 null 即恢复全局推算值
+    SystemBarService.readerStatusBarIconDark.addListener(_apply);
     WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
   }
 
   @override
   void dispose() {
+    SystemBarService.readerStatusBarIconDark.removeListener(_apply);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -45,8 +49,8 @@ class _SystemBarBinderState extends ConsumerState<SystemBarBinder>
     final theme = Theme.of(context);
     final appBarColor =
         theme.appBarTheme.backgroundColor ?? theme.colorScheme.surface;
-    final navBarColor = theme.navigationBarTheme.backgroundColor ??
-        theme.colorScheme.surface;
+    final navBarColor =
+        theme.navigationBarTheme.backgroundColor ?? theme.colorScheme.surface;
 
     SystemBarService.apply(
       transparentStatusBar: systemBar.transparentStatusBar,

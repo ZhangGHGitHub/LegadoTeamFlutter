@@ -449,6 +449,30 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
     return _applyMockReplaceRules(raw);
   }
 
+  /// 阅读器预下载批量正文获取（契约 §2.9，对齐原版 ReadBook.preDownloadBatch）
+  ///
+  /// Mock：恒返回 `supported=false`（done/missing 空、cancelled=false）——
+  /// Mock 模式的书籍数据无批量规则字段（Dart `ContentRule` 模型不解析
+  /// `contentBatch`/`maxBatchSize`，无法判定书源批量支持），与真实实现对
+  /// 「不支持批量的书源」的行为一致：调用方（阅读器预取）回退单章路径，
+  /// 逐章经 `getChapterContentFull` 落盘。
+  @override
+  Future<PreDownloadBatchOutcome> preDownloadContentBatch({
+    required String bookUrl,
+    required List<int> chapterIndexes,
+  }) async {
+    return (
+      supported: false,
+      done: const <int>[],
+      missing: const <int>[],
+      cancelled: false,
+    );
+  }
+
+  /// 取消指定书籍的阅读器预下载批量任务（Mock：无在途批量任务，恒 false）
+  @override
+  Future<bool> cancelPreDownloadContentBatch(String bookUrl) async => false;
+
   @override
   Future<String> fetchChapterContent(
     String bookUrl,
@@ -813,9 +837,9 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
         final bySerial = (a['serialNumber'] as int).compareTo(
           b['serialNumber'] as int,
         );
-        return bySerial != 0 ? bySerial : (a['id'] as int).compareTo(
-          b['id'] as int,
-        );
+        return bySerial != 0
+            ? bySerial
+            : (a['id'] as int).compareTo(b['id'] as int);
       });
     return ordered.map((r) => Map<String, dynamic>.from(r)).toList();
   }
@@ -940,9 +964,7 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
       final enable = e['enable'] is bool ? e['enable'] as bool : true;
       final example = e['example']?.toString();
       final replacement = (e['replacement'] ?? '').toString();
-      final existing = _txtTocRules
-          .where((r) => r['name'] == name)
-          .toList();
+      final existing = _txtTocRules.where((r) => r['name'] == name).toList();
       if (existing.isNotEmpty) {
         final row = existing.first;
         row['rule'] = rule;
@@ -1008,9 +1030,7 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
     final text = _decodeBackupText(bytes);
     final trimmed = text.trimLeft();
     if (!trimmed.startsWith('{')) {
-      throw const FormatException(
-        '不支持的备份格式：文件既不是原版 zip 备份，也不是本应用的 JSON 备份',
-      );
+      throw const FormatException('不支持的备份格式：文件既不是原版 zip 备份，也不是本应用的 JSON 备份');
     }
     final Object? decoded;
     try {
@@ -1179,15 +1199,10 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
   /// 返回 `mockRestoreSummary` 显式注入值或按 `ENC:` 配置计算的跳过计数。
   /// Mock 不支持原版 zip 备份恢复（见文件头已知偏差清单）。
   @override
-  Future<RestoreSummary> restore(
-    String backupPath, {
-    String? password,
-  }) async {
+  Future<RestoreSummary> restore(String backupPath, {String? password}) async {
     final bytes = await _readBackupBytes(backupPath);
     if (_isZipBackupBytes(bytes)) {
-      throw UnsupportedError(
-        'Mock 不支持原版 zip 备份恢复（仅支持本应用单文件 JSON 备份）',
-      );
+      throw UnsupportedError('Mock 不支持原版 zip 备份恢复（仅支持本应用单文件 JSON 备份）');
     }
     final map = _parseJsonBackup(bytes);
     await _ensureBooksLoaded();

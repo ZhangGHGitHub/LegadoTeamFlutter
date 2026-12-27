@@ -257,16 +257,29 @@ pub trait BookSourceFetcher: Send + Sync {
     /// `book.name`。「已知目录页」直抓路径不抓详情页，无 hint 时 `book`
     /// 绑定名位为空 → 此类规则标题退化。
     ///
-    /// 默认实现忽略 hint 退化为 [`Self::get_chapters_with_vars`]（Mock 等
-    /// 实现无需感知，既有签名不变）；真实实现覆盖以注入 hint。
+    /// `book_key`（换源已知目录页路径 book 变量对齐，2026-12-27）为本次目录
+    /// 所属书籍的 meta 缓存键（换源流程 = 新源详情页 URL）。原版
+    /// `ChangeBookSourceViewModel.loadBookToc` → `getChapterListAwait(source,
+    /// book)` 的目录/分页请求 AnalyzeUrl 同以 `ruleData = book` 构建
+    /// （BookChapterList.kt:196/74/104），`book` 完整可用；真实实现以
+    /// `book_key` 查 book meta 缓存，命中则目录请求与目录分页请求的 bodyJs
+    /// 及规则解析注入 `book`。**无法确认属于当前书时（None/空白/缓存未命中）
+    /// 不注入**——绝不注入别的书的信息。有稳定主键与取址点分离语义的调用方
+    /// 应改用 [`Self::get_chapters_with_book_key_and_vars`]。
+    ///
+    /// 默认实现忽略 hint 与 book_key 退化为 [`Self::get_chapters_with_vars`]
+    /// （Mock 等实现无需感知，既有签名不变）；真实实现覆盖以注入 hint 与
+    /// book 变量。
     async fn get_chapters_with_vars_and_name_hint(
         &self,
         source: &BookSource,
         toc_url: &str,
         variables: &std::collections::HashMap<String, String>,
         book_name_hint: Option<&str>,
+        book_key: Option<&str>,
     ) -> LegadoResult<Vec<WebChapter>> {
         let _ = book_name_hint;
+        let _ = book_key;
         self.get_chapters_with_vars(source, toc_url, variables)
             .await
     }
@@ -294,7 +307,10 @@ pub trait BookSourceFetcher: Send + Sync {
         variables: &std::collections::HashMap<String, String>,
     ) -> LegadoResult<Vec<WebChapter>> {
         let _ = known_toc_url;
-        self.get_chapters_with_vars_and_name_hint(source, book_url, variables, book_name_hint)
+        // book_key 传 None：本方法无独立书籍主键入参（历史语义 book_url 即
+        // 取址点）；需要主键/取址点分离语义的调用方走
+        // [`Self::get_chapters_with_book_key_and_vars`]
+        self.get_chapters_with_vars_and_name_hint(source, book_url, variables, book_name_hint, None)
             .await
     }
 

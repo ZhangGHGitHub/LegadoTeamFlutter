@@ -12,6 +12,8 @@ import '../../bridge/ffi.dart';
 import '../../constants/pref_keys.dart';
 import '../../l10n/app_strings.dart';
 import '../../models/models.dart';
+import '../../models/reader_theme.dart';
+import '../../services/book_api.dart';
 import '../../services/rust_api.dart';
 import '../../services/settings_service.dart';
 import '../../utils/error_message.dart';
@@ -19,6 +21,7 @@ import '../../widgets/paragraph_layout_engine.dart';
 import '../providers.dart';
 import '../theme/theme_notifier.dart';
 import 'reader_state.dart';
+import 'reader_theme_notifier.dart';
 
 export 'reader_state.dart';
 
@@ -105,6 +108,25 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   bool _useCustomBackground = false;
 
+  /// 命名主题背景通道键（prefs）：置位时阅读背景由当前命名主题的日/夜
+  /// 双色按当前日夜模式解析（参考版 `ReadStyleResolver.currentBackground`
+  /// 语义——背景恒来自当前样式配置的日/夜字段），不受「用户显式选择
+  /// 冻结」规则约束。
+  ///
+  /// 背景来源优先级：
+  /// 1. 主题通道置位且当前主题存在 → 主题日/夜色（随模式切换重解析）；
+  /// 2. 用户显式背景（自定义色/预设索引）→ 保留不变（主题通道置位期间
+  ///    的手动改色入口会清除本通道，见 [updateBackgroundColor] /
+  ///    [updateCustomBackgroundColor]）；
+  /// 3. 都未设置 → 主题默认：深色纯黑 0xFF000000 / 亮色白
+  ///    （[resolveReaderBackground]，纯黑模式不变）。
+  static const String followThemeBgKey = 'reader_bg_follow_theme';
+
+  /// 阅读背景是否跟随命名主题日/夜双色（见 [followThemeBgKey]）
+  bool get isFollowingThemeBackground => _followThemeBackground;
+
+  bool _followThemeBackground = false;
+
   @override
   ReaderState build() {
     // 延迟到 build() 返回后执行（state 初始化完成后才能访问）
@@ -120,6 +142,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
         // 先更新内存状态（触发本监听）后异步落盘，此刻读 prefs 是旧值
         unawaited(reapplyBackgroundForCurrentTheme(themeMode: next.themeMode));
       }
+    });
+    // [日夜双色背景] 主题库变化（首载完成/当前主题切换/删除）时，若主题
+    // 背景通道置位则按当前模式重解析背景：主题库异步加载晚于阅读器启动
+    // 时，首载完成即补一次解析（当前 id 从空变为有效 id 必触发）。
+    ref.listen(readerThemeProvider, (previous, next) {
+      if (!_followThemeBackground) return;
+      if (previous?.currentId == next.currentId) return;
+      unawaited(_applyThemedBackgroundNow());
     });
     return const ReaderState();
   }
@@ -155,19 +185,27 @@ class ReaderNotifier extends Notifier<ReaderState> {
     final prefs = await SharedPreferences.getInstance();
     // [批38b | P3-2] 自定义背景选中态以显式标志为准（见 useCustomBackground）
     _useCustomBackground = prefs.getBool('reader_bg_use_custom') ?? false;
+    // [日夜双色背景] 命名主题背景通道标志（应用命名主题时置位）
+    _followThemeBackground = prefs.getBool(followThemeBgKey) ?? false;
     Color? customBgColor;
     if (_useCustomBackground) {
       final custom = prefs.getInt('reader_custom_bg_color');
       if (custom != null) customBgColor = Color(custom);
     }
 
+    // [日夜双色背景] 主题通道置位：等主题库就绪后按当前模式取主题日/夜色
+    // （主题不存在/库为空时回落下方既有解析，行为与现状一致）
+    final themed = await _resolveThemedBackgroundOrNull();
+
     // [M1 深色态默认修复] 背景默认解析：显式自定义 > 显式预设索引 > 主题默认
     // （深色 → 夜间预设；亮色 → 白色原默认不变；用户显式选择一律保留）
-    final backgroundColor = resolveReaderBackground(
-      themeBrightness: await _effectiveThemeBrightness(),
-      storedBgIndex: bgIndex,
-      customBgColor: customBgColor,
-    );
+    final backgroundColor =
+        themed ??
+        resolveReaderBackground(
+          themeBrightness: await _effectiveThemeBrightness(),
+          storedBgIndex: bgIndex,
+          customBgColor: customBgColor,
+        );
 
     state = state.copyWith(
       fontSize: fontSize,
@@ -188,6 +226,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 由 build() 内 ref.listen(themeNotifierProvider) 在主题切换时调用
   /// （toggleDayNight 经 setThemeMode 同路）。
   Future<void> reapplyBackgroundForCurrentTheme({ThemeMode? themeMode}) async {
+    // [日夜双色背景] 主题通道置位：按新模式取主题日/夜色（参考版
+    // ReadStyleResolver.currentBackground 语义）；显式冻结规则不适用
+    // （主题应用时写入的 chip 链路值只是「上次解析结果」，不是用户手动
+    // 选择——手动选择入口会清除主题通道标志）。
+    if (_followThemeBackground) {
+      await _applyThemedBackgroundNow(themeMode: themeMode);
+      return;
+    }
     late SharedPreferences prefs;
     try {
       prefs = await SharedPreferences.getInstance();
@@ -209,6 +255,101 @@ class ReaderNotifier extends Notifier<ReaderState> {
     );
     if (resolved != state.backgroundColor) {
       state = state.copyWith(backgroundColor: resolved);
+    }
+  }
+
+  /// [日夜双色背景] 主题通道：按当前日夜模式解析当前命名主题的背景并应用
+  ///
+  /// 当前主题不存在（主题库未加载完成/当前主题被删除）时保持现状不动，
+  /// 等主题库监听（build() 内 readerThemeProvider）或下次应用主题补解析。
+  /// 解析结果同步写入既有 chip 链路（预设索引/自定义背景），保证背景
+  /// chip 选中态与实际背景一致。
+  Future<void> _applyThemedBackgroundNow({ThemeMode? themeMode}) async {
+    final theme = ref.read(readerThemeProvider).currentTheme;
+    if (theme == null) return;
+    final isNight =
+        (await _effectiveThemeBrightness(mode: themeMode)) == Brightness.dark;
+    _applyResolvedBackground(
+      theme.style.backgroundColorFor(
+        isNight ? Brightness.dark : Brightness.light,
+      ),
+    );
+  }
+
+  /// [日夜双色背景] 解析当前命名主题通道的背景色（未置位/主题不存在时
+  /// 返回 null，调用方回落既有解析链路）
+  Future<Color?> _resolveThemedBackgroundOrNull() async {
+    if (!_followThemeBackground) return null;
+    // 主题库异步加载可能晚于阅读器启动：等待就绪再解析，避免首帧回落
+    // 默认色造成日/夜颜色闪烁
+    await ref.read(readerThemeProvider.notifier).waitUntilLoaded();
+    final theme = ref.read(readerThemeProvider).currentTheme;
+    if (theme == null) return null;
+    final isNight = (await _effectiveThemeBrightness()) == Brightness.dark;
+    return theme.style.backgroundColorFor(
+      isNight ? Brightness.dark : Brightness.light,
+    );
+  }
+
+  /// [日夜双色背景] 应用已解析的背景色：更新状态 + 同步既有 chip 链路
+  /// （命中预设写索引、否则写自定义），不触碰主题通道标志
+  /// [followThemeBgKey]（手动改色入口负责清除）。
+  void _applyResolvedBackground(Color color) {
+    state = state.copyWith(backgroundColor: color);
+    final index = ReaderBackground.presets.indexOf(color);
+    if (index >= 0) {
+      _settings.setBgColorIndex(index);
+      _useCustomBackground = false;
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setBool('reader_bg_use_custom', false),
+        ),
+      );
+      _pushReadBookConfig();
+    } else {
+      _useCustomBackground = true;
+      unawaited(
+        SharedPreferences.getInstance().then((p) async {
+          await p.setInt('reader_custom_bg_color', color.toARGB32());
+          await p.setBool('reader_bg_use_custom', true);
+        }),
+      );
+    }
+  }
+
+  /// [日夜双色背景] 应用命名主题背景（主题页应用主题/面板改色共用入口）：
+  /// 置位主题通道并按当前日夜模式取主题日/夜色应用。
+  ///
+  /// 对齐参考版：背景恒来自当前样式配置的日/夜字段
+  /// （`ReadStyleResolver.withCurrentBackground` / `currentBackground`）。
+  Future<void> applyThemeBackground(
+    ReaderThemeStyle style, {
+    ThemeMode? themeMode,
+  }) async {
+    _followThemeBackground = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(followThemeBgKey, true);
+    } catch (e) {
+      debugPrint('ReaderNotifier.applyThemeBackground 落盘异常: $e');
+    }
+    final isNight =
+        (await _effectiveThemeBrightness(mode: themeMode)) == Brightness.dark;
+    _applyResolvedBackground(
+      style.backgroundColorFor(isNight ? Brightness.dark : Brightness.light),
+    );
+  }
+
+  /// [日夜双色背景] 清除主题通道标志（用户手动改色的入口调用：手动选择
+  /// 一律保留的既有规则优先于主题通道）
+  Future<void> _clearFollowThemeBackground() async {
+    if (!_followThemeBackground) return;
+    _followThemeBackground = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(followThemeBgKey, false);
+    } catch (e) {
+      debugPrint('ReaderNotifier._clearFollowThemeBackground 异常: $e');
     }
   }
 
@@ -250,6 +391,8 @@ class ReaderNotifier extends Notifier<ReaderState> {
     // [C1a-hunt | 2026-09-24] 换书判定：与当前书 bookUrl 不同才清旧书残留
     final isBookChange =
         state.currentBook == null || state.currentBook!.bookUrl != book.bookUrl;
+    // [预下载批量] 换书取消旧书在途批量任务需旧书 URL（copyWith 后丢失）
+    final previousBookUrl = state.currentBook?.bookUrl;
     state = state.copyWith(
       currentBook: book,
       isLoading: true,
@@ -274,6 +417,12 @@ class ReaderNotifier extends Notifier<ReaderState> {
       // 出队时丢弃）。Notifier 全局单例，重开书（isBookChange=true）同样
       // 走此分支完成会话级重置。
       _resetPreDownloadState();
+      // [预下载批量] 换书取消旧书在途批量任务（对齐原版
+      // releaseAndCancel → cancelPreDownloadTask；fire-and-forget 静默，
+      // 旧任务迟到结果由代际 token + cancelled 终态双守卫丢弃）
+      if (previousBookUrl != null) {
+        _cancelPreDownloadBatchFor(previousBookUrl);
+      }
     }
     await _beginReadRecordSession(book);
 
@@ -431,7 +580,12 @@ class ReaderNotifier extends Notifier<ReaderState> {
   }
 
   /// 更新背景色（预设）
+  ///
+  /// [日夜双色背景] 手动改色入口：清除命名主题背景通道标志
+  /// （用户显式选择一律保留的既有规则优先；主题应用/面板改色走
+  /// [applyThemeBackground]，不清除）。
   void updateBackgroundColor(dynamic color) {
+    unawaited(_clearFollowThemeBackground());
     state = state.copyWith(backgroundColor: color);
     final index = ReaderBackground.presets.indexOf(color);
     if (index >= 0) {
@@ -460,7 +614,10 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   // [UI-fix v2.0.4 | 2026-08-08] 自定义背景色（界面 Sheet 长按背景圆圈
   // 自定义配色）：即时应用并持久化，启动时经 _loadSettings 恢复 — Qoder
+  // [日夜双色背景] 手动改色入口：清除命名主题背景通道标志（同
+  // updateBackgroundColor）
   Future<void> updateCustomBackgroundColor(Color color) async {
+    await _clearFollowThemeBackground();
     state = state.copyWith(backgroundColor: color);
     _useCustomBackground = true;
     final prefs = await SharedPreferences.getInstance();
@@ -1111,8 +1268,15 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// - 本地书不预取（参考版 `book?.isLocal == true` 直接 return；本地
   ///   章节是文件随机读取，无「下载」语义）；
   /// - 0 = 关闭（参考版 `forward <= 0 && backward <= 0` return）；
+  /// - 批量路径（对齐参考版 `ReadBook.kt:1909 preDownloadBatch`）：窗口
+  ///   内经会话级门控的候选章 ≥2 时先走 [`_preDownloadBatchOrFallback`]
+  ///   （书源批量支持判定在 Rust 侧——书源规则为唯一真源；不支持批量
+  ///   的书源 `supported=false` → 候选章全部入串行泵，下载行为与接入
+  ///   批量前一致）；候选章 <2 不发起批量（对齐参考版 `pending.size < 2
+  ///   return`，单章循环兜底）；
   /// - 串行泵（P2-2）：窗口章逐章入队出队，同刻至多 1 个在途请求，
-  ///   对齐原版 preDownloadSemaphore(2) 的限流意图；
+  ///   对齐原版 preDownloadSemaphore(2) 的限流意图；批量未保存章
+  ///   （`missing`）同样经串行泵逐章回退；
   /// - 失败重试（P2-1）：单章连续失败 < 3 次时下次翻章窗口仍会重试，
   ///   达 3 次后本会话跳过（原版 downloadFailChapters 语义）；成功章
   ///   移出失败表并保持去重（同章同会话只抓一次）；
@@ -1125,8 +1289,10 @@ class ReaderNotifier extends Notifier<ReaderState> {
     unawaited(() async {
       int n;
       try {
-        n = await _settings.getIntPref(PrefKeys.preDownloadNum,
-            defaultValue: 10);
+        n = await _settings.getIntPref(
+          PrefKeys.preDownloadNum,
+          defaultValue: 10,
+        );
       } catch (_) {
         return;
       }
@@ -1137,6 +1303,9 @@ class ReaderNotifier extends Notifier<ReaderState> {
       if (total == 0) return;
       final batch = ++_preDownloadSeq;
       final maxIndex = (index + n < total - 1) ? index + n : total - 1;
+      // 会话级门控收集候选章（对齐原版 preDownload 窗口循环的 continue
+      // 条件：去重表 / 在途集 / 失败 ≥3 门；批量与单章路径共用同一候选集）
+      final candidates = <int>[];
       for (var i = index + 1; i <= maxIndex; i++) {
         if (gen != _preDownloadGen) return; // 换书/重开书后旧窗口作废
         if (_preDownloadedBatch.containsKey(i) ||
@@ -1146,16 +1315,113 @@ class ReaderNotifier extends Notifier<ReaderState> {
         if ((_preDownloadFailCount[i] ?? 0) >= _preDownloadMaxFail) {
           continue; // P2-1：连续失败 3 次的章节本会话不再重试
         }
-        _preDownloadQueued.add(i);
-        _preDownloadQueue.add((gen: gen, bookUrl: book.bookUrl, index: i));
+        candidates.add(i);
       }
       // 收敛记录表：仅保留近期批次章索引，防长时间阅读无限增长
       if (_preDownloadedBatch.length > maxIndex - index + 64) {
-        _preDownloadedBatch
-            .removeWhere((chapter, b) => b < batch - 8);
+        _preDownloadedBatch.removeWhere((chapter, b) => b < batch - 8);
       }
-      _pumpPreDownloadQueue();
+      if (candidates.isEmpty) return;
+      if (candidates.length < 2) {
+        // 单章候选：直接串行泵（对齐原版 pending<2 不执行批量、
+        // 单章循环兜底）
+        _enqueuePreDownloadTasks(gen, book.bookUrl, candidates);
+        _pumpPreDownloadQueue();
+        return;
+      }
+      await _preDownloadBatchOrFallback(gen, batch, book.bookUrl, candidates);
     }());
+  }
+
+  /// 候选章入串行泵队列（入队前复查代际与门控：批量回退路径的候选集
+  /// 收集后可能又有在途任务落定，防同章重复排队）
+  void _enqueuePreDownloadTasks(int gen, String bookUrl, List<int> indexes) {
+    for (final i in indexes) {
+      if (gen != _preDownloadGen) return; // 换书/重开书后旧窗口作废
+      if (_preDownloadedBatch.containsKey(i) ||
+          _preDownloadQueued.contains(i)) {
+        continue;
+      }
+      if ((_preDownloadFailCount[i] ?? 0) >= _preDownloadMaxFail) {
+        continue;
+      }
+      _preDownloadQueued.add(i);
+      _preDownloadQueue.add((gen: gen, bookUrl: bookUrl, index: i));
+    }
+  }
+
+  /// 批量预下载（对齐原版 `ReadBook.kt:1909 preDownloadBatch`：先批量、
+  /// 未完成章退回单章）：调用 Rust 批量抓取（章节缓存直写，执行体复用
+  /// §2.43.3 缓存下载批量链路），按终态结果分流：
+  ///
+  /// - 接口异常（桥接/JSON 失败）→ 候选章全部回退串行泵（降级行为与
+  ///   不支持批量书源一致）；
+  /// - `cancelled=true` → 丢弃整个结果（被更新触发取代或用户取消，
+  ///   对齐原版被取消协程不做兜底；更新触发/换书自行覆盖窗口）；
+  /// - `supported=false` → 候选章全部入串行泵（不支持批量书源行为不变）；
+  /// - `supported=true` → `done` 章入成功表（会话去重）并清失败计数，
+  ///   `missing` 章入串行泵逐章回退（对齐原版「批量下载失败,未完成章节
+  ///   退回单章下载」与单章循环兜底）。
+  ///
+  /// 不阻塞当前章加载（整链在 [`_preDownloadNextChapters`] 的 unawaited
+  /// 触发闭包内）。
+  Future<void> _preDownloadBatchOrFallback(
+    int gen,
+    int batch,
+    String bookUrl,
+    List<int> candidates,
+  ) async {
+    PreDownloadBatchOutcome result;
+    try {
+      result = await ref
+          .read(bookApiProvider)
+          .preDownloadContentBatch(
+            bookUrl: bookUrl,
+            chapterIndexes: candidates,
+          );
+    } catch (_) {
+      // 静默失败：回退单章路径（下载行为与不支持批量书源一致）
+      if (gen != _preDownloadGen) return;
+      _enqueuePreDownloadTasks(gen, bookUrl, candidates);
+      _pumpPreDownloadQueue();
+      return;
+    }
+    if (gen != _preDownloadGen) return; // 换书/重开书后旧书结果丢弃
+    if (result.cancelled) return; // 被更新触发取代/用户取消：丢弃
+    if (!result.supported) {
+      _enqueuePreDownloadTasks(gen, bookUrl, candidates);
+      _pumpPreDownloadQueue();
+      return;
+    }
+    for (final i in result.done) {
+      _preDownloadedBatch[i] = batch;
+      _preDownloadFailCount.remove(i);
+    }
+    _enqueuePreDownloadTasks(gen, bookUrl, result.missing);
+    _pumpPreDownloadQueue();
+  }
+
+  /// 取消指定书在途的批量预下载任务（fire-and-forget，异常静默——取消
+  /// 为尽力而为：换书路径迟到结果由代际 token 守卫、批量任务迟到结果
+  /// 由 `cancelled` 终态守卫，均无副作用）
+  void _cancelPreDownloadBatchFor(String bookUrl) {
+    unawaited(() async {
+      try {
+        await ref.read(bookApiProvider).cancelPreDownloadContentBatch(bookUrl);
+      } catch (_) {
+        // 静默（Mock 模式/桥接不可用等异常路径不影响主流程）
+      }
+    }());
+  }
+
+  /// 退出阅读器取消钩子（ReaderScreen.dispose 调用）：取消当前书在途
+  /// 批量预下载任务（对齐原版 `ReadBook.releaseAndCancel` →
+  /// `cancelPreDownloadTask`）。单章预取泵语义不变——在途 HTTP 静默、
+  /// 迟到结果不回写 state（既有代际/落盘语义）。
+  void cancelPreDownloadBatch() {
+    final bookUrl = state.currentBook?.bookUrl;
+    if (bookUrl == null) return;
+    _cancelPreDownloadBatchFor(bookUrl);
   }
 
   /// 串行预取泵（P2-2）：逐章出队发起，出队前复查代际与失败门；
@@ -1170,15 +1436,13 @@ class ReaderNotifier extends Notifier<ReaderState> {
           final task = _preDownloadQueue.removeAt(0);
           // 代际过期（换书/重开书）或失败达上限 → 丢弃不发
           if (task.gen != _preDownloadGen) continue;
-          if ((_preDownloadFailCount[task.index] ?? 0) >=
-              _preDownloadMaxFail) {
+          if ((_preDownloadFailCount[task.index] ?? 0) >= _preDownloadMaxFail) {
             continue;
           }
           try {
-            await ref.read(bookApiProvider).getChapterContentFull(
-                  task.bookUrl,
-                  task.index,
-                );
+            await ref
+                .read(bookApiProvider)
+                .getChapterContentFull(task.bookUrl, task.index);
             if (task.gen == _preDownloadGen) {
               // 成功且仍属当前会话：入成功表（同会话去重）+ 清失败计数
               //（P3 补：判代际——换书瞬间旧书慢请求不污染新书成功表，

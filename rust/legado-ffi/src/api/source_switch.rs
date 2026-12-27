@@ -901,6 +901,43 @@ fn apply_book_variable_merge(
     );
 }
 
+/// [换源已知目录页路径 book 变量对齐，2026-12-27] 以新源详情页 URL 为键
+/// 播种书籍 meta（须在 2b 目录抓取前、[`apply_book_variable_merge`] 后调用）。
+///
+/// 上游 `ChangeBookSourceViewModel.loadBookToc` → `getChapterListAwait(source,
+/// book)` 的目录/目录分页请求以 `ruleData = book` 构建（BookChapterList.kt:
+/// 196/74/104），`book` 完整可用；本项目换源 2a 详情直调 fetcher trait（不经
+/// webbook_info FFI 链，`legado_fetcher::web_book::record_book_meta_from_info`
+/// 记录点不会执行）→ 无人以 `new_book_url` 为键记录 meta，2b 传
+/// `book_key = new_book_url` 也将永远查空。本 helper 补上同键播种，使
+/// fetcher 已知目录页路径能按键查到本书并注入 `book`。
+///
+/// variable 取候选 ⊕ 详情导出合并值（与 2b toc_vars 同源，覆盖详情导出值；
+/// `record_book_meta_from_info` 内 DB `books.variable` 仍优先——用户显式
+/// 设置覆盖书源默认导出，P1-1 同口径）。宿主 DB 不可用时静默跳过（book
+/// 注入降级为不注入，不阻断换源）。
+fn seed_switch_book_meta(book: &Book, info: &WebBookInfo, new_book_url: &str) {
+    let Ok(deps) = super::web_book::ffi_deps() else {
+        return;
+    };
+    let mut seed_info = info.clone();
+    seed_info.variable = seed_meta_variable(book, info);
+    legado_fetcher::web_book::record_book_meta_from_info(&deps, new_book_url, &seed_info);
+}
+
+/// 播种 meta 的变量值选择（纯函数，可单测）：合并后 `book.variable`
+/// （候选 ⊕ 详情导出）非空 → 用它（与 2b 目录请求变量表同源）；否则保留
+/// 详情导出值（`info.variable`）。DB `books.variable` 的更高优先级在
+/// `record_book_meta_from_info` 内处理（P1-1 口径），不在此函数。
+fn seed_meta_variable(book: &Book, info: &WebBookInfo) -> Option<String> {
+    book.variable
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| info.variable.clone())
+}
+
 /// 当前 Unix 时间戳（毫秒）——目录派生字段同步写 latestChapterTime 用
 /// （与 legado-core::toc_updater::now_millis 同一实现风格）
 fn now_millis() -> i64 {
@@ -1122,6 +1159,9 @@ fn switch_book_source_with<F: BookSourceFetcher>(
         info.variable.as_deref(),
         new_book_url,
     );
+    // [换源已知目录页路径 book 变量对齐，2026-12-27] 以 new_book_url 为键
+    // 播种本书 meta（2b 传 book_key 查注入 `book` 的前提，见 helper 文档）
+    seed_switch_book_meta(&book, &info, new_book_url);
 
     // 2b. [T2] 用解析出的真实 tocUrl 抓取新目录
     let toc_url = if info.toc_url.trim().is_empty() {
@@ -1139,10 +1179,20 @@ fn switch_book_source_with<F: BookSourceFetcher>(
         // 解析器，`@js:[{title: book.name, url: …}]` 类 ruleToc.chapterList
         // 规则可读取 book.name；已知目录页直抓路径不抓详情页，无 hint 时
         // book 绑定名为空 → 此类规则标题退化（SiS文學網简体等 4 源）。
-        // hint 为 Option：Mock 等实现走 trait 默认（退化为
-        // get_chapters_with_vars），既有签名不变。
+        // [换源已知目录页路径 book 变量对齐，2026-12-27] book_key =
+        // 新源详情页 URL（上方 seed_switch_book_meta 同键播种）：fetcher
+        // 按键查本书 meta，命中则目录/目录分页请求注入 `book`（上游
+        // loadBookToc → getChapterListAwait(source, book) 同 ruleData=book
+        // 口径）。Mock 等实现走 trait 默认（忽略 book_key，退化为
+        // get_chapters_with_vars），既有行为不变。
         fetcher
-            .get_chapters_with_vars_and_name_hint(&source, &toc_url, &toc_vars, Some(&info.name))
+            .get_chapters_with_vars_and_name_hint(
+                &source,
+                &toc_url,
+                &toc_vars,
+                Some(&info.name),
+                Some(new_book_url),
+            )
             .await
     })
     .map_err(|e| {
@@ -1264,6 +1314,10 @@ fn switch_book_source_prefetch_with<F: BookSourceFetcher>(
         info.variable.as_deref(),
         new_book_url,
     );
+    // [换源已知目录页路径 book 变量对齐，2026-12-27] 以 new_book_url 为键
+    // 播种本书 meta（未命中路径 2b 传 book_key 查注入 `book` 的前提；命中
+    // 路径 2b 跳过，播种无副作用。见 helper 文档）
+    seed_switch_book_meta(&book, &info, new_book_url);
 
     // 2b. 目录（命中：预拉缓存目录直接用，零网络；未命中：现场抓取，可取消）。
     // 真实 tocUrl 由共用尾段 commit_source_switch 从 info 统一解析
@@ -1280,12 +1334,16 @@ fn switch_book_source_prefetch_with<F: BookSourceFetcher>(
             runtime::block_on(async {
                 // 目录请求变量表 = 合并后 book.variable（与旧路径 2b 一致）
                 let toc_vars = super::web_book::chapter_url_variables(book.variable.as_deref());
+                // [换源已知目录页路径 book 变量对齐，2026-12-27] book_key =
+                // 新源详情页 URL（上方同键播种）：fetcher 按键查本书 meta，
+                // 命中则目录/目录分页请求注入 `book`（与旧路径 2b 同口径）
                 fetcher
                     .get_chapters_with_vars_and_name_hint(
                         &source,
                         &toc_url,
                         &toc_vars,
                         Some(&info.name),
+                        Some(new_book_url),
                     )
                     .await
             })
@@ -2380,6 +2438,276 @@ mod tests {
             let _ = BookSourceRepository::new(db.connection()).delete(new_source);
             let _ = legado_db::SearchBookRepository::new(db.connection())
                 .delete_by_book_url(new_detail);
+            Ok(())
+        })
+        .ok();
+    }
+
+    // ─── [换源已知目录页路径 book 变量对齐 2026-12-27] book_key 传参 +
+    //     播种变量选择 ───────────────────────────────────────────────────
+
+    /// 播种 meta 的变量值选择（纯函数）：合并后 book.variable 非空 → 用它
+    /// （与 2b 目录请求变量表同源）；否则保留详情导出值
+    #[test]
+    fn test_seed_meta_variable_prefers_merged_book_variable() {
+        let book_with = |v: Option<&str>| Book {
+            variable: v.map(str::to_string),
+            ..Book::default()
+        };
+        let info_with = |v: Option<&str>| WebBookInfo {
+            name: "n".to_string(),
+            author: "a".to_string(),
+            cover_url: None,
+            intro: None,
+            categories: vec![],
+            last_chapter: None,
+            book_url: String::new(),
+            toc_url: String::new(),
+            word_count: None,
+            kind: None,
+            variable: v.map(str::to_string),
+            book_type: 0,
+            download_urls: None,
+        };
+        assert_eq!(
+            seed_meta_variable(
+                &book_with(Some(r#"{"k":"merged"}"#)),
+                &info_with(Some(r#"{"k":"detail"}"#))
+            )
+            .as_deref(),
+            Some(r#"{"k":"merged"}"#),
+            "合并变量非空应优先（与目录请求变量表同源）"
+        );
+        assert_eq!(
+            seed_meta_variable(&book_with(None), &info_with(Some("iv"))).as_deref(),
+            Some("iv"),
+            "book.variable 缺失保留详情导出值"
+        );
+        assert_eq!(
+            seed_meta_variable(&book_with(Some("   ")), &info_with(Some("iv"))).as_deref(),
+            Some("iv"),
+            "book.variable 全空白视同缺失"
+        );
+        assert_eq!(
+            seed_meta_variable(&book_with(None), &info_with(None)),
+            None,
+            "两侧均无变量 → None（record 内 DB 反查兜底）"
+        );
+    }
+
+    /// `BookKeyCapturingFetcher` 调用捕获条目：(toc_url, book_name_hint,
+    /// book_key)（具名别名规避 clippy::type_complexity）
+    type BookKeyCallRecord = (String, Option<String>, Option<String>);
+
+    /// book_key/hint 实参捕获 mock：覆盖 `get_chapters_with_vars_and_name_hint`
+    /// 记录 (toc_url, book_name_hint, book_key) 后返回注入章节；详情走
+    /// trait 默认链（with_existing_and_vars → with_existing → get_book_info）
+    struct BookKeyCapturingFetcher {
+        info: WebBookInfo,
+        chapters: Vec<WebChapter>,
+        calls: std::sync::Mutex<Vec<BookKeyCallRecord>>,
+    }
+
+    impl BookSourceFetcher for BookKeyCapturingFetcher {
+        async fn search(
+            &self,
+            _source: &BookSource,
+            _query: &str,
+            _page: i32,
+        ) -> LegadoResult<Vec<legado_core::web_book::WebSearchResult>> {
+            Err(LegadoError::Internal("mock: search unused".into()))
+        }
+
+        async fn get_book_info(
+            &self,
+            _source: &BookSource,
+            _book_url: &str,
+        ) -> LegadoResult<WebBookInfo> {
+            Ok(self.info.clone())
+        }
+
+        async fn get_chapters(
+            &self,
+            _source: &BookSource,
+            _book_url: &str,
+        ) -> LegadoResult<Vec<WebChapter>> {
+            Err(LegadoError::Internal("mock: chapters unused".into()))
+        }
+
+        async fn get_content(
+            &self,
+            _source: &BookSource,
+            _chapter: &WebChapter,
+        ) -> LegadoResult<String> {
+            Err(LegadoError::Internal("mock: content unused".into()))
+        }
+
+        /// 捕获 (toc_url, book_name_hint, book_key) 实参后返回注入章节
+        async fn get_chapters_with_vars_and_name_hint(
+            &self,
+            _source: &BookSource,
+            toc_url: &str,
+            _variables: &std::collections::HashMap<String, String>,
+            book_name_hint: Option<&str>,
+            book_key: Option<&str>,
+        ) -> LegadoResult<Vec<WebChapter>> {
+            self.calls.lock().unwrap_or_else(|e| e.into_inner()).push((
+                toc_url.to_string(),
+                book_name_hint.map(str::to_string),
+                book_key.map(str::to_string),
+            ));
+            Ok(self.chapters.clone())
+        }
+    }
+
+    /// 捕获夹具构造：info.toc_url = new_toc（2b 目录页），单章目录
+    fn book_key_capturing_fetcher(new_toc: &str) -> BookKeyCapturingFetcher {
+        BookKeyCapturingFetcher {
+            info: WebBookInfo {
+                name: "解析书名".to_string(),
+                author: "解析作者".to_string(),
+                cover_url: None,
+                intro: None,
+                categories: vec![],
+                last_chapter: None,
+                book_url: String::new(),
+                toc_url: new_toc.to_string(),
+                word_count: None,
+                kind: None,
+                variable: None,
+                book_type: 0,
+                download_urls: None,
+            },
+            chapters: vec![WebChapter {
+                index: 0,
+                title: "第一章".to_string(),
+                url: format!("{new_toc}/c1"),
+                is_vip: false,
+                is_volume: false,
+                is_pay: false,
+                tag: None,
+                variable: None,
+                word_count: None,
+            }],
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 断言捕获的唯一一次 2b 调用：toc_url = 详情解析目录页、hint = 2a
+    /// 解析书名、book_key = 新源详情页 URL（fetcher 按其查本书 meta 注入
+    /// `book`，上游 loadBookToc → getChapterListAwait(source, book) 同
+    /// ruleData=book 口径）
+    fn assert_book_key_captured(mock: &BookKeyCapturingFetcher, new_toc: &str, new_detail: &str) {
+        let calls = mock.calls.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(calls.len(), 1, "2b 应恰好一次目录调用: {calls:?}");
+        let (toc_url, hint, book_key) = &calls[0];
+        assert_eq!(toc_url, new_toc, "toc_url 应为详情解析出的目录页");
+        assert_eq!(
+            hint.as_deref(),
+            Some("解析书名"),
+            "hint 应为 2a 详情解析书名（P2-2 行为不变）"
+        );
+        assert_eq!(
+            book_key.as_deref(),
+            Some(new_detail),
+            "book_key 应为新源详情页 URL（已知目录页路径 book 变量注入键）"
+        );
+    }
+
+    /// 换源执行链（旧路径）：2b 传 book_key = 新源详情页 URL
+    #[test]
+    fn test_switch_passes_book_key_to_known_toc_fetch() {
+        let _lock = crate::test_support::lock_global_store();
+        use crate::db_state::with_database;
+        use legado_core::models::{Book, BookSource};
+        use legado_db::repository::Repository;
+        use legado_db::{BookRepository, BookSourceRepository};
+
+        let _db_guard = crate::db_state::ensure_test_db();
+        let pid = std::process::id();
+        let old_url = format!("https://r2-sw-bk-old-{pid}.example.com/book/1");
+        let new_source = format!("https://r2-sw-bk-new-{pid}.example.com");
+        let new_detail = format!("{new_source}/book/1");
+        let new_toc = format!("{new_source}/book/1/chapters");
+
+        with_database(|db| {
+            BookRepository::new(db.connection()).insert(&Book {
+                book_url: old_url.to_string(),
+                origin: format!("https://r2-sw-bk-oldsrc-{pid}.example.com"),
+                origin_name: "旧源".to_string(),
+                name: "旧源书名".to_string(),
+                author: "旧作者".to_string(),
+                ..Book::default()
+            })?;
+            BookSourceRepository::new(db.connection()).insert(&BookSource {
+                book_source_url: new_source.to_string(),
+                book_source_name: "新源".to_string(),
+                ..BookSource::default()
+            })?;
+            Ok(())
+        })
+        .expect("初始数据写入失败");
+
+        let mock = book_key_capturing_fetcher(&new_toc);
+        let resp =
+            switch_book_source_with(&mock, &old_url, &new_source, &new_detail).expect("换源应成功");
+        assert!(!resp.is_empty(), "换源应返回书籍 JSON");
+        assert_book_key_captured(&mock, &new_toc, &new_detail);
+
+        // 收尾清理
+        with_database(|db| {
+            let _ = BookRepository::new(db.connection()).delete(&old_url);
+            let _ = BookSourceRepository::new(db.connection()).delete(&new_source);
+            Ok(())
+        })
+        .ok();
+    }
+
+    /// 换源预拉缓存版（未命中现场抓取路径）：2b 同样传 book_key
+    #[test]
+    fn test_switch_prefetch_miss_passes_book_key_to_known_toc_fetch() {
+        let _lock = crate::test_support::lock_global_store();
+        use crate::db_state::with_database;
+        use legado_core::models::{Book, BookSource};
+        use legado_db::repository::Repository;
+        use legado_db::{BookRepository, BookSourceRepository};
+
+        let _db_guard = crate::db_state::ensure_test_db();
+        let pid = std::process::id();
+        let old_url = format!("https://r2-sw-bkp-old-{pid}.example.com/book/1");
+        let new_source = format!("https://r2-sw-bkp-new-{pid}.example.com");
+        let new_detail = format!("{new_source}/book/1");
+        let new_toc = format!("{new_source}/book/1/chapters");
+
+        with_database(|db| {
+            BookRepository::new(db.connection()).insert(&Book {
+                book_url: old_url.to_string(),
+                origin: format!("https://r2-sw-bkp-oldsrc-{pid}.example.com"),
+                origin_name: "旧源".to_string(),
+                name: "旧源书名".to_string(),
+                author: "旧作者".to_string(),
+                ..Book::default()
+            })?;
+            BookSourceRepository::new(db.connection()).insert(&BookSource {
+                book_source_url: new_source.to_string(),
+                book_source_name: "新源".to_string(),
+                ..BookSource::default()
+            })?;
+            Ok(())
+        })
+        .expect("初始数据写入失败");
+
+        // 本用例 URL 从未预拉 → 预拉缓存未命中 → 现场抓取路径
+        let mock = book_key_capturing_fetcher(&new_toc);
+        let resp = switch_book_source_prefetch_with(&mock, &old_url, &new_source, &new_detail)
+            .expect("预拉未命中换源应成功");
+        assert!(!resp.is_empty(), "换源应返回书籍 JSON");
+        assert_book_key_captured(&mock, &new_toc, &new_detail);
+
+        // 收尾清理
+        with_database(|db| {
+            let _ = BookRepository::new(db.connection()).delete(&old_url);
+            let _ = BookSourceRepository::new(db.connection()).delete(&new_source);
             Ok(())
         })
         .ok();
