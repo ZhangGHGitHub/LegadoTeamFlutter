@@ -148,12 +148,18 @@ pub async fn fetch_articles(
 
     let request_url = analyze_url.url().to_string();
 
+    // bodyJs 书源上下文（上游 RSS 列表请求传 source=rssSource，`Rss.kt:47-56`；
+    // bodyJs 未配置时返回 None，行为与改动前一致，见 [`request::rss_body_js_context`]）
+    let body_js_context =
+        request::rss_body_js_context(source, setup_script.as_deref(), &analyze_url);
+
     // [Rss.kt:57-81] 成功/失败两路 loginCheckJs 检测（列表与正文共用门控）
     let fetched = request::fetch_list(
         client,
         &analyze_url,
         headers,
         request::RssRateLimit::new(rate_limiter, source),
+        body_js_context,
     )
     .await;
     let response = login::gate_login(source, &request_url, setup_script.clone(), fetched)?;

@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 use crate::state::AppState;
 
+use super::apply_ws_size_limits;
+
 /// 书源调试日志消息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BookSourceDebugMessage {
@@ -71,7 +73,8 @@ pub async fn ws_book_source_debug(
     ws: WebSocketUpgrade,
     State(_state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(handle_book_source_debug)
+    // 消息/帧上限走全接口统一收敛点（入站为书源 URL/规则短文本，见 [`super`] 模块文档）
+    apply_ws_size_limits(ws).on_upgrade(handle_book_source_debug)
 }
 
 async fn handle_book_source_debug(mut socket: WebSocket) {

@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use crate::state::AppState;
 
+use super::apply_ws_size_limits;
+
 /// 调试日志消息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DebugLogMessage {
@@ -70,7 +72,8 @@ pub async fn ws_debug_book_source(
     ws: WebSocketUpgrade,
     State(_state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(handle_debug_ws)
+    // 消息/帧上限走全接口统一收敛点（见 [`super`] 模块文档）
+    apply_ws_size_limits(ws).on_upgrade(handle_debug_ws)
 }
 
 /// WebSocket RSS 源调试端点
@@ -81,7 +84,8 @@ pub async fn ws_debug_rss_source(
     ws: WebSocketUpgrade,
     State(_state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(handle_debug_ws)
+    // 消息/帧上限走全接口统一收敛点（见 [`super`] 模块文档）
+    apply_ws_size_limits(ws).on_upgrade(handle_debug_ws)
 }
 
 async fn handle_debug_ws(mut socket: WebSocket) {

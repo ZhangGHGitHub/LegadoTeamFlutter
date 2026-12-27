@@ -269,6 +269,11 @@ async fn fetch_content_page(
     )?);
     let request_url = analyze_url.url().to_string();
 
+    // bodyJs 书源上下文（上游 RSS 正文请求传 source=rssSource，`Rss.kt:171-214`；
+    // bodyJs 未配置时返回 None，行为与改动前一致，见 [`request::rss_body_js_context`]）
+    let body_js_context =
+        request::rss_body_js_context(source, setup_script.as_deref(), &analyze_url);
+
     // [Rss.kt:177-213] 正文页请求 + 登录检测（与列表共用 gate_login；
     // 每次请求前经同一 limiter 取源级许可，审查 P1-1）
     let fetched = request::fetch_list(
@@ -276,6 +281,7 @@ async fn fetch_content_page(
         &analyze_url,
         headers,
         RssRateLimit::new(rate_limiter, source),
+        body_js_context,
     )
     .await;
     let response = login::gate_login(source, &request_url, setup_script.clone(), fetched)?;
@@ -968,6 +974,51 @@ mod tests {
         ))
         .expect("JS 正文规则");
         assert_eq!(content, format!("前缀:JS 正文:{}", source.source_url));
+    }
+
+    /// quickjs 门控：bodyJs 可读 RSS 源变量（正文地址路径）——对齐上游
+    /// `Rss.getContentResponse` 传 `source = rssSource`（`Rss.kt:171-214`）：
+    /// `source` 字段/方法与 `infoMap`（null 绑定）在 bodyJs 中可见
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn content_url_body_js_sees_rss_source_variables() {
+        let routes: Routes = Arc::new(|target: &str| match target {
+            "/article/1" => (
+                "200 OK".to_string(),
+                "<html><body><div class=\"content\">正文一</div></body></html>".to_string(),
+                0,
+            ),
+            _ => ("404 Not Found".to_string(), String::new(), 0),
+        });
+        let server = LoopbackServer::spawn(routes);
+        let base = server.base_url();
+        let source = RssSource {
+            source_url: format!("{base}/feed"),
+            source_name: "测试订阅源".to_string(),
+            rule_content: Some(".content".to_string()),
+            ..RssSource::default()
+        };
+        // 正文地址尾部 bodyJs：把源变量与 infoMap 写进正文，规则提取验证
+        let link = format!("{base}/article/1,")
+            + r#"{"bodyJs":"result.replace('正文一', source.getTag() + '|' + source.getKey() + '|' + source.sourceName + '|' + String(infoMap))"}"#;
+
+        let content = run(fetch_content(
+            &test_client(),
+            &test_registry(),
+            &source,
+            &link,
+            0,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("带源变量的 bodyJs 正文请求应成功");
+        assert_eq!(
+            content,
+            format!("测试订阅源|{base}/feed|测试订阅源|null"),
+            "bodyJs 应可读 RSS 源名称/URL（字段与方法均可用），infoMap 应为 null"
+        );
     }
 
     /// quickjs 门控：文章 variable 种子化 `@get`（对齐 AnalyzeRule(ruleData)）

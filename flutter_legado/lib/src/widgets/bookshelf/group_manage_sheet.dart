@@ -800,6 +800,14 @@ class _GroupManageSheetViewState extends ConsumerState<GroupManageSheetView> {
       }
       await ref.read(bookshelfNotifierProvider.notifier).refresh();
       if (mounted) {
+        // [2.0.533 验收六 修复] 分配/移出书籍后卡片书籍数立即刷新：
+        // 计数在 _bookCountOf 里经 ref.read(bookshelfNotifierProvider)
+        // 取数，本面板未 watch 该 Provider，通知器 refresh 后不会自动
+        // 触发重建——不显式 setState 的话卡片要等面板重开才显示新数量
+        // （数据库已正确，仅面板停留旧值）。上方 refresh 完成后
+        // state.books 已含新组掩码，此处 setState 即读到新计数；只重建
+        // 一次，无多余刷新（分组元数据未变，不必 _loadGroups 重拉）。
+        setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppStrings.groupAssignUpdated(group.groupName))),
         );

@@ -3,6 +3,7 @@
 //! 测试 WebSocket 握手、消息收发、断连处理。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use legado_core::download_manager::DownloadManager;
 use legado_core::models::RssSource;
@@ -429,4 +430,62 @@ async fn test_ws_debug_rss_source_reports_missing_source() {
     }
 
     ws.close(None).await.ok();
+}
+
+// ─── 消息/帧大小上限（统一收紧，ws/mod.rs 共享收敛点）──────────────────────
+
+/// 自研通道 `/api/ws/debug/book-source` 超限消息（300 KB > 256 KB 消息上限
+/// 且 > 64 KB 单帧上限）：连接应被关闭（tungstenite 读取侧
+/// `Capacity(MessageTooLong)` 错误使 echo 循环按断连收尾），超限消息不得被
+/// 回显；且服务端保持健康——新连接仍能正常完成一次 echo。
+#[tokio::test]
+async fn test_ws_debug_book_source_oversized_message_closes_and_server_stays_healthy() {
+    use futures_util::{SinkExt, StreamExt};
+
+    let base = start_test_server().await;
+    let url = format!("{base}/api/ws/debug/book-source");
+
+    // 1) 超限消息：握手本身应成功（上限在读取消息阶段检查）
+    let (mut ws, _) = connect_async(&url)
+        .await
+        .expect("握手本身应成功（上限在读取消息阶段检查）");
+    // 先消费欢迎消息
+    let _welcome = ws.next().await.unwrap().unwrap();
+    let huge = "x".repeat(300 * 1024);
+    // 服务端可能在客户端发完前已断开，发送错误容忍
+    let _ = ws.send(Message::Text(huge.into())).await;
+    // 连接应在 10s 内关闭：关闭帧 / 协议错误 / 传输层断开（流结束）都算已关闭；
+    // 期间不得收到任何文本回显
+    let mut echoed = 0usize;
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(item) = ws.next().await {
+            match item {
+                Ok(Message::Text(_)) => echoed += 1,
+                Ok(Message::Close(_)) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "超限连接应在 10s 内被关闭（服务端未挂起等待）"
+    );
+    assert_eq!(echoed, 0, "超限消息不应被回显，实际回显 {echoed} 条");
+
+    // 2) 服务端不受影响：新连接仍能正常完成一次 echo
+    let (mut ws2, _) = connect_async(&url)
+        .await
+        .expect("超限连接关闭后服务端应保持健康");
+    let _welcome = ws2.next().await.unwrap().unwrap();
+    ws2.send(Message::Text("source-url".into())).await.unwrap();
+    let msg = ws2.next().await.unwrap().unwrap();
+    match msg {
+        Message::Text(text) => {
+            assert!(text.contains("debug_log"), "{text}");
+            assert!(text.contains("Processing: source-url"), "{text}");
+        }
+        other => panic!("应为 echo 文本，实际: {other:?}"),
+    }
+    ws2.close(None).await.ok();
 }

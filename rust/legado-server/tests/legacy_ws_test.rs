@@ -1868,3 +1868,54 @@ async fn test_main_server_stop_stops_ws_listener() {
         "port+1 WebSocket 端口应随主服务同步关闭"
     );
 }
+
+// ─── 10. 消息/帧大小上限（统一收紧，ws/mod.rs 共享收敛点）──────────────────
+
+/// `/bookSourceDebug` 超限首包（300 KB > 256 KB 消息上限且 > 64 KB 单帧上限）：
+/// 连接应被关闭（tungstenite 读取侧 `Capacity(MessageTooLong)` 错误使连接
+/// 处理循环按断连收尾；客户端可见传输层断开 close=None 或关闭帧），且服务端
+/// 保持健康——新连接仍能正常完成首包协议。
+#[tokio::test]
+async fn test_book_source_debug_oversized_first_message_closes_and_server_stays_healthy() {
+    let (_http_addr, ws_addr, handle) = start_server_with(|| {
+        let db = new_db();
+        disable_token(&db);
+        db
+    })
+    .await;
+
+    // 1) 超限首包：握手本身应成功（上限在读取消息阶段检查）
+    let mut ws = connect(&format!("ws://{ws_addr}/bookSourceDebug"), Some("legado"))
+        .await
+        .expect("握手本身应成功（上限在读取消息阶段检查）");
+    let huge = "x".repeat(300 * 1024);
+    // 服务端可能在客户端发完前已断开，发送错误容忍（与 /searchBook 上限测试同口径）
+    let _ = ws.send(Message::Text(huge.into())).await;
+    let (texts, close) = tokio::time::timeout(Duration::from_secs(10), collect_until_close(ws))
+        .await
+        .expect("超限连接应在 10s 内被关闭（服务端未挂起等待）");
+    assert!(
+        texts.is_empty(),
+        "超限首包不应返回任何调试日志，实际: {texts:?}"
+    );
+    // 传输层断开（close=None）或关闭帧都表示连接已按上限关闭；
+    // 若为关闭帧则不得走正常关闭路径（1000）
+    if let Some((code, _)) = &close {
+        assert_ne!(*code, 1000, "超限首包不应走正常关闭路径: {close:?}");
+    }
+
+    // 2) 服务端不受影响：新连接仍能正常完成首包协议
+    //    （空 key →「输入不能为空」+ close 1000「调试结束」，无网络/库副作用）
+    let mut ws2 = connect(&format!("ws://{ws_addr}/bookSourceDebug"), Some("legado"))
+        .await
+        .expect("超限连接关闭后服务端应保持健康");
+    ws2.send(Message::Text(r#"{"tag":"x","key":"  "}"#.into()))
+        .await
+        .unwrap();
+    let (texts2, close2) = tokio::time::timeout(Duration::from_secs(10), collect_until_close(ws2))
+        .await
+        .expect("首包协议应在 10s 内完成");
+    assert_eq!(texts2, vec!["输入不能为空".to_string()]);
+    assert_eq!(close2, Some((1000, "调试结束".to_string())));
+    handle.abort();
+}

@@ -14,6 +14,8 @@ use tokio::sync::broadcast;
 
 use crate::state::AppState;
 
+use super::apply_ws_size_limits;
+
 /// 搜索进度消息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchProgress {
@@ -82,7 +84,8 @@ pub async fn ws_search(
     ws: WebSocketUpgrade,
     State(_state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(handle_search_ws)
+    // 消息/帧上限走全接口统一收敛点（客户端消息仅关闭指令，见 [`super`] 模块文档）
+    apply_ws_size_limits(ws).on_upgrade(handle_search_ws)
 }
 
 async fn handle_search_ws(mut socket: WebSocket) {

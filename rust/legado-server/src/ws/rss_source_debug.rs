@@ -39,6 +39,7 @@ use tokio::sync::mpsc;
 use crate::state::AppState;
 use legado_db::repository::rss_source_repository::RssSourceRepository;
 
+use super::apply_ws_size_limits;
 use super::original::{run_rss_source_debug, DebugEvent, DebugSink, DebugSlot, MSG_DEBUG_BUSY};
 
 /// RSS 源调试日志消息
@@ -156,7 +157,9 @@ pub async fn ws_rss_source_debug(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_rss_source_debug(socket, state))
+    // 消息/帧上限走全接口统一收敛点（入站为 `{tag, key}` / 源 URL 短文本，
+    // 见 [`super`] 模块文档）
+    apply_ws_size_limits(ws).on_upgrade(move |socket| handle_rss_source_debug(socket, state))
 }
 
 async fn handle_rss_source_debug(mut socket: WebSocket, state: Arc<AppState>) {

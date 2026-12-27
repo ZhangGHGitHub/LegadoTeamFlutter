@@ -23,11 +23,30 @@ import 'package:flutter_riverpod/flutter_riverpod.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_legado/src/l10n/app_strings.dart';
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/privacy_mock_book_api.dart';
+
+/// 分配书籍链路测试替身：基类 `MockBookApi.setBookGroup` 只更新其内部
+/// 样例库 `_books`，不影响 [PrivacyMockBookApi.getBooks] 返回的内存列表；
+/// 这里覆写为同步写回 [PrivacyMockBookApi.books]（对齐 Rust
+/// `set_book_group` 的落库语义），书架通知器 refresh 后才能读到新组掩码。
+class _AssignMockBookApi extends PrivacyMockBookApi {
+  _AssignMockBookApi({super.books, super.groups});
+
+  /// 记录 setBookGroup 调用入参（链路断言）
+  final List<({String bookUrl, int group})> setBookGroupCalls = [];
+
+  @override
+  Future<void> setBookGroup(String bookUrl, int groupId) async {
+    setBookGroupCalls.add((bookUrl: bookUrl, group: groupId));
+    final idx = books.indexWhere((b) => b.bookUrl == bookUrl);
+    if (idx >= 0) books[idx] = books[idx].copyWith(group: groupId);
+  }
+}
 
 /// 360×640 逻辑画布（1080×1920 @ 3.0）：面板高度上限 = 640×0.8 = 512
 const Size _kPhysical = Size(1080, 1920);
@@ -242,6 +261,65 @@ void main() {
     expect(find.text('丙组'), findsOneWidget, reason: '拖动取消后新建分组应出现');
     expect(find.text('甲组'), findsOneWidget);
     expect(find.text('乙组'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('分配书籍保存后：面板不关闭，卡片书籍数立即更新', (tester) async {
+    // [2.0.533 验收六 修复护栏] 分配成功后面板已刷新书架通知器
+    // （state.books 含新组掩码），但卡片计数来自 _bookCountOf 的
+    // ref.read(bookshelfNotifierProvider)——面板未 watch 该 Provider，
+    // 通知器状态变化不会自动触发重建，必须由 _assignBooks 显式 setState，
+    // 否则要关闭面板重开才显示新数量（设备验收 2.0.533 第六节）。
+    final api = _AssignMockBookApi(
+      books: const [
+        Book(bookUrl: 'u1', name: '书一'),
+        Book(bookUrl: 'u2', name: '书二'),
+      ],
+      groups: const [BookGroup(groupId: 1, groupName: '甲组', order: 0)],
+    );
+    SharedPreferences.setMockInitialValues({});
+    final container = ProviderContainer(
+      overrides: [bookApiProvider.overrideWithValue(api)],
+    );
+    addTearDown(container.dispose);
+    tester.view.physicalSize = _kPhysical;
+    tester.view.devicePixelRatio = _kDpr;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: _SheetHost()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-group-sheet')));
+    await tester.pumpAndSettle();
+
+    // 初始：甲组未分配任何书籍
+    expect(find.text(AppStrings.groupBookCount(0)), findsOneWidget);
+
+    // 点卡片 = 给该组分配书籍
+    await tester.tap(find.text('甲组'));
+    await tester.pumpAndSettle();
+    expect(find.text(AppStrings.groupAssignTitle('甲组')), findsOneWidget);
+
+    // 勾选「书一」并保存
+    await tester.tap(find.byType(CheckboxListTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(AppStrings.save));
+    await tester.pumpAndSettle();
+
+    // 面板保持打开（未关闭），写入经 setBookGroup 落库（组 id=1 为 2^n，
+    // 书一旧掩码 0 → 0|1=1）
+    expect(find.byType(GroupManageSheetView), findsOneWidget);
+    expect(api.setBookGroupCalls, [(bookUrl: 'u1', group: 1)]);
+    // 关键断言：不关闭面板，卡片书籍数立即变为新数值
+    expect(
+      find.text(AppStrings.groupBookCount(1)),
+      findsOneWidget,
+      reason: '分配书籍保存后，面板中分组卡片的书籍数应立即更新',
+    );
+    expect(find.text(AppStrings.groupBookCount(0)), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

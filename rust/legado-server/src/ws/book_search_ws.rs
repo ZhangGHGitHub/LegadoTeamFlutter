@@ -76,6 +76,7 @@ use legado_core::LegadoError;
 use legado_db::repository::cache_repository::CacheRepository;
 use legado_db::{BookSourceRepository, Database};
 
+use super::apply_ws_size_limits;
 use super::original::{
     close_with, forbidden_response, is_websocket_request, parse_first_message, read_first_message,
     send_text, send_then_close, validate_websocket_protocol, FirstMessage, CLOSE_INTERNAL_ERROR,
@@ -111,12 +112,6 @@ const DEFAULT_SEARCH_CONCURRENCY: usize = 16;
 const MAX_SEARCH_CONCURRENCY: usize = 32;
 /// 单源搜索超时（原版 `SearchModel.kt` `withTimeout(30000L)`）
 const PER_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
-/// 单条消息大小上限：首包只是搜索关键词（正常几十字节），256 KB 已极宽裕；
-/// 超限连接由 tungstenite 以 close 1009（MessageTooBig）关闭，服务端不会
-/// 缓冲超限数据（默认 64 MB 上限过宽，收紧防滥用）
-const WS_MAX_MESSAGE_SIZE: usize = 256 * 1024;
-/// 单帧大小上限：64 KB/帧，严于消息上限；多帧拼装的消息仍允许至 256 KB
-const WS_MAX_FRAME_SIZE: usize = 64 * 1024;
 /// 搜索任务异常结束的关闭原因（本实现自有形态，见模块文档差异 5）
 const CLOSE_REASON_SEARCH_FAILED: &str = "搜索任务异常结束";
 
@@ -140,9 +135,8 @@ pub async fn search_book_ws(State(state): State<Arc<AppState>>, request: Request
         Err(rejection) => return rejection.into_response(),
     };
     // 回选 `legado`（客户端恰好提供时才设置响应头；浏览器/ws 客户端均接受）；
-    // 消息/帧上限收紧（首包仅关键词，见 [`WS_MAX_MESSAGE_SIZE`] 注释）
-    ws.max_message_size(WS_MAX_MESSAGE_SIZE)
-        .max_frame_size(WS_MAX_FRAME_SIZE)
+    // 消息/帧上限走全接口统一收敛点（首包仅关键词，见 [`super`] 模块文档）
+    apply_ws_size_limits(ws)
         .protocols([LEGADO_WS_PROTOCOL])
         .on_upgrade(move |socket| handle_search_book(socket, state))
 }

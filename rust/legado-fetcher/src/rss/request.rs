@@ -51,7 +51,9 @@ use legado_core::{LegadoError, LegadoResult};
 use legado_net::LegadoClient;
 use legado_parser::AnalyzeUrl;
 
+use crate::js_adapter::sanitize_js_lib_for_quickjs;
 use crate::rate_limit::RateLimiterRegistry;
+use crate::web_book::BodyJsContext;
 
 /// 列表请求响应（正文 + 最终 URL + 状态码）
 ///
@@ -254,9 +256,11 @@ pub fn build_list_analyze_url(
 /// 2026-12-26）；其余普通分支经
 /// [`crate::web_book::send_http_raw_with_client`] 发送（消费 proxy/dnsIp/
 /// retry/followRedirects/`$timeout`），解码后 [`crate::web_book::
-/// apply_body_js_option_with`] 执行 bodyJs（上游 RSS 请求传 source=rssSource，
-/// 但本函数无书源 setup 接线面 → 缺省执行器口径：key/page/baseUrl/cookie/
-/// result 绑定可用，source/infoMap 不可见，登记差异）。
+/// apply_body_js_option_with`] 执行 bodyJs——`body_js_context` 参数携带 RSS
+/// 源绑定面（上游 RSS 请求传 `source = rssSource`，`Rss.kt:47-56,171-214`；
+/// 由 [`rss_body_js_context`] 构造：`source`/jsLib/setup 脚本/`infoMap`
+/// null 绑定可见，`book` 不注入），`None`（bodyJs 未配置）回落缺省执行器
+/// 口径（key/page/baseUrl/cookie/result 绑定可用）。
 ///
 /// `proxy` 接线对齐上游 `AnalyzeUrl.getClient()` → `getProxyClient(proxy)`：
 /// 经 [`crate::web_book::take_proxy_option`] 提取（URL 选项 `proxy` 优先、
@@ -269,6 +273,7 @@ pub async fn fetch_list(
     analyze_url: &AnalyzeUrl,
     source_headers: Option<HashMap<String, String>>,
     rate_limit: RssRateLimit<'_>,
+    body_js_context: Option<BodyJsContext>,
 ) -> LegadoResult<RssListResponse> {
     let mut headers = merge_request_headers(analyze_url, source_headers);
     // 步骤 5 第二轮（批2C 同口径）：`proxy` 是代理配置而非 HTTP 头——提取
@@ -331,13 +336,82 @@ pub async fn fetch_list(
         &response.headers,
         analyze_url.charset(),
     );
-    // 步骤 5 第二轮：bodyJs 响应解码后执行（`type` 非空时函数内守卫不执行）
-    let body = crate::web_book::apply_body_js_option_with(body, analyze_url, None)?;
+    // 步骤 5 第二轮：bodyJs 响应解码后执行（`type` 非空时函数内守卫不执行）；
+    // body_js_context 携带 RSS 源绑定面（见 [`rss_body_js_context`]）
+    let body = crate::web_book::apply_body_js_option_with(body, analyze_url, body_js_context)?;
 
     Ok(RssListResponse {
         body,
         final_url: response.url,
         status: response.status,
+    })
+}
+
+/// RSS bodyJs 上下文尾挂绑定：上游 evalJS 对 RSS 请求把 `infoMap` 绑定为
+/// **null**（「可见的 null」）
+///
+/// 上游 `Rss.getArticlesAwait` / `Rss.getContentResponse` 构造 `AnalyzeUrl`
+/// 时不传 `infoMap` 构造参数（`Rss.kt:47-56,171-214`；缺省
+/// `AnalyzeUrl.kt:97` `private val infoMap: MutableMap<String, String>? =
+/// null`），但 `evalJS` 绑定表仍执行 `bindings["infoMap"] = infoMap`
+/// （`AnalyzeUrl.kt:411`）——Rhino `ScriptBindings.put` 对 null 值定义
+/// 「可见的 null」绑定（`ScriptBindings.kt` `operator fun set` →
+/// `Context.javaToJS(null)`），即 RSS bodyJs 中 `infoMap` 可见且值为 null。
+/// 规则上下文（`AnalyzeRule`）不绑定 infoMap（`AnalyzeRule.kt:898-914`），
+/// 故共享的 [`crate::source_setup::rss_source_js_setup_script`] 保持不变，
+/// 本绑定仅由 [`rss_body_js_context`] 尾挂到 bodyJs 上下文的 setup 脚本。
+const RSS_BODY_JS_INFO_MAP_NULL_BINDING: &str = "globalThis.infoMap = null;\n";
+
+/// 构造 RSS 请求的 bodyJs 书源上下文（变量对齐上游 evalJS 绑定面）
+///
+/// 上游 RSS 请求构造 `AnalyzeUrl` 时传 `source = rssSource`
+/// （列表 `Rss.kt:47-56`、正文 `Rss.kt:171-214`），`AnalyzeUrl.evalJS`
+/// （`AnalyzeUrl.kt:395-424`）为 bodyJs 提供：`source`（RssSource 实例，
+/// 字段 + BaseSource 方法）、`infoMap`（null，见
+/// [`RSS_BODY_JS_INFO_MAP_NULL_BINDING`]）、`baseUrl`/`cookie`/`cache`/
+/// `page`/`key`/`result`；jsLib 定义的函数经 `SharedJsScope.getScope(jsLib)`
+/// 可见（`BaseSourceExtensions.kt:13-15`）。`book` 绑定为
+/// `ruleData as? Book`（`AnalyzeUrl.kt:405`）——RSS 请求 ruleData 为
+/// `RuleData()`/rssArticle（非 Book），绑定无书籍数据，本实现同样不为
+/// RSS 提供 `book` 变量。
+///
+/// 本函数为 [`crate::web_book::apply_body_js_option_with`] 构造同一绑定面：
+/// - `source_tag` = `source.source_url`（与 RSS 规则执行引擎 tag 同口径，
+///   `content.rs::analyze_content_page`）；
+/// - `js_lib` = sanitize 后的 `source.js_lib`（与
+///   [`sanitize_js_lib_for_quickjs`] 同口径）；
+/// - `setup_script` = 调用方已构造的
+///   [`crate::source_setup::rss_source_js_setup_script`] 输出 + 尾挂
+///   infoMap null 绑定（bodyJs 配置时 bodyJs 引擎与规则引擎不再共享同一
+///   引擎缓存条目——缓存键含 setup_script 相等匹配，legado-js
+///   `engine_cache::Entry::matches`；仅 bodyJs 配置时发生，成本可接受）；
+/// - `book`/`speak_text`/`speak_speed` = `None` 不注入。
+///
+/// bodyJs 未配置时返回 `None`（与书源 `web_book::body_js_context` 同一
+/// 守卫口径，调用方短路）→ 缺省执行器，行为与改动前完全一致。
+pub(crate) fn rss_body_js_context(
+    source: &RssSource,
+    setup_script: Option<&str>,
+    analyze_url: &AnalyzeUrl,
+) -> Option<BodyJsContext> {
+    if analyze_url
+        .body_js()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        return None;
+    }
+    Some(BodyJsContext {
+        source_tag: source.source_url.clone(),
+        js_lib: source.js_lib.as_deref().map(sanitize_js_lib_for_quickjs),
+        setup_script: Some(match setup_script {
+            Some(script) => format!("{script}\n{RSS_BODY_JS_INFO_MAP_NULL_BINDING}"),
+            None => RSS_BODY_JS_INFO_MAP_NULL_BINDING.to_string(),
+        }),
+        book: None,
+        speak_text: None,
+        speak_speed: None,
     })
 }
 
@@ -929,6 +1003,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect("webView 通道正文请求应成功");
@@ -976,6 +1051,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect_err("无订阅者必须报错");
@@ -1019,6 +1095,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect("data URI 应本地解码成功");
@@ -1048,6 +1125,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect("type 优先应走普通分支成功");
@@ -1083,6 +1161,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect("dnsIp 自定义解析应直连 127.0.0.1");
@@ -1117,6 +1196,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect("应经回环代理取回 feed");
@@ -1140,8 +1220,9 @@ mod tests {
         );
     }
 
-    /// bodyJs：普通分支响应解码后执行（列表与正文共用；上游 RSS 不传书源
-    /// setup → 缺省执行器口径，`result` 绑定可用；解析器看到替换后正文）
+    /// bodyJs：普通分支响应解码后执行（列表与正文共用；RSS 源上下文经
+    /// [`rss_body_js_context`] 携带 setup 脚本，`result` 绑定可用；解析器
+    /// 看到替换后正文）
     #[cfg(feature = "quickjs")]
     #[tokio::test]
     async fn fetch_list_body_js_option_consumed() {
@@ -1177,6 +1258,105 @@ mod tests {
         );
     }
 
+    /// bodyJs 可读 RSS 源变量（分类地址路径）：对齐上游 `Rss.getArticlesAwait`
+    /// 传 `source = rssSource`（`Rss.kt:47-56`）——`source` 字段/方法与
+    /// `infoMap`（null 绑定）在 bodyJs 中可见
+    #[cfg(feature = "quickjs")]
+    #[tokio::test]
+    async fn fetch_list_body_js_sees_rss_source_variables() {
+        let (url, _seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let source = RssSource {
+            source_url: url.clone(),
+            source_name: "测试订阅源".to_string(),
+            ..RssSource::default()
+        };
+        // 分类地址尾部 bodyJs：把源变量与 infoMap 写进标题，解析器提取验证
+        let sort_url = format!("{url}/feed,")
+            + r#"{"bodyJs":"result.replace('经代理取回', source.getTag() + '|' + source.getKey() + '|' + source.sourceName + '|' + source.sourceUrl + '|' + String(infoMap))"}"#;
+        let page = crate::rss::fetch_articles(
+            &test_client(),
+            &RateLimiterRegistry::new(),
+            &source,
+            "",
+            &sort_url,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("带源变量的 bodyJs 请求应成功");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].title,
+            format!("测试订阅源|{url}|测试订阅源|{url}|null"),
+            "bodyJs 应可读 RSS 源名称/URL（字段与方法均可用），infoMap 应为 null"
+        );
+    }
+
+    /// 未配置 bodyJs 的 RSS 源：上下文构造短路为 None（与书源
+    /// `web_book::body_js_context` 同一守卫口径），fetch_list 行为与改动前
+    /// 完全一致（缺省执行器 + bodyJs 守卫直通）
+    #[test]
+    fn rss_body_js_context_without_body_js_returns_none() {
+        let source = RssSource {
+            source_url: "https://rss.example.com/feed".to_string(),
+            source_name: "测试订阅源".to_string(),
+            ..RssSource::default()
+        };
+        let analyze_url = AnalyzeUrl::new("https://rss.example.com/feed", None, None, "", None);
+        assert!(
+            rss_body_js_context(&source, Some("globalThis.x = 1;"), &analyze_url).is_none(),
+            "bodyJs 未配置时不应构造上下文"
+        );
+    }
+
+    /// 配置 bodyJs 时：上下文携带源 tag / sanitize 后 jsLib / 调用方 setup
+    /// 脚本 + infoMap null 尾挂绑定；book/speakText/speakSpeed 不注入
+    /// （上游 RSS 请求 ruleData 非 Book，`AnalyzeUrl.kt:405` book 为 null）
+    #[test]
+    fn rss_body_js_context_carries_source_bindings() {
+        let source = RssSource {
+            source_url: "https://rss.example.com/feed".to_string(),
+            js_lib: Some("importClass(Packages.java.lang);\nfunction f(){ return 1; }".to_string()),
+            ..RssSource::default()
+        };
+        let analyze_url = AnalyzeUrl::new(
+            "https://rss.example.com/feed,{\"bodyJs\":\"result\"}",
+            None,
+            None,
+            "",
+            None,
+        );
+        let ctx = rss_body_js_context(&source, Some("globalThis.s = 1;"), &analyze_url)
+            .expect("bodyJs 配置时应构造上下文");
+        assert_eq!(ctx.source_tag, "https://rss.example.com/feed");
+        let js_lib = ctx.js_lib.as_deref().expect("jsLib 应携带");
+        assert!(
+            !js_lib.contains("importClass("),
+            "jsLib 应经 sanitize（Rhino 特有行移除）: {js_lib}"
+        );
+        assert!(
+            js_lib.contains("function f()"),
+            "jsLib 函数定义应保留: {js_lib}"
+        );
+        let setup = ctx.setup_script.as_deref().expect("setup 脚本应携带");
+        assert!(
+            setup.contains("globalThis.s = 1;"),
+            "应保留调用方 setup 脚本: {setup}"
+        );
+        assert!(
+            setup.contains("globalThis.infoMap = null;"),
+            "应尾挂 infoMap null 绑定（对齐上游 evalJS 对 RSS 绑定 infoMap=null）: {setup}"
+        );
+        assert!(ctx.book.is_none(), "RSS 不提供 book 变量");
+        assert!(ctx.speak_text.is_none() && ctx.speak_speed.is_none());
+    }
+
     /// 普通分支非 2xx 仍报错（已登记差异口径不动：上游不校验状态码，本实现
     /// 保留报错避免把错误页当正文解析）
     #[tokio::test]
@@ -1193,6 +1373,7 @@ mod tests {
             &analyze_url,
             None,
             RssRateLimit::new(&registry, &source),
+            None,
         )
         .await
         .expect_err("非 2xx 应报错");

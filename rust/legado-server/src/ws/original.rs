@@ -169,6 +169,7 @@ use crate::handlers::web_book::server_deps;
 use crate::legacy::source_api::{load_js_source_api_config, JsSourceApiConfig};
 use crate::state::AppState;
 
+use super::apply_ws_size_limits;
 use super::book_search_ws;
 
 // ─── 原版常量 ───────────────────────────────────────────────────────────────
@@ -436,8 +437,11 @@ async fn upgrade_debug(request: Request, state: Arc<AppState>, kind: DebugKind) 
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
-    // 回选 `legado`（客户端恰好提供时才设置响应头；浏览器/ws 客户端均接受）
-    ws.protocols([LEGADO_WS_PROTOCOL])
+    // 回选 `legado`（客户端恰好提供时才设置响应头；浏览器/ws 客户端均接受）；
+    // 消息/帧上限走全接口统一收敛点（首包仅 `{tag, key}` 短文本，见
+    // [`super`] 模块文档；服务端推送的调试日志不受入站上限影响）
+    apply_ws_size_limits(ws)
+        .protocols([LEGADO_WS_PROTOCOL])
         .on_upgrade(move |socket| async move {
             match kind {
                 DebugKind::BookSource => handle_book_source_debug(socket, state).await,
