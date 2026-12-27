@@ -206,7 +206,11 @@ java.ajax(urlStr, callTimeout: Int? = null): String
 * @param skipRateLimit 为true时不受源并发率限制
 java.ajaxAll(urlList: Array<String>, skipRateLimit: Boolean = false): Array<StrResponse>
 
-//ajaxTestAll会忽略网络访问错误，错误类型由callTime()获取，对应的错误码值（-1超过设定时间，-2超时，-3域名错误，-4连接被拒绝，-5连接被重置，-6SSL证书错误，-7其它错误），无错误时callTime()为响应时间
+//ajaxTestAll会忽略网络访问错误，错误类型由callTime获取，对应的错误码值（-2超时，-3域名错误，-4连接被拒绝，-5连接被重置，-6SSL证书错误，-7其它错误），无错误时callTime为响应时间（毫秒）
+//【本仓实现说明】timeout 必传（缺失时返回错误信息；原版即必传位置参数，无单参用法）；skipRateLimit 接受但不生效（本仓脚本请求路径无限流器）
+//【返回形态】数组每项为 JSON 对象 {url, body, callTime, statusCode}（StrResponse 形态）：成功时 body=解码后响应文本、statusCode=HTTP状态码；失败时 body=错误消息、statusCode=0、callTime=错误码
+//【错误码近似】原版按 JVM 异常类型分类错误码；本仓按错误链关键字近似归类，同一失败在不同网络环境可能落入相邻错误码；-1（超过设定时间/中断）本仓无对应语义、不会出现
+//【统一路径】每个 URL 与 java.ajax 走同一请求路径：URL 模板/,{json} 选项（charset/type/retry/proxy/webView/dnsIp 等）/四级编码探测解码均生效；有界并发 4、返回顺序与入参一致
 java.ajaxTestAll(urlList: Array<String>, timeout: Int, skipRateLimit: Boolean = false): Array<StrResponse>
 
 java.connect(urlStr, header = null, callTimeout: Int? = null): StrResponse

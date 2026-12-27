@@ -1441,6 +1441,12 @@ pub(crate) async fn search_single_source(
                         .as_deref()
                         .map(legado_fetcher::js_adapter::sanitize_js_lib_for_quickjs),
                     setup_script: login_setup.clone(),
+                    // 步骤 5 第二轮：搜索请求上游 ruleData=RuleData()（非 Book，
+                    // WebBook.kt:68）→ book 为 null；朗读参数仅朗读请求提供
+                    //（HttpReadAloudService.kt:496-501）→ 均不注入
+                    book: None,
+                    speak_text: None,
+                    speak_speed: None,
                 })
             };
             legado_fetcher::web_book::apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
@@ -2299,6 +2305,9 @@ mod s0e_tests {
                 .as_deref()
                 .map(legado_fetcher::js_adapter::sanitize_js_lib_for_quickjs),
             setup_script: Some(setup),
+            book: None,
+            speak_text: None,
+            speak_speed: None,
         };
         let out = legado_fetcher::web_book::apply_body_js_option_with(
             "b".to_string(),

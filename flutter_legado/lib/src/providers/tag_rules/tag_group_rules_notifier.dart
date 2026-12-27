@@ -18,8 +18,10 @@ export 'tag_rules_state.dart' show TagGroupRule;
 ///   SyncGroups intent → 全量同步的行为
 ///
 /// 归组语义（Rust 侧）：`finalGroup = book.group | newGroupMask`——
-/// 标签规则只加组、不摘手动分组；保存规则**不**自动触发归组，
-/// 需显式调用 [syncAll] / [applyToBook]。
+/// 标签规则只加组、不摘手动分组。
+/// [步骤 5 第二轮 | 契约 §2.58] 保存/删除规则之后 Rust 在同一事务内自动
+/// 对书架全部书籍应用规则（可能新建分组、改变书籍组位），调用方需刷新
+/// 书架；[syncAll] / [applyToBook] 保留为手动入口。
 class TagGroupRulesNotifier extends Notifier<TagGroupRulesState> {
   @override
   TagGroupRulesState build() => const TagGroupRulesState();
@@ -39,7 +41,8 @@ class TagGroupRulesNotifier extends Notifier<TagGroupRulesState> {
     }
   }
 
-  /// 删除规则（成功后刷新列表；不级联删组/书籍归属，对齐参考版）
+  /// 删除规则（成功后刷新列表；不级联删组/书籍归属，对齐参考版）。
+  /// [步骤 5 第二轮] Rust 在同一事务内对书架全部书籍自动应用剩余规则。
   Future<void> deleteRule(TagGroupRule rule) async {
     try {
       await ref.read(bookApiProvider).tagGroupRuleDelete(id: rule.id);
@@ -49,7 +52,9 @@ class TagGroupRulesNotifier extends Notifier<TagGroupRulesState> {
     }
   }
 
-  /// 保存规则（新增或编辑，成功后刷新列表；不自动归组）
+  /// 保存规则（新增或编辑，成功后刷新列表）。
+  /// [步骤 5 第二轮 | 契约 §2.58] Rust 在同一事务内对书架全部书籍自动应用
+  /// 规则（可能新建分组），调用方需刷新书架。
   Future<void> saveRule(TagGroupRule rule) async {
     try {
       await ref

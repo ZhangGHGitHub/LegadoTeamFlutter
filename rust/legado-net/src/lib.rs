@@ -24,6 +24,9 @@ pub mod cookie_store;
 pub mod cover;
 pub mod custom_hosts;
 pub mod direct_link_upload;
+/// `dnsIp` 选项自定义 DNS 解析（步骤 5 第二轮自主流程 `legado-fetcher`
+/// `request_options` 下沉，主流程与脚本请求路径共用同一实现）
+pub mod dns_ip;
 pub mod http_log;
 pub mod middleware;
 pub mod proxy;
@@ -62,6 +65,7 @@ pub use cover::CoverCache;
 pub use custom_hosts::{
     apply_custom_hosts, clear_custom_hosts, lookup_ips, resolver, CustomHostsResolver,
 };
+pub use dns_ip::{parse_dns_ips, DnsIpResolver};
 pub use http_log::{
     install_recorder, is_recording_enabled, recorder_installed, scope_debug_request_sink,
     set_recording_enabled, DebugRequestSink, HttpLogCapture, HttpLogEntry, HttpLogRecorder,

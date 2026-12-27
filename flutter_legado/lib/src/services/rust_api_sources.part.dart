@@ -41,6 +41,12 @@ mixin RustApiSources on RustApiDecode implements BookApi {
     valueJson: valueJson,
   );
 
+  /// 注入「用阅读打开」导入副本目录（契约 §2.2 `setImportCopyDir`，
+  /// 步骤 5 第二轮 C；void 进程注入，启动流程经 [RustApi.initialize] 调用）
+  @override
+  Future<void> setImportCopyDir(String dir) =>
+      bridge.setImportCopyDir(dir: dir);
+
   /// 从书架删除书籍
   @override
   Future<void> deleteBook(String bookUrl) =>

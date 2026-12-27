@@ -2069,6 +2069,70 @@ async fn test_delete_book_removes_row_and_cascades_chapters() {
     }
 }
 
+/// [审查修正 | 2026-12-27] POST /deleteBook 同一事务删除 `book_memos`
+/// （书籍笔记）——与接口层 FFI `delete_book`/`delete_books` 同口径；
+/// 无外键数据（高亮等）保留。
+#[tokio::test]
+async fn test_delete_book_removes_memos_preserves_others() {
+    let state = make_test_state();
+    const URL: &str = "https://src.example.com/book/memos9";
+    {
+        let db = state.db.lock().await;
+        BookRepository::new(db.connection())
+            .insert(&Book {
+                book_url: URL.to_string(),
+                origin: "https://src.example.com".to_string(),
+                name: "删除笔记书".to_string(),
+                author: "作者".to_string(),
+                ..Book::default()
+            })
+            .unwrap();
+        legado_db::BookMemoRepository::new(db.connection())
+            .upsert(&legado_db::BookMemo {
+                book_url: URL.to_string(),
+                content: "书籍笔记".to_string(),
+                updated_at: 1,
+            })
+            .unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO highlights (time, bookUrl, bookName, bookAuthor, chapterIndex,
+                  chapterPos, chapterPosEnd, chapterName, bookText, style, note)
+                 VALUES (1, ?1, 'n9', 'a9', 0, 0, 5, '第1章', '文本', 'style', '')",
+                (URL,),
+            )
+            .unwrap();
+    }
+    let app = create_router(state.clone());
+    let body = json!({ "bookUrl": URL }).to_string();
+    let (_, rd) = post_bytes(app, "/deleteBook", "application/json", body.into_bytes()).await;
+    assert_eq!(rd["isSuccess"], true, "rd={rd}");
+    assert_eq!(rd["data"], "");
+
+    {
+        let db = state.db.lock().await;
+        assert!(
+            BookRepository::new(db.connection())
+                .find_by_url(URL)
+                .unwrap()
+                .is_none(),
+            "书籍行应已删除"
+        );
+        assert!(
+            legado_db::BookMemoRepository::new(db.connection())
+                .get(URL)
+                .unwrap()
+                .is_none(),
+            "book_memos 应随删除同事务清理"
+        );
+        let highlights: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM highlights", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(highlights, 1, "高亮应保留（无外键不级联）");
+    }
+}
+
 /// POST /deleteBook 解析失败 → 「格式不对」
 #[tokio::test]
 async fn test_delete_book_bad_format() {

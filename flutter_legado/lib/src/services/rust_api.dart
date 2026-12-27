@@ -92,6 +92,12 @@ class RustApi
     // 缓存目录下的 audio_cache 子目录，替代 Rust 侧系统 temp 回落目录
     await _initAudioCacheDir();
 
+    // [步骤 5 第二轮 C | 2026-12-27] 「用阅读打开」导入副本目录初始化接线
+    // （契约 §2.2 setImportCopyDir / §1.6.1）：VIEW intent 导入副本落
+    // 应用支持目录下 external_import 子目录，注入后 Rust 删除源文件时
+    // 该目录计入可信根；未注入无回落（行为与历史一致）
+    await _initImportCopyDir();
+
     // 注入真实设备 ID（书山聚合等源登录登记设备 + 正文 X-Device-Id 校验；
     // 对齐原版 AppConst.androidId = Settings.Secure.ANDROID_ID）
     await _injectDeviceId();
@@ -317,6 +323,31 @@ class RustApi
       debugPrint('[RustApi] setAudioCacheDir -> ${dir.path}');
     } catch (e) {
       debugPrint('[RustApi] setAudioCacheDir 初始化失败，保留 Rust 默认目录：$e');
+    }
+  }
+
+  /// 设置「用阅读打开」导入副本目录（应用初始化时调用）— 步骤 5 第二轮 C
+  ///（契约 §2.2 `setImportCopyDir` / §1.6.1，与 [_initImageCacheDir] 同型，
+  /// 但基目录是**应用支持目录**而非缓存目录）
+  ///
+  /// Android 侧 `MainActivity.handleCopyContentUri` 处理 VIEW intent 时把
+  /// 导入副本落 `File(baseDir, "external_import")`（baseDir = filesDir 持久
+  /// / cacheDir 临时）；Dart `getApplicationSupportDirectory()` == 原生
+  /// filesDir，故注入支持目录下 `external_import` 子目录。Rust 侧
+  /// `deleteBooks` `deleteOriginal=true` 的源文件可信根集合计入该目录
+  /// （其余校验不变）；**未注入时无回落默认值**，根集合与历史一致。
+  /// 取不到路径/注入失败仅记日志，不阻断初始化。
+  Future<void> _initImportCopyDir() async {
+    try {
+      final base = await getApplicationSupportDirectory();
+      final dir = Directory('${base.path}${Platform.pathSeparator}external_import');
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      await setImportCopyDir(dir.path);
+      debugPrint('[RustApi] setImportCopyDir -> ${dir.path}');
+    } catch (e) {
+      debugPrint('[RustApi] setImportCopyDir 初始化失败（删除源文件不含导入副本目录）：$e');
     }
   }
 

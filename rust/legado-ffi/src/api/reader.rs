@@ -970,6 +970,12 @@ fn refresh_toc_with_fetcher<F: BookSourceFetcher>(
         // [B-5] 目录变更后清理失效缓存（同事务）：章节 URL 已不在新目录中的
         // 缓存行删除，URL 未变的章节保留缓存（不强制重抓）
         legado_db::CacheBookRepository::new(conn).clear_stale_chapter_urls(book_url)?;
+        // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动归组（契约 §2.9/§2.58）：
+        // 目录落库事务内对本书应用规则（只加不摘）；规则失败 ⇒ 事务回滚 ⇒
+        // 本次刷新失败（对齐参考版 RefreshTocUseCase）。空目录回退旧目录的
+        // 路径在上方守卫提前返回，不会走到这里（契约：取回目录为空而沿用
+        // 旧目录时不应用）。
+        legado_db::apply_tag_group_rules_to_book_tx(&tx, book_url)?;
         tx.commit()
             .map_err(|e| LegadoError::Database(format!("提交目录更新事务失败: {e}")))?;
         Ok(())
@@ -3600,6 +3606,307 @@ mod tests {
             Ok(())
         })
         .ok();
+    }
+
+    // ─── [步骤 5 第二轮 | 2026-12-27] refresh_toc 标签分组规则钩子面 ───────
+    //（契约 §2.9/§2.58：目录落库事务内应用规则，失败整体回滚；空目录沿用
+    // 旧目录时不应用）
+
+    /// 目录归组用例收尾清理：规则 + 组 + 章节 + 书籍（共享测试库不留固定行）
+    fn cleanup_toc_rule_fixture(book_url: &str, rule_id: Option<i64>, group_name: &str) {
+        with_database(|db| {
+            if let Some(id) = rule_id {
+                let _ = legado_db::TagGroupRuleRepository::new(db.connection()).delete(id);
+            }
+            let _ = db.connection().execute(
+                "DELETE FROM book_groups WHERE groupName = ?1",
+                rusqlite::params![group_name],
+            );
+            let _ = BookChapterRepository::new(db.connection()).delete_by_book_url(book_url);
+            let _ = BookRepository::new(db.connection()).delete(book_url);
+            Ok(())
+        })
+        .ok();
+    }
+
+    /// 造目录归组用例的规则（唯一 pattern/groupName 隔离共享库）
+    fn insert_toc_rule(pattern: &str, group_name: &str) -> i64 {
+        with_database(|db| {
+            legado_db::TagGroupRuleRepository::new(db.connection()).insert(
+                &legado_core::models::TagGroupRule {
+                    id: 0,
+                    pattern: pattern.to_string(),
+                    groupName: group_name.to_string(),
+                    order: 0,
+                },
+            )
+        })
+        .expect("规则写入失败")
+    }
+
+    /// 读测试书的组掩码
+    fn toc_rule_book_group(book_url: &str) -> i64 {
+        with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT \"group\" FROM books WHERE bookUrl = ?1",
+                    rusqlite::params![book_url],
+                    |r| r.get(0),
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .expect("书籍应存在")
+    }
+
+    /// [A.3] 目录刷新成功后：规则在章节落库事务内对本书应用（只加不摘）
+    #[test]
+    fn test_refresh_toc_applies_tag_group_rules() {
+        use std::sync::{Arc, Mutex};
+
+        let book_url = "https://r2-toc-rule.example.com/book/1";
+        let source_url = "https://r2-toc-rule-src.example.com";
+        let toc_url = "https://r2-toc-rule.example.com/toc";
+        const TOKEN: &str = "步骤5目录归组token甲";
+        const GROUP: &str = "步骤5目录归组组甲";
+
+        let _db_guard = setup_db_and_source(source_url);
+        with_database(|db| {
+            BookRepository::new(db.connection()).insert(&legado_core::models::Book {
+                book_url: book_url.to_string(),
+                origin: source_url.to_string(),
+                origin_name: "测试书源".to_string(),
+                name: "目录归组书甲".to_string(),
+                toc_url: toc_url.to_string(),
+                custom_tag: Some(TOKEN.to_string()),
+                ..legado_core::models::Book::default()
+            })?;
+            Ok(())
+        })
+        .expect("初始数据写入失败");
+        let rule_id = insert_toc_rule(TOKEN, GROUP);
+
+        let fetcher = ScriptedTocFetcher {
+            chapters_by_url: vec![(
+                toc_url.to_string(),
+                (0..2)
+                    .map(|i| WebChapter {
+                        index: i,
+                        title: format!("第{i}章"),
+                        url: format!("{toc_url}/c{i}"),
+                        is_vip: false,
+                        is_volume: false,
+                        is_pay: false,
+                        tag: None,
+                        variable: None,
+                        word_count: None,
+                    })
+                    .collect(),
+            )],
+            requested: Arc::new(Mutex::new(Vec::new())),
+            seed_progress_book_url: None,
+        };
+        let engine = WebBookEngine::new(fetcher);
+        let resp = refresh_toc_with_fetcher(book_url, source_url, &engine).expect("目录刷新应成功");
+        assert_eq!(resp.total, 2, "应解析到 2 个章节");
+
+        // 归组即刻生效：书掩码含新建组的 2^n 位（书初始 group=0，只加不摘）
+        let gid: i64 = with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT groupId FROM book_groups WHERE groupName = ?1",
+                    rusqlite::params![GROUP],
+                    |r| r.get(0),
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .expect("规则命中应按名建组");
+        let book_group = toc_rule_book_group(book_url);
+        assert_eq!(
+            book_group & gid,
+            gid,
+            "目录刷新事务内应按规则归组，got {book_group}"
+        );
+
+        cleanup_toc_rule_fixture(book_url, Some(rule_id), GROUP);
+    }
+
+    /// [A.3] 归组 UPDATE 失败（触发器 ABORT）→ 整个目录事务回滚：
+    /// 新章节不落地、书籍统计字段与组掩码均不变、刷新以错误收场
+    #[test]
+    fn test_refresh_toc_rule_failure_rolls_back_tx() {
+        use std::sync::{Arc, Mutex};
+
+        let book_url = "https://r2-toc-rollback.example.com/book/1";
+        let source_url = "https://r2-toc-rollback-src.example.com";
+        let toc_url = "https://r2-toc-rollback.example.com/toc";
+        const TOKEN: &str = "步骤5目录归组token乙";
+        const GROUP: &str = "步骤5目录归组组乙";
+
+        let _db_guard = setup_db_and_source(source_url);
+        with_database(|db| {
+            BookRepository::new(db.connection()).insert(&legado_core::models::Book {
+                book_url: book_url.to_string(),
+                origin: source_url.to_string(),
+                origin_name: "测试书源".to_string(),
+                name: "目录归组书乙".to_string(),
+                toc_url: toc_url.to_string(),
+                custom_tag: Some(TOKEN.to_string()),
+                total_chapter_num: 999,
+                ..legado_core::models::Book::default()
+            })?;
+            Ok(())
+        })
+        .expect("初始数据写入失败");
+        let rule_id = insert_toc_rule(TOKEN, GROUP);
+
+        // 触发器：只拦「改 group」的 UPDATE（派生字段单列写不受影响），
+        // 失败点精确落在 applier 回写上
+        with_database(|db| {
+            db.connection()
+                .execute_batch(
+                    "CREATE TRIGGER block_group_update_r2 BEFORE UPDATE ON books
+                 WHEN NEW.\"group\" != OLD.\"group\"
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .expect("创建触发器失败");
+
+        let fetcher = ScriptedTocFetcher {
+            chapters_by_url: vec![(
+                toc_url.to_string(),
+                vec![WebChapter {
+                    index: 0,
+                    title: "第一章".to_string(),
+                    url: format!("{toc_url}/c0"),
+                    is_vip: false,
+                    is_volume: false,
+                    is_pay: false,
+                    tag: None,
+                    variable: None,
+                    word_count: None,
+                }],
+            )],
+            requested: Arc::new(Mutex::new(Vec::new())),
+            seed_progress_book_url: None,
+        };
+        let engine = WebBookEngine::new(fetcher);
+        let err = refresh_toc_with_fetcher(book_url, source_url, &engine)
+            .expect_err("归组失败应使本次目录刷新失败");
+        assert!(
+            err.to_string().contains("blocked") || err.to_string().contains("归组"),
+            "错误应源自被拦截的归组回写，实际：{err}"
+        );
+
+        // 触发器先行撤除（断言失败也不污染共享库后续用例）
+        with_database(|db| {
+            db.connection()
+                .execute_batch("DROP TRIGGER IF EXISTS block_group_update_r2;")
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .ok();
+
+        // 整体回滚终态：新章节未落地、统计字段与组掩码保持播种值
+        let chapter_count: i64 = with_database(|db| {
+            BookChapterRepository::new(db.connection())
+                .find_by_book_url(book_url)
+                .map(|c| c.len() as i64)
+        })
+        .expect("章节计数失败");
+        assert_eq!(chapter_count, 0, "回滚后新章节不得落地");
+        let saved = with_database(|db| {
+            let book = BookRepository::new(db.connection())
+                .find_by_url(book_url)?
+                .expect("书籍记录应仍存在");
+            Ok(book)
+        })
+        .expect("书籍查询失败");
+        assert_eq!(saved.total_chapter_num, 999, "回滚后派生字段不得变");
+        assert_eq!(saved.group, 0, "回滚后组掩码不得置位");
+
+        cleanup_toc_rule_fixture(book_url, Some(rule_id), GROUP);
+    }
+
+    /// [A.3] 取回目录为空而沿用旧目录（Task #21 空结果保护路径）：
+    /// 提前返回，**不**应用标签分组规则
+    #[test]
+    fn test_refresh_toc_empty_toc_does_not_apply_rules() {
+        use std::sync::{Arc, Mutex};
+
+        let book_url = "https://r2-toc-empty.example.com/book/1";
+        let source_url = "https://r2-toc-empty-src.example.com";
+        let toc_url = "https://r2-toc-empty.example.com/toc";
+        const TOKEN: &str = "步骤5目录归组token丙";
+        const GROUP: &str = "步骤5目录归组组丙";
+
+        let _db_guard = setup_db_and_source(source_url);
+        with_database(|db| {
+            BookRepository::new(db.connection()).insert(&legado_core::models::Book {
+                book_url: book_url.to_string(),
+                origin: source_url.to_string(),
+                origin_name: "测试书源".to_string(),
+                name: "目录归组书丙".to_string(),
+                toc_url: toc_url.to_string(),
+                custom_tag: Some(TOKEN.to_string()),
+                ..legado_core::models::Book::default()
+            })?;
+            Ok(())
+        })
+        .expect("初始数据写入失败");
+
+        // 第一步：无规则时正常刷新，落下旧目录（1 章）
+        let fetcher = ScriptedTocFetcher {
+            chapters_by_url: vec![(
+                toc_url.to_string(),
+                vec![WebChapter {
+                    index: 0,
+                    title: "旧目录第一章".to_string(),
+                    url: format!("{toc_url}/c0"),
+                    is_vip: false,
+                    is_volume: false,
+                    is_pay: false,
+                    tag: None,
+                    variable: None,
+                    word_count: None,
+                }],
+            )],
+            requested: Arc::new(Mutex::new(Vec::new())),
+            seed_progress_book_url: None,
+        };
+        let engine = WebBookEngine::new(fetcher);
+        refresh_toc_with_fetcher(book_url, source_url, &engine).expect("首次刷新应成功");
+
+        // 第二步：植入规则后，fetcher 返回空目录 → 走「沿用旧目录」提前返回
+        let rule_id = insert_toc_rule(TOKEN, GROUP);
+        let fetcher2 = ScriptedTocFetcher {
+            chapters_by_url: vec![(toc_url.to_string(), vec![])],
+            requested: Arc::new(Mutex::new(Vec::new())),
+            seed_progress_book_url: None,
+        };
+        let engine2 = WebBookEngine::new(fetcher2);
+        let resp =
+            refresh_toc_with_fetcher(book_url, source_url, &engine2).expect("空目录应沿用旧目录");
+        assert_eq!(resp.total, 1, "应原样返回旧目录 1 章");
+
+        // 规则未应用：组掩码保持 0（且组不应被建出）
+        assert_eq!(
+            toc_rule_book_group(book_url),
+            0,
+            "空目录沿用旧目录时不得应用规则"
+        );
+        let group_exists: i64 = with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM book_groups WHERE groupName = ?1",
+                    rusqlite::params![GROUP],
+                    |r| r.get(0),
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .expect("组计数失败");
+        assert_eq!(group_exists, 0, "未应用的规则不应建组");
+
+        cleanup_toc_rule_fixture(book_url, Some(rule_id), GROUP);
     }
 
     // ─── fetch_chapter_content 测试 ──────────────────────────────────────────

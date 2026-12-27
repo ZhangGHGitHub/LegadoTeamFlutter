@@ -320,3 +320,42 @@ impl Deref for RhinoOptLong {
         &self.0
     }
 }
+
+/// Rhino 可空布尔入参（arity 可选版，语义同 [`RhinoOptLong`]）。
+///
+/// 背景：rquickjs `Opt<bool>` 只认 undefined、不认显式 null（与 `Opt<String>`
+/// 同陷阱，见模块头 2026-09-26 说明）——上游语料合法的
+/// `java.ajaxTestAll(urls, 5000, null)` 会报「Error converting from js 'null'
+/// into type 'boolean'」脚本异常。**用户裁决（2026-12-27）**：原版把 null
+/// 当作 false，故 null / undefined 均映射 `None`（调用侧按 false 处理），
+/// 其余按 bool 严格转换。仅用于裁决明确放行的注册点（如 ajaxTestAll 的
+/// `skipRateLimit`）；既有「保持严格转换（W4 边界）」的布尔参数
+/// （cache.get `onlyDisk`、isFloat 等）不得改用本类型。
+pub struct RhinoOptBool(pub Option<bool>);
+
+impl<'js> rquickjs::function::FromParam<'js> for RhinoOptBool {
+    fn param_requirement() -> rquickjs::function::ParamRequirement {
+        rquickjs::function::ParamRequirement::optional()
+    }
+
+    fn from_param<'a>(
+        params: &mut rquickjs::function::ParamsAccessor<'a, 'js>,
+    ) -> rquickjs::Result<Self> {
+        if params.is_empty() {
+            return Ok(RhinoOptBool(None));
+        }
+        let ctx = params.ctx().clone();
+        let value = params.arg();
+        if value.is_undefined() || value.is_null() {
+            return Ok(RhinoOptBool(None));
+        }
+        Ok(RhinoOptBool(Some(bool::from_js(&ctx, value)?)))
+    }
+}
+
+impl Deref for RhinoOptBool {
+    type Target = Option<bool>;
+    fn deref(&self) -> &Option<bool> {
+        &self.0
+    }
+}

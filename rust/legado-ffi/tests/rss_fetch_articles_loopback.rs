@@ -122,7 +122,7 @@ impl LoopbackServer {
                 if head.is_empty() {
                     continue;
                 }
-                let path = head
+                let raw_target = head
                     .lines()
                     .next()
                     .unwrap_or_default()
@@ -130,6 +130,19 @@ impl LoopbackServer {
                     .nth(1)
                     .unwrap_or_default()
                     .to_string();
+                // 代理绝对形式请求行（`GET http://host:port/path HTTP/1.1`，
+                // 源 header `Proxy` 键被消费为代理配置时出现）：提取路径部分
+                let path =
+                    if raw_target.starts_with("http://") || raw_target.starts_with("https://") {
+                        let after_scheme = raw_target
+                            .split_once("://")
+                            .map(|(_, rest)| rest)
+                            .unwrap_or_default();
+                        let slash = after_scheme.find('/').unwrap_or(after_scheme.len());
+                        after_scheme[slash..].to_string()
+                    } else {
+                        raw_target.clone()
+                    };
                 let (status, body) = match path.as_str() {
                     "/feed" => ("200 OK", RSS_BODY),
                     "/multi" => {
@@ -242,14 +255,18 @@ fn fetch_rss_articles_loopback_end_to_end() {
 
     // ---- 1) 真实 RSS：解析 + header 透传 + 落库 ----
     let feed_url = format!("{base}/feed");
-    // 说明：小写 `proxy` 会被 AnalyzeUrl 提取为代理配置并真的走代理（该语义
-    // 由 legado-fetcher `rss/request.rs` 的回环代理用例覆盖）；此处用大写
-    // `Proxy` 验证「合并后大小写不敏感剔除」在 FFI 全链路同样生效。
+    // 说明（步骤 5 第二轮统一口径，研究文档 §3.3 决策点 C）：源 header 的
+    // `proxy` 键（大小写不敏感，与搜索路径批2C `take_proxy_option` 同口径）
+    // 被消费为代理配置——请求真的经代理发出（绝对形式请求行），且该键绝不
+    // 作为 HTTP 头出网。此处用大写 `Proxy` 验证该口径在 FFI 全链路生效：
+    // 代理值指向回环服务器自身（服务器支持绝对形式请求行），断言经代理取回
+    // 同一 feed。小写 `proxy` 经 AnalyzeUrl 构造期提取的语义由 legado-fetcher
+    // `rss/request.rs` 的回环代理用例覆盖。
     add_source(
         &feed_url,
         serde_json::json!({
             "enabledCookieJar": true,
-            "header": "{\"X-Rss-Test\":\"1\",\"Proxy\":\"http://u:p@h:1\"}",
+            "header": format!(r#"{{"X-Rss-Test":"1","Proxy":"{}"}}"#, server.base_url()),
         }),
     );
 
@@ -272,12 +289,18 @@ fn fetch_rss_articles_loopback_end_to_end() {
         "description 首图应作为封面"
     );
 
-    // 请求头：源静态 header 透传；CookieJar 标记头只作内部门控、不得出网
+    // 请求头：源静态 header 透传；大写 `Proxy` 键被消费为代理配置（绝对形式
+    // 请求行）且绝不出网；CookieJar 标记头只作内部门控、不得出网
     {
         let head = server.first_head();
         assert!(!head.is_empty(), "至少 1 次请求");
         let lower = head.to_ascii_lowercase();
         assert!(lower.contains("x-rss-test: 1"), "源 header 应透传: {head}");
+        let request_line = head.lines().next().unwrap_or_default();
+        assert!(
+            request_line.starts_with(&format!("GET {feed_url}")),
+            "大写 `Proxy` 应被消费为代理配置（绝对形式请求行）: {head}"
+        );
         assert!(
             !head
                 .lines()

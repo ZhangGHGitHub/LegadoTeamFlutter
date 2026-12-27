@@ -14,13 +14,16 @@ import '../services/privacy_record_alias_store.dart';
 import '../widgets/app_progress_indicator.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/character_manage_dialog.dart';
+import 'edit_book_info_tag_editor.dart';
 import '../utils/book_open_utils.dart';
 import '../utils/error_message.dart';
 
 /// 书籍信息编辑页面
 ///
-/// 对齐 Android 原版 BookInfoEditActivity：可编辑书名、作者、封面地址与简介。
-/// 保存时调用 [BookApi.updateBook]，成功后返回 `true` 以便上一页刷新。
+/// 对齐 Android 原版 BookInfoEditActivity：可编辑书名、作者、封面地址与简介；
+/// 自定义标签编辑对齐参考版 `BookInfoEditScreen.kt` 的 KindEditor
+/// （见 [BookTagEditor]）。保存时调用 [BookApi.updateBook]，成功后返回
+/// `true` 以便上一页刷新。
 class EditBookInfoScreen extends ConsumerStatefulWidget {
   /// 待编辑的书籍对象
   final Book book;
@@ -37,6 +40,11 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
   late final TextEditingController _authorCtrl;
   late final TextEditingController _coverCtrl;
   late final TextEditingController _introCtrl;
+
+  /// 自定义标签编辑结果（初始值解析自 `Book.customTag`，见 [BookTagEditor]；
+  /// 对齐参考版 `BookInfoEditViewModel.loadBook` 的 customTag 解析口径：
+  /// 按「,」与「\n」分隔、trim、去空、去重，`BookInfoEditViewModel.kt:69`）
+  late List<String> _tags;
   bool _saving = false;
 
   @override
@@ -53,6 +61,18 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
     _introCtrl = TextEditingController(
       text: book.customIntro ?? book.intro ?? '',
     );
+    _tags = _parseCustomTags(book.customTag);
+  }
+
+  /// 解析 customTag 为标签列表（对齐参考版 `splitNotBlank(",", "\n").distinct()`）
+  static List<String> _parseCustomTags(String? raw) {
+    if (raw == null) return const [];
+    final result = <String>[];
+    for (final part in raw.split(RegExp(r'[,\n]'))) {
+      final tag = part.trim();
+      if (tag.isNotEmpty && !result.contains(tag)) result.add(tag);
+    }
+    return result;
   }
 
   @override
@@ -104,6 +124,32 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
               ),
             ),
             const SizedBox(height: 12),
+            // [R42 阶段 2A | 2026-11-23] 角色卡入口（契约 §2.56）
+            //
+            // 参考版位置：`BookInfoEditScreen.kt:223` 的 `BookKnowledgeEditCard`
+            // 「人物」按钮 → 人物列表页。我方 2A 只做手动建档最小闭环，
+            // 把「列表 + 新增 + 编辑 + 删除」收敛进 [CharacterManageDialog]，
+            // 不新建独立页面（5 个知识/关系页面明确不在本轮范围）。
+            //
+            // 仅在线书展示：详情页角色区块对本地书短路（与相关书同口径），
+            // 本地书建档后无处可见，故此处同样隐藏，避免「录了看不到」。
+            //
+            // [标签编辑对齐 2026-12-27] 位置从表单卡之后上移到头部卡之后：
+            // 参考版本就把知识/人物卡放在封面行正下方、全部文本字段之前
+            // （`BookInfoEditScreen.kt:222-229`）；且原底部位置在 360x753
+            // 小窗下距视口底仅约 14px，新增标签编辑区会把它挤出屏幕。
+            if (BookOpenUtils.isOnlineBook(widget.book)) ...[
+              Card(
+                child: ListTile(
+                  leading: const Icon(Symbols.group_rounded),
+                  title: Text(AppStrings.charactersLabel),
+                  subtitle: Text(AppStrings.characterManageEntryDesc),
+                  trailing: const Icon(Symbols.chevron_right_rounded),
+                  onTap: _saving ? null : _openCharacterManage,
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             // [LAYOUT_PLAN P1] 表单字段进 Card 分组（卡内 16dp）
             Card(
               child: Padding(
@@ -138,6 +184,15 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
                       textInputAction: TextInputAction.next,
                     ),
                     const SizedBox(height: 12),
+                    // 自定义标签编辑（对齐参考版 KindEditor 位置：源分类与
+                    // 简介之间，`BookInfoEditScreen.kt:271-284`）。参考版的
+                    // 只读「源分类」（kind）我方编辑页原本就不展示，本轮不新增。
+                    BookTagEditor(
+                      initialTags: _tags,
+                      onTagsChanged: (tags) =>
+                          setState(() => _tags = tags),
+                    ),
+                    const SizedBox(height: 12),
                     TextFormField(
                       controller: _introCtrl,
                       decoration: InputDecoration(
@@ -151,27 +206,6 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
                 ),
               ),
             ),
-            // [R42 阶段 2A | 2026-11-23] 角色卡入口（契约 §2.56）
-            //
-            // 参考版位置：`BookInfoEditScreen.kt:223` 的 `BookKnowledgeEditCard`
-            // 「人物」按钮 → 人物列表页。我方 2A 只做手动建档最小闭环，
-            // 把「列表 + 新增 + 编辑 + 删除」收敛进 [CharacterManageDialog]，
-            // 不新建独立页面（5 个知识/关系页面明确不在本轮范围）。
-            //
-            // 仅在线书展示：详情页角色区块对本地书短路（与相关书同口径），
-            // 本地书建档后无处可见，故此处同样隐藏，避免「录了看不到」。
-            if (BookOpenUtils.isOnlineBook(widget.book)) ...[
-              const SizedBox(height: 12),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Symbols.group_rounded),
-                  title: Text(AppStrings.charactersLabel),
-                  subtitle: Text(AppStrings.characterManageEntryDesc),
-                  trailing: const Icon(Symbols.chevron_right_rounded),
-                  onTap: _saving ? null : _openCharacterManage,
-                ),
-              ),
-            ],
           ],
         ),
       ),
@@ -244,12 +278,17 @@ class _EditBookInfoScreenState extends ConsumerState<EditBookInfoScreen> {
           (coverUrl.isEmpty || coverUrl == book.coverUrl) ? null : coverUrl;
       final customIntro =
           (intro.isEmpty || intro == book.intro) ? null : intro;
+      // 自定义标签：对齐参考版 `book.customTag = kindList.joinToString(",")
+      // .ifBlank { null }`（`BookInfoEditViewModel.kt:146`）——始终以「,」
+      // join 写入，空列表置 null；kind（源分类）不受影响。
+      final customTag = _tags.isEmpty ? null : _tags.join(',');
 
       final updated = book.copyWith(
         name: name,
         author: author,
         customCoverUrl: customCoverUrl,
         customIntro: customIntro,
+        customTag: customTag,
       );
 
       // [审查 P2-3] 改名/改作者后，readRecord / bookmarks 行仍持旧「书名+

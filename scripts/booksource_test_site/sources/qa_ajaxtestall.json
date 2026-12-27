@@ -1,0 +1,32 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/ajaxtestall",
+  "bookSourceName": "QA网络-ajaxTestAll批量检测",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：书源脚本内 java.ajaxTestAll(urls, timeout[, skipRateLimit]) 批量检测（步骤 5 第二轮：改走与 java.ajax 完全相同的统一请求路径——URL 选项生效、并发 4、返回顺序与入参一致、单项失败不中断批次）。\njsLib 定义 qaAjaxTestSummary；书名规则用 <js> 调脚本，对 4 个 URL 发起批量检测并汇总：\n1. /qa/ok1 → 占位页，预期成功（statusCode 200、callTime 为正数耗时 ms）；\n2. /jsapi/big5-text → Big5 字节、无任何编码声明，预期成功且正文经第四级统计探测正确还原（汇总含「Big5解码=OK」；FAIL=脚本路径编码识别与主流程不一致）；\n3. /jsapi/sjis-text → Shift_JIS 字节、无任何编码声明，预期同上（「SJIS解码=OK」）；\n4. http://qa-atest.invalid:__PORT__/x → .invalid 保留测试域，任何 DNS 无法解析，预期失败项 callTime=-3（错误码近似映射：超时-2/DNS-3/连接拒绝-4/连接中断-5/证书-6/其它-7；statusCode 0）。\n预期书名形如：ajaxTestAll[状态/耗时=200@正数 200@正数 200@正数 0@-3 Big5解码=OK SJIS解码=OK DNS项=-3]。\n操作：搜索关键词 QA → 打开书一详情，查看书名一项。\n参数说明：timeout 必传（上游无单参用法，缺失显式报错）；第三参 skipRateLimit 可选（本仓实现接受但不生效——脚本路径无限流器）。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 13,
+  "jsLib": "function qaAjaxTestSummary() {\n  var urls = [\n    'http://__HOST__:__PORT__/qa/ok1',\n    'http://__HOST__:__PORT__/jsapi/big5-text',\n    'http://__HOST__:__PORT__/jsapi/sjis-text',\n    'http://qa-atest.invalid:__PORT__/x'\n  ];\n  var res = JSON.parse(java.ajaxTestAll(urls, 5000));\n  var parts = [];\n  for (var i = 0; i < res.length; i++) {\n    parts.push(String(res[i].statusCode) + '@' + String(res[i].callTime));\n  }\n  var big5ok = String(res[1].body).indexOf('編碼識別') >= 0;\n  var sJisok = String(res[2].body).indexOf('エンコード識別') >= 0;\n  return 'ajaxTestAll[状态/耗时=' + parts.join(' ') + ' Big5解码=' + (big5ok ? 'OK' : 'FAIL') + ' SJIS解码=' + (sJisok ? 'OK' : 'FAIL') + ' DNS项=' + String(res[3].callTime) + ']';\n}",
+  "searchUrl": "http://__HOST__:__PORT__/search/utf8?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "<js>qaAjaxTestSummary()</js>",
+    "author": "class.author@text",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

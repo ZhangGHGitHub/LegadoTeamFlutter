@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -117886529;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -145016755;
 
 // Section: executor
 
@@ -9637,6 +9637,41 @@ fn wire__crate__ffi__ffi__set_image_cache_dir_impl(
         },
     )
 }
+fn wire__crate__ffi__ffi__set_import_copy_dir_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_import_copy_dir",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_dir = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Result::<_, ()>::Ok({
+                        crate::ffi::ffi::set_import_copy_dir(api_dir);
+                    })?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__ffi__ffi__set_mcp_port_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -13078,130 +13113,131 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__ffi__ffi__set_http_log_recording_impl(port, ptr, rust_vec_len, data_len)
         }
         275 => wire__crate__ffi__ffi__set_image_cache_dir_impl(port, ptr, rust_vec_len, data_len),
-        276 => wire__crate__ffi__ffi__set_mcp_port_impl(port, ptr, rust_vec_len, data_len),
-        277 => wire__crate__ffi__ffi__set_read_book_config_impl(port, ptr, rust_vec_len, data_len),
-        278 => wire__crate__ffi__ffi__set_source_variable_impl(port, ptr, rust_vec_len, data_len),
-        279 => wire__crate__ffi__ffi__set_theme_config_impl(port, ptr, rust_vec_len, data_len),
-        280 => wire__crate__ffi__ffi__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
-        281 => wire__crate__ffi__ffi__source_add_impl(port, ptr, rust_vec_len, data_len),
-        282 => wire__crate__ffi__ffi__source_call_back_btn_impl(port, ptr, rust_vec_len, data_len),
-        283 => wire__crate__ffi__ffi__source_check_impl(port, ptr, rust_vec_len, data_len),
-        284 => wire__crate__ffi__ffi__source_check_cancel_impl(port, ptr, rust_vec_len, data_len),
-        285 => wire__crate__ffi__ffi__source_check_stream_impl(port, ptr, rust_vec_len, data_len),
-        286 => wire__crate__ffi__ffi__source_delete_impl(port, ptr, rust_vec_len, data_len),
-        287 => wire__crate__ffi__ffi__source_disable_impl(port, ptr, rust_vec_len, data_len),
-        288 => wire__crate__ffi__ffi__source_enable_impl(port, ptr, rust_vec_len, data_len),
-        289 => wire__crate__ffi__ffi__source_export_impl(port, ptr, rust_vec_len, data_len),
-        290 => {
+        276 => wire__crate__ffi__ffi__set_import_copy_dir_impl(port, ptr, rust_vec_len, data_len),
+        277 => wire__crate__ffi__ffi__set_mcp_port_impl(port, ptr, rust_vec_len, data_len),
+        278 => wire__crate__ffi__ffi__set_read_book_config_impl(port, ptr, rust_vec_len, data_len),
+        279 => wire__crate__ffi__ffi__set_source_variable_impl(port, ptr, rust_vec_len, data_len),
+        280 => wire__crate__ffi__ffi__set_theme_config_impl(port, ptr, rust_vec_len, data_len),
+        281 => wire__crate__ffi__ffi__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
+        282 => wire__crate__ffi__ffi__source_add_impl(port, ptr, rust_vec_len, data_len),
+        283 => wire__crate__ffi__ffi__source_call_back_btn_impl(port, ptr, rust_vec_len, data_len),
+        284 => wire__crate__ffi__ffi__source_check_impl(port, ptr, rust_vec_len, data_len),
+        285 => wire__crate__ffi__ffi__source_check_cancel_impl(port, ptr, rust_vec_len, data_len),
+        286 => wire__crate__ffi__ffi__source_check_stream_impl(port, ptr, rust_vec_len, data_len),
+        287 => wire__crate__ffi__ffi__source_delete_impl(port, ptr, rust_vec_len, data_len),
+        288 => wire__crate__ffi__ffi__source_disable_impl(port, ptr, rust_vec_len, data_len),
+        289 => wire__crate__ffi__ffi__source_enable_impl(port, ptr, rust_vec_len, data_len),
+        290 => wire__crate__ffi__ffi__source_export_impl(port, ptr, rust_vec_len, data_len),
+        291 => {
             wire__crate__ffi__ffi__source_get_login_header_impl(port, ptr, rust_vec_len, data_len)
         }
-        291 => wire__crate__ffi__ffi__source_get_login_info_impl(port, ptr, rust_vec_len, data_len),
-        292 => wire__crate__ffi__ffi__source_import_impl(port, ptr, rust_vec_len, data_len),
-        293 => wire__crate__ffi__ffi__source_is_login_ui_v2_impl(port, ptr, rust_vec_len, data_len),
-        294 => wire__crate__ffi__ffi__source_list_impl(port, ptr, rust_vec_len, data_len),
-        295 => wire__crate__ffi__ffi__source_list_enabled_impl(port, ptr, rust_vec_len, data_len),
-        296 => {
+        292 => wire__crate__ffi__ffi__source_get_login_info_impl(port, ptr, rust_vec_len, data_len),
+        293 => wire__crate__ffi__ffi__source_import_impl(port, ptr, rust_vec_len, data_len),
+        294 => wire__crate__ffi__ffi__source_is_login_ui_v2_impl(port, ptr, rust_vec_len, data_len),
+        295 => wire__crate__ffi__ffi__source_list_impl(port, ptr, rust_vec_len, data_len),
+        296 => wire__crate__ffi__ffi__source_list_enabled_impl(port, ptr, rust_vec_len, data_len),
+        297 => {
             wire__crate__ffi__ffi__source_login_action_v2_impl(port, ptr, rust_vec_len, data_len)
         }
-        297 => wire__crate__ffi__ffi__source_login_ui_v2_impl(port, ptr, rust_vec_len, data_len),
-        298 => wire__crate__ffi__ffi__source_login_v1_impl(port, ptr, rust_vec_len, data_len),
-        299 => {
+        298 => wire__crate__ffi__ffi__source_login_ui_v2_impl(port, ptr, rust_vec_len, data_len),
+        299 => wire__crate__ffi__ffi__source_login_v1_impl(port, ptr, rust_vec_len, data_len),
+        300 => {
             wire__crate__ffi__ffi__source_put_login_header_impl(port, ptr, rust_vec_len, data_len)
         }
-        300 => wire__crate__ffi__ffi__source_put_login_info_impl(port, ptr, rust_vec_len, data_len),
-        301 => wire__crate__ffi__ffi__source_switch_apply_impl(port, ptr, rust_vec_len, data_len),
-        302 => wire__crate__ffi__ffi__source_switch_apply_cancel_impl(
+        301 => wire__crate__ffi__ffi__source_put_login_info_impl(port, ptr, rust_vec_len, data_len),
+        302 => wire__crate__ffi__ffi__source_switch_apply_impl(port, ptr, rust_vec_len, data_len),
+        303 => wire__crate__ffi__ffi__source_switch_apply_cancel_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        303 => wire__crate__ffi__ffi__source_switch_apply_prefetch_impl(
+        304 => wire__crate__ffi__ffi__source_switch_apply_prefetch_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        304 => wire__crate__ffi__ffi__source_switch_search_impl(port, ptr, rust_vec_len, data_len),
-        305 => wire__crate__ffi__ffi__source_switch_search_stream_impl(
+        305 => wire__crate__ffi__ffi__source_switch_search_impl(port, ptr, rust_vec_len, data_len),
+        306 => wire__crate__ffi__ffi__source_switch_search_stream_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        306 => wire__crate__ffi__ffi__source_update_impl(port, ptr, rust_vec_len, data_len),
-        307 => wire__crate__ffi__ffi__tag_group_rule_apply_to_book_impl(
+        307 => wire__crate__ffi__ffi__source_update_impl(port, ptr, rust_vec_len, data_len),
+        308 => wire__crate__ffi__ffi__tag_group_rule_apply_to_book_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        308 => wire__crate__ffi__ffi__tag_group_rule_delete_impl(port, ptr, rust_vec_len, data_len),
-        309 => wire__crate__ffi__ffi__tag_group_rule_list_impl(port, ptr, rust_vec_len, data_len),
-        310 => wire__crate__ffi__ffi__tag_group_rule_save_impl(port, ptr, rust_vec_len, data_len),
-        311 => wire__crate__ffi__ffi__tag_group_rule_sync_impl(port, ptr, rust_vec_len, data_len),
-        312 => wire__crate__ffi__ffi__tts_set_cache_dir_impl(port, ptr, rust_vec_len, data_len),
-        313 => wire__crate__ffi__ffi__tts_speak_impl(port, ptr, rust_vec_len, data_len),
-        314 => wire__crate__ffi__ffi__txt_search_impl(port, ptr, rust_vec_len, data_len),
-        315 => wire__crate__ffi__ffi__txt_search_count_impl(port, ptr, rust_vec_len, data_len),
-        316 => wire__crate__ffi__ffi__txt_search_in_chapter_impl(port, ptr, rust_vec_len, data_len),
-        317 => wire__crate__ffi__ffi__txt_search_regex_impl(port, ptr, rust_vec_len, data_len),
-        318 => wire__crate__ffi__ffi__txt_toc_rule_add_impl(port, ptr, rust_vec_len, data_len),
-        319 => wire__crate__ffi__ffi__txt_toc_rule_delete_impl(port, ptr, rust_vec_len, data_len),
-        320 => wire__crate__ffi__ffi__txt_toc_rule_import_impl(port, ptr, rust_vec_len, data_len),
-        321 => wire__crate__ffi__ffi__txt_toc_rule_import_default_impl(
+        309 => wire__crate__ffi__ffi__tag_group_rule_delete_impl(port, ptr, rust_vec_len, data_len),
+        310 => wire__crate__ffi__ffi__tag_group_rule_list_impl(port, ptr, rust_vec_len, data_len),
+        311 => wire__crate__ffi__ffi__tag_group_rule_save_impl(port, ptr, rust_vec_len, data_len),
+        312 => wire__crate__ffi__ffi__tag_group_rule_sync_impl(port, ptr, rust_vec_len, data_len),
+        313 => wire__crate__ffi__ffi__tts_set_cache_dir_impl(port, ptr, rust_vec_len, data_len),
+        314 => wire__crate__ffi__ffi__tts_speak_impl(port, ptr, rust_vec_len, data_len),
+        315 => wire__crate__ffi__ffi__txt_search_impl(port, ptr, rust_vec_len, data_len),
+        316 => wire__crate__ffi__ffi__txt_search_count_impl(port, ptr, rust_vec_len, data_len),
+        317 => wire__crate__ffi__ffi__txt_search_in_chapter_impl(port, ptr, rust_vec_len, data_len),
+        318 => wire__crate__ffi__ffi__txt_search_regex_impl(port, ptr, rust_vec_len, data_len),
+        319 => wire__crate__ffi__ffi__txt_toc_rule_add_impl(port, ptr, rust_vec_len, data_len),
+        320 => wire__crate__ffi__ffi__txt_toc_rule_delete_impl(port, ptr, rust_vec_len, data_len),
+        321 => wire__crate__ffi__ffi__txt_toc_rule_import_impl(port, ptr, rust_vec_len, data_len),
+        322 => wire__crate__ffi__ffi__txt_toc_rule_import_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        322 => wire__crate__ffi__ffi__txt_toc_rule_list_impl(port, ptr, rust_vec_len, data_len),
-        323 => wire__crate__ffi__ffi__txt_toc_rule_reorder_impl(port, ptr, rust_vec_len, data_len),
-        324 => {
+        323 => wire__crate__ffi__ffi__txt_toc_rule_list_impl(port, ptr, rust_vec_len, data_len),
+        324 => wire__crate__ffi__ffi__txt_toc_rule_reorder_impl(port, ptr, rust_vec_len, data_len),
+        325 => {
             wire__crate__ffi__ffi__txt_toc_rule_set_enabled_impl(port, ptr, rust_vec_len, data_len)
         }
-        325 => wire__crate__ffi__ffi__txt_toc_rule_update_impl(port, ptr, rust_vec_len, data_len),
-        326 => {
+        326 => wire__crate__ffi__ffi__txt_toc_rule_update_impl(port, ptr, rust_vec_len, data_len),
+        327 => {
             wire__crate__ffi__ffi__update_search_book_score_impl(port, ptr, rust_vec_len, data_len)
         }
-        327 => wire__crate__ffi__ffi__verification_cancel_impl(port, ptr, rust_vec_len, data_len),
-        328 => wire__crate__ffi__ffi__verification_pending_impl(port, ptr, rust_vec_len, data_len),
-        329 => wire__crate__ffi__ffi__verification_request_stream_impl(
+        328 => wire__crate__ffi__ffi__verification_cancel_impl(port, ptr, rust_vec_len, data_len),
+        329 => wire__crate__ffi__ffi__verification_pending_impl(port, ptr, rust_vec_len, data_len),
+        330 => wire__crate__ffi__ffi__verification_request_stream_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        330 => wire__crate__ffi__ffi__verification_submit_impl(port, ptr, rust_vec_len, data_len),
-        331 => wire__crate__ffi__ffi__version_impl(port, ptr, rust_vec_len, data_len),
-        332 => wire__crate__ffi__ffi__webbook_chapters_impl(port, ptr, rust_vec_len, data_len),
-        333 => wire__crate__ffi__ffi__webbook_content_impl(port, ptr, rust_vec_len, data_len),
-        334 => wire__crate__ffi__ffi__webbook_info_impl(port, ptr, rust_vec_len, data_len),
-        335 => wire__crate__ffi__ffi__webbook_search_impl(port, ptr, rust_vec_len, data_len),
-        336 => wire__crate__ffi__ffi__webdav_delete_impl(port, ptr, rust_vec_len, data_len),
-        337 => wire__crate__ffi__ffi__webdav_download_impl(port, ptr, rust_vec_len, data_len),
-        338 => wire__crate__ffi__ffi__webdav_download_file_impl(port, ptr, rust_vec_len, data_len),
-        339 => wire__crate__ffi__ffi__webdav_full_sync_impl(port, ptr, rust_vec_len, data_len),
-        340 => wire__crate__ffi__ffi__webdav_list_dir_impl(port, ptr, rust_vec_len, data_len),
-        341 => wire__crate__ffi__ffi__webdav_prune_backups_impl(port, ptr, rust_vec_len, data_len),
-        342 => wire__crate__ffi__ffi__webdav_server_delete_impl(port, ptr, rust_vec_len, data_len),
-        343 => wire__crate__ffi__ffi__webdav_server_save_impl(port, ptr, rust_vec_len, data_len),
-        344 => wire__crate__ffi__ffi__webdav_servers_list_impl(port, ptr, rust_vec_len, data_len),
-        345 => wire__crate__ffi__ffi__webdav_upload_impl(port, ptr, rust_vec_len, data_len),
-        346 => wire__crate__ffi__ffi__webdav_upload_file_impl(port, ptr, rust_vec_len, data_len),
-        347 => wire__crate__ffi__ffi__webview_cancel_impl(port, ptr, rust_vec_len, data_len),
-        348 => wire__crate__ffi__ffi__webview_pending_impl(port, ptr, rust_vec_len, data_len),
-        349 => {
+        331 => wire__crate__ffi__ffi__verification_submit_impl(port, ptr, rust_vec_len, data_len),
+        332 => wire__crate__ffi__ffi__version_impl(port, ptr, rust_vec_len, data_len),
+        333 => wire__crate__ffi__ffi__webbook_chapters_impl(port, ptr, rust_vec_len, data_len),
+        334 => wire__crate__ffi__ffi__webbook_content_impl(port, ptr, rust_vec_len, data_len),
+        335 => wire__crate__ffi__ffi__webbook_info_impl(port, ptr, rust_vec_len, data_len),
+        336 => wire__crate__ffi__ffi__webbook_search_impl(port, ptr, rust_vec_len, data_len),
+        337 => wire__crate__ffi__ffi__webdav_delete_impl(port, ptr, rust_vec_len, data_len),
+        338 => wire__crate__ffi__ffi__webdav_download_impl(port, ptr, rust_vec_len, data_len),
+        339 => wire__crate__ffi__ffi__webdav_download_file_impl(port, ptr, rust_vec_len, data_len),
+        340 => wire__crate__ffi__ffi__webdav_full_sync_impl(port, ptr, rust_vec_len, data_len),
+        341 => wire__crate__ffi__ffi__webdav_list_dir_impl(port, ptr, rust_vec_len, data_len),
+        342 => wire__crate__ffi__ffi__webdav_prune_backups_impl(port, ptr, rust_vec_len, data_len),
+        343 => wire__crate__ffi__ffi__webdav_server_delete_impl(port, ptr, rust_vec_len, data_len),
+        344 => wire__crate__ffi__ffi__webdav_server_save_impl(port, ptr, rust_vec_len, data_len),
+        345 => wire__crate__ffi__ffi__webdav_servers_list_impl(port, ptr, rust_vec_len, data_len),
+        346 => wire__crate__ffi__ffi__webdav_upload_impl(port, ptr, rust_vec_len, data_len),
+        347 => wire__crate__ffi__ffi__webdav_upload_file_impl(port, ptr, rust_vec_len, data_len),
+        348 => wire__crate__ffi__ffi__webview_cancel_impl(port, ptr, rust_vec_len, data_len),
+        349 => wire__crate__ffi__ffi__webview_pending_impl(port, ptr, rust_vec_len, data_len),
+        350 => {
             wire__crate__ffi__ffi__webview_request_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        350 => wire__crate__ffi__ffi__webview_submit_impl(port, ptr, rust_vec_len, data_len),
-        351 => wire__crate__ffi__ffi__webview_submit_result_with_cookies_impl(
+        351 => wire__crate__ffi__ffi__webview_submit_impl(port, ptr, rust_vec_len, data_len),
+        352 => wire__crate__ffi__ffi__webview_submit_result_with_cookies_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        352 => wire__crate__ffi__ffi__webview_submit_result_with_meta_impl(
+        353 => wire__crate__ffi__ffi__webview_submit_result_with_meta_impl(
             port,
             ptr,
             rust_vec_len,

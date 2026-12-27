@@ -259,15 +259,13 @@ fn fetch_url_body(url: &str) -> LegadoResult<String> {
         .map_err(|e| LegadoError::Database(format!("解析导入 URL 失败: {e}")))?;
     // 写侧 CookieJar 门控：导入动作无源上下文（上游 ImportDictRuleDialog
     // 同为显式导入、不经 BaseSource），恒不补标记。
+    // 步骤 5 第二轮：webView 分支外层预算放宽到 65s（60s 等待上限 + 5s 余量，
+    // [`dict_fetch_timeout`]）
+    let timeout = dict_fetch_timeout(&analyze_url);
     let body = crate::runtime::block_on(async {
-        match tokio::time::timeout(
-            Duration::from_secs(DICT_RULE_TIMEOUT_SECS),
-            fetch_body(&analyze_url, None),
-        )
-        .await
-        {
+        match tokio::time::timeout(timeout, fetch_body(&analyze_url, None)).await {
             Ok(result) => result,
-            Err(_) => Err(format!("抓取超时（>{DICT_RULE_TIMEOUT_SECS}s）: {url}")),
+            Err(_) => Err(format!("抓取超时（>{}s）: {url}", timeout.as_secs())),
         }
     })
     .map_err(LegadoError::Database)?;
@@ -322,16 +320,16 @@ pub(crate) fn search_dict_rule(rule: &DictRule, key: &str) -> Result<String, Str
     // 2. 取响应 body（单规则超时保护）
     // 写侧 CookieJar 门控：DictRule 无 enabledCookieJar 字段（上游
     // DictRule.search 构造 AnalyzeUrl 不传 source），恒不补标记。
+    // 步骤 5 第二轮：webView 分支外层预算放宽到 65s（60s 等待上限 + 5s 余量，
+    // [`dict_fetch_timeout`]，研究决策点 B：15s 硬包裹会截断 WebView 等待）；
+    // 普通分支保持 15s。
+    let timeout = dict_fetch_timeout(&analyze_url);
     let body = crate::runtime::block_on(async {
-        match tokio::time::timeout(
-            Duration::from_secs(DICT_RULE_TIMEOUT_SECS),
-            fetch_body(&analyze_url, None),
-        )
-        .await
-        {
+        match tokio::time::timeout(timeout, fetch_body(&analyze_url, None)).await {
             Ok(result) => result,
             Err(_) => Err(format!(
-                "请求超时（>{DICT_RULE_TIMEOUT_SECS}s）: {}",
+                "请求超时（>{}s）: {}",
+                timeout.as_secs(),
                 analyze_url.url()
             )),
         }
@@ -369,9 +367,19 @@ fn build_request(rule: &DictRule, key: &str) -> Result<AnalyzeUrl, String> {
     }
 }
 
-/// 取响应 body：data: URI 直接解码，否则发起 HTTP 请求
+/// 取响应 body：data: URI 直接解码，webView 选项走回流通道，其余普通 HTTP
 ///
-/// `pub(crate)`：cover_api（契约 §2.4.8 searchCoverRules）复用同一取体链路。
+/// `pub(crate)`：cover_api（契约 §2.4.8 searchCoverRules）与 txt_toc_rule_api
+/// （TXT 目录规则测试）复用同一取体链路——步骤 5 第二轮起三处一并获得地址
+/// 选项（webView/webJs/webViewDelayTime/bodyJs/dnsIp/proxy）消费，属预期。
+///
+/// 分支次序与搜索路径（`search_single_source`）/书源路径（`fetch_page`）一致：
+/// data URI 与 `type` 选项优先于 webView；`webView=true`（且无 `type`、非
+/// data URI）→ WebView 回流通道（等待上限 [`DEFAULT_WEBVIEW_TIMEOUT`] 60s，
+/// 无订阅者/`[ERROR]`/空结果/超时 → 明确错误、不静默回退普通 HTTP，用户裁决
+/// 2026-12-26）；其余 → `send_http_raw_with_client`（消费 proxy/dnsIp/retry/
+/// followRedirects/`$timeout`）→ 四级编码识别 → bodyJs（上游 `DictRule.search`
+/// 不传 source → 无书源上下文，缺省执行器口径；`type` 非空时函数内守卫不执行）。
 ///
 /// `cookie_jar_enabled`：写侧 CookieJar 门控开关（批 2 收尾接线）——
 /// `Some(true)` 时经 `web_book::apply_cookie_jar_marker_by_flag` 补内部标记头
@@ -400,17 +408,97 @@ pub(crate) async fn fetch_body(
     }
 
     let client = crate::http_state::shared_client().map_err(|e| e.to_string())?;
-    let headers = compose_fetch_headers(analyze_url, cookie_jar_enabled);
+    let mut headers = compose_fetch_headers(analyze_url, cookie_jar_enabled).unwrap_or_default();
+    // 步骤 5 第二轮（批2C 同口径）：`proxy` 是代理配置而非 HTTP 头——提取
+    // 代理配置（URL 选项 `proxy` 优先、header `proxy` 键次之）并剔除伪头
+    //（大小写不敏感），防代理凭据随普通 HTTP 头外泄。
+    let proxy = legado_fetcher::web_book::take_proxy_option(analyze_url, &mut headers);
+    legado_fetcher::web_book::strip_proxy_header(&mut headers);
+    // WebView 路径请求头快照（与 fetch_page/搜索路径同序）：仅显式请求头
+    //（CookieJar 内部标记头由 `serialize_webview_headers` 剔除，不进事件头）
+    let webview_headers = headers.clone();
+    let headers_opt = if headers.is_empty() {
+        None
+    } else {
+        Some(headers)
+    };
 
-    // P2-19 批3：urlOption followRedirects / retry 经 fetcher 汇聚点发送
-    //（文本路径；method 仍由 AnalyzeUrl 决定，语义与改前一致）
-    let response = legado_fetcher::analyze_request::send_text(&client, analyze_url, headers)
+    // webView 分支（data URI / `type` 已优先排除）：结果已是解码后 Unicode
+    // 字符串，跳过四级解码；bodyJs 不作用于 webView 分支（上游
+    // AnalyzeUrl.kt:523-526 同口径，由普通分支独占调用保证）
+    if fetch_body_uses_web_view(analyze_url) {
+        let fetched = legado_fetcher::web_book::webview_fetch(
+            analyze_url,
+            &webview_headers,
+            headers_opt,
+            &client,
+            proxy.as_deref(),
+            legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
+        )
         .await
-        .map_err(|e| format!("网络请求失败: {e}"))?;
-    if !response.is_success() {
-        return Err(format!("HTTP {}", response.status));
+        .map_err(|e| e.to_string())?;
+        return Ok(fetched.body);
     }
-    Ok(response.body)
+
+    // 普通分支（含 `type` 选项）：原始字节 + 四级编码识别（显式 charset →
+    // Content-Type → HTML meta → 统计探测 → lossy UTF-8），对齐搜索/书源
+    // 路径（改前 send_text 只认 Content-Type，meta-only GBK 页乱码）
+    let raw = legado_fetcher::web_book::send_http_raw_with_client(
+        &client,
+        analyze_url,
+        headers_opt,
+        proxy.as_deref(),
+    )
+    .await
+    .map_err(|e| format!("网络请求失败: {e}"))?;
+    if !raw.is_success() {
+        return Err(format!("HTTP {}", raw.status));
+    }
+    let body = legado_fetcher::web_book::decode_web_response(
+        &raw.body,
+        &raw.headers,
+        analyze_url.charset(),
+    );
+    // bodyJs：响应解码后对返回内容执行（与搜索、书源请求相同机制；
+    // 本函数错误形态为 String，LegadoError 转字符串上抛）
+    let body = legado_fetcher::web_book::apply_body_js_option_with(body, analyze_url, None)
+        .map_err(|e| e.to_string())?;
+    Ok(body)
+}
+
+/// `fetch_body` 是否走 WebView 回流通道（分支条件与 `fetch_body` 及搜索路径
+/// 一致：data URI 与 `type` 选项优先于 webView）
+fn fetch_body_uses_web_view(analyze_url: &AnalyzeUrl) -> bool {
+    analyze_url.use_web_view()
+        && analyze_url.response_type().is_none()
+        && !analyze_url.is_data_uri()
+}
+
+/// webView 分支外层超时的余量（秒）——审查建议 2（2026-12-27）
+///
+/// WebView 等待上限 [`DEFAULT_WEBVIEW_TIMEOUT`] 为 60s；外层预算若同为 60s，
+/// 边界上外层可能先超时，把 WebView 通道的明确错误（无订阅者/超时/`[ERROR]`）
+/// 掩盖成笼统的「请求超时」文案。外层留 5s 余量（65s），让内层错误先浮出。
+const WEBVIEW_OUTER_MARGIN_SECS: u64 = 5;
+
+/// 规则取体的外层超时预算（步骤 5 第二轮，研究决策点 B；审查建议 1+2
+/// 2026-12-27 起三处共用）
+///
+/// 普通分支保持既有 15s 硬上限；webView 分支放宽到
+/// [`DEFAULT_WEBVIEW_TIMEOUT`]（60s，与书源/搜索路径一致）+ [`WEBVIEW_OUTER_MARGIN_SECS`]
+/// 余量（65s）——原版字典无外层超时、BackstageWebView 等待 60s，15s 包裹会把
+/// WebView 等待截断；外层不留余量则在 60s 边界先超时、掩盖 WebView 明确错误。
+///
+/// `pub(crate)`（审查建议 1）：字典（[`search_dict_rule`] / [`fetch_url_body`]）、
+/// `cover_api::search_one_cover_rule`、`txt_toc_rule_api::fetch_url_body` 三处
+/// 共用同一取体链路（[`fetch_body`]），外层预算同口径。
+pub(crate) fn dict_fetch_timeout(analyze_url: &AnalyzeUrl) -> Duration {
+    if fetch_body_uses_web_view(analyze_url) {
+        legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT
+            + Duration::from_secs(WEBVIEW_OUTER_MARGIN_SECS)
+    } else {
+        Duration::from_secs(DICT_RULE_TIMEOUT_SECS)
+    }
 }
 
 /// 组装取体请求头：AnalyzeUrl 规则 headers + 按源开关补写侧 CookieJar 标记
@@ -888,6 +976,391 @@ mod tests {
                 .map(String::as_str),
             Some("rule")
         );
+    }
+
+    // ─── 步骤 5 第二轮：地址选项消费（webView/webJs/webViewDelayTime/bodyJs/
+    //     dnsIp/proxy；分支次序与搜索路径一致：data URI 与 type 优先于 webView）───
+
+    /// WebView 通道测试串行锁（全局单例通道；与 search.rs `SEARCH_WEBVIEW_TEST_LOCK`
+    /// 同语义，隔离订阅者状态）
+    static DICT_WEBVIEW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 清理 WebView 通道订阅者（与 search.rs `drain_search_webview_subscribers`
+    /// 同语义：广播一次哑请求促使已断开 Sender 被剔除，再取消）
+    fn drain_dict_webview_subscribers() {
+        let mgr = legado_core::webview_channel::webview_manager();
+        let handle = mgr.request(legado_core::webview_channel::WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://drain.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        });
+        let key = handle.key().to_string();
+        mgr.cancel(&key);
+    }
+
+    /// 回环探针服务器：记录每个请求头全文（含请求行；Content-Length 请求体
+    /// 读尽后丢弃），按指定状态码回固定正文。返回（端口，记录的头）。
+    fn spawn_dict_server(
+        status: u16,
+        body: &'static str,
+    ) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 回环服务器");
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                    if head.len() > 16 * 1024 {
+                        break;
+                    }
+                }
+                let head_str = String::from_utf8_lossy(&head).to_string();
+                let content_len = head_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = stream.read_exact(&mut body_buf);
+                }
+                if let Ok(mut guard) = seen_srv.lock() {
+                    guard.push(head_str);
+                }
+                let reason = if (200..300).contains(&status) {
+                    "OK"
+                } else {
+                    "Error"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (port, seen)
+    }
+
+    /// webView 有订阅者：字典规则经 WebView 回流通道取体（回环服务器零请求、
+    /// 通道事件字段正确、bodyJs 不作用于 webView 分支）
+    #[test]
+    fn test_dict_webview_rule_uses_channel_with_subscriber() {
+        let _lock = DICT_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_dict_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+
+        // 回环服务器：webView GET 分支不得对其发起任何普通 HTTP 请求
+        let (port, seen) = spawn_dict_server(200, "plain-body");
+        insert_rule(
+            "WebView字典",
+            &(format!(r#"http://127.0.0.1:{port}/dict?q=word,"#)
+                + r#"{"webView":true,"webJs":"document.title","webViewDelayTime":1200,"bodyJs":"result.replace('old','new')"}"#),
+            "",
+        );
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 事件通道为全局共享广播：按本测试目标 URL 过滤、丢弃并行测试的无关事件
+        let expected_url = format!("http://127.0.0.1:{port}/dict?q=word");
+        let url_filter = expected_url.clone();
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == url_filter {
+                    break e;
+                }
+            };
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "old-definition",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(entry.definitions.len(), 1);
+        assert_eq!(
+            entry.definitions[0], "【WebView字典】old-definition",
+            "WebView 回传正文应直达释义；bodyJs 不得作用于 webView 分支"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "webView 分支不得发普通 HTTP 请求（不静默回退）"
+        );
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(evt.url, expected_url);
+        assert_eq!(evt.js, "document.title", "webJs 应进事件 js 字段");
+        assert_eq!(evt.delay_time, 1200, "webViewDelayTime 应进 delay_time");
+
+        drain_dict_webview_subscribers();
+        clear_dict_rules();
+    }
+
+    /// webView 无订阅者：明确错误（文案说明 webView 要求与失败原因）、不回退
+    /// 普通 HTTP；`dict_lookup` 层逐规则 catch 跳过（其余规则不受影响）
+    #[test]
+    fn test_dict_webview_rule_without_subscriber_errors_and_skips() {
+        let _lock = DICT_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_dict_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+
+        let (port, seen) = spawn_dict_server(200, "plain-body");
+        let url_rule = format!(r#"http://127.0.0.1:{port}/dict?q=word,{{"webView":true}}"#);
+
+        // 直调单规则：错误文案明确（用户裁决 2026-12-26：不静默回退）
+        let rule = DictRule {
+            id: 0,
+            name: "无订阅者字典".to_string(),
+            url_rule: url_rule.clone(),
+            show_rule: String::new(),
+            is_enabled: true,
+            sort_order: 100,
+        };
+        let err = search_dict_rule(&rule, "word").unwrap_err();
+        assert!(
+            err.contains("webView=true") && err.contains("无 WebView 通道订阅者"),
+            "错误文案应说明 webView 选项要求与失败原因: {err}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "不得静默回退普通 HTTP（回环服务器零请求）"
+        );
+
+        // dict_lookup 层：该规则失败仅记日志跳过，正常规则不受影响
+        insert_rule("无订阅者字典", &url_rule, "");
+        insert_rule("正常", "data:text/plain;charset=utf-8,ok", "");
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(entry.definitions.len(), 1);
+        assert!(entry.definitions[0].starts_with("【正常】"));
+
+        drain_dict_webview_subscribers();
+        clear_dict_rules();
+    }
+
+    /// data URI 与 `type` 选项优先于 webView（分支次序对齐 fetch_page/搜索
+    /// 路径）：两者都不得进 WebView 通道（无订阅者即证明未走通道）
+    #[test]
+    fn test_dict_type_and_data_uri_take_priority_over_webview() {
+        let _lock = DICT_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_dict_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+
+        let (port, seen) = spawn_dict_server(200, "type-priority-ok");
+        // type 选项优先于 webView（字典普通分支不做 hex 编码——登记口径，
+        // 解码后原样返回文本）；若 webView 优先则无订阅者会报错
+        insert_rule(
+            "type优先",
+            &format!(r#"http://127.0.0.1:{port}/x,{{"type":"hex","webView":true}}"#),
+            "",
+        );
+        // data URI 优先于 webView（base64 形态携带选项，书山 bookUrl 同形态；
+        // "aGVsbG8=" = "hello"）
+        insert_rule(
+            "dataURI优先",
+            r#"data:text/plain;base64,aGVsbG8=,{"webView":true}"#,
+            "",
+        );
+
+        let entry = dict_lookup("word").unwrap();
+        // 两条规则均经普通分支/data URI 分支成功（无需 WebView 订阅者）；
+        // 同 sort_order 下顺序不定，按内容断言
+        assert_eq!(
+            entry.definitions.len(),
+            2,
+            "两规则都应成功（data URI 与 type 优先于 webView）"
+        );
+        let type_def = entry
+            .definitions
+            .iter()
+            .find(|d| d.starts_with("【type优先】"))
+            .expect("type 优先规则应有释义");
+        assert!(
+            type_def.contains("type-priority-ok"),
+            "type 优先应走普通分支解码返回文本: {type_def}"
+        );
+        let data_def = entry
+            .definitions
+            .iter()
+            .find(|d| d.starts_with("【dataURI优先】"))
+            .expect("data URI 优先规则应有释义");
+        assert!(
+            data_def.contains("hello"),
+            "data URI 应本地解码: {data_def}"
+        );
+        assert!(
+            !seen.lock().unwrap().is_empty(),
+            "type 优先规则应到达回环服务器（普通分支）"
+        );
+
+        drain_dict_webview_subscribers();
+        clear_dict_rules();
+    }
+
+    /// dnsIp：不可解析主机名经自定义解析直连指定 IP（Host 仍为原域名）
+    #[test]
+    fn test_dict_dns_ip_option_consumed() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+        let (port, seen) = spawn_dict_server(200, "dnsip-dict-ok");
+        insert_rule(
+            "dnsIp字典",
+            &format!(r#"http://dictip-probe.invalid:{port}/x,{{"dnsIp":"127.0.0.1"}}"#),
+            "",
+        );
+
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(
+            entry.definitions.len(),
+            1,
+            "dnsIp 自定义解析应直连 127.0.0.1"
+        );
+        assert!(entry.definitions[0].contains("dnsip-dict-ok"));
+        let head = seen
+            .lock()
+            .unwrap()
+            .first()
+            .expect("回环服务器应收到请求")
+            .clone();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("host: dictip-probe.invalid:{port}")),
+            "Host 头应保持原域名: {head}"
+        );
+
+        clear_dict_rules();
+    }
+
+    /// proxy（URL 选项）：请求经指定代理发出（目标 `.invalid` 直连必失败）；
+    /// `proxy` 伪头不出网
+    #[test]
+    fn test_dict_proxy_option_consumed() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+        let (proxy_port, heads) = spawn_dict_server(200, "proxy-dict-ok");
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        insert_rule(
+            "proxy字典",
+            &format!(r#"http://proxy-target.invalid/d,{{"proxy":"{proxy_url}"}}"#),
+            "",
+        );
+
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(entry.definitions.len(), 1, "应经回环代理取回");
+        assert!(entry.definitions[0].contains("proxy-dict-ok"));
+        let head = heads
+            .lock()
+            .unwrap()
+            .first()
+            .expect("代理应收到 1 次请求")
+            .clone();
+        let request_line = head.lines().next().unwrap_or_default();
+        assert!(
+            request_line.starts_with("GET http://proxy-target.invalid/d"),
+            "请求应经代理（绝对形式请求行）: {request_line}"
+        );
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("proxy:")),
+            "proxy 配置键不得作为 HTTP 头发送: {head}"
+        );
+
+        clear_dict_rules();
+    }
+
+    /// bodyJs：普通分支响应解码后执行（字典无书源上下文 → 缺省执行器口径，
+    /// `key`/`result` 绑定可用）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_dict_body_js_option_consumed() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+        let (port, _seen) = spawn_dict_server(200, "old-def");
+        insert_rule(
+            "bodyJs字典",
+            &format!(
+                r#"http://127.0.0.1:{port}/x?q={{key}},{{"bodyJs":"result.replace('old','new') + '|' + key"}}"#
+            ),
+            "",
+        );
+
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(entry.definitions.len(), 1);
+        assert_eq!(
+            entry.definitions[0], "【bodyJs字典】new-def|word",
+            "bodyJs 应替换响应正文且 key 绑定可用"
+        );
+
+        clear_dict_rules();
+    }
+
+    /// 无地址选项规则回归：普通分支行为不变（2xx 返回 body；非 2xx 报
+    /// `HTTP {status}` → 规则跳过，既有口径不动）
+    #[test]
+    fn test_dict_plain_rule_behavior_unchanged() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        clear_dict_rules();
+        let (port, seen) = spawn_dict_server(200, "plain-ok");
+        let (port404, _seen404) = spawn_dict_server(404, "not-found");
+        insert_rule("plain字典", &format!("http://127.0.0.1:{port}/x"), "");
+        insert_rule("404字典", &format!("http://127.0.0.1:{port404}/x"), "");
+
+        let entry = dict_lookup("word").unwrap();
+        assert_eq!(
+            entry.definitions.len(),
+            1,
+            "非 2xx 规则应跳过（既有 HTTP 状态码报错口径不变）"
+        );
+        assert_eq!(entry.definitions[0], "【plain字典】plain-ok");
+        assert!(!seen.lock().unwrap().is_empty(), "普通规则应照常到达服务器");
+
+        clear_dict_rules();
     }
 
     // ─── CRUD 全流程（经 API 层，DB 隔离）────────────────────────────────

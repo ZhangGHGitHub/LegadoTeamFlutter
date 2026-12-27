@@ -2190,13 +2190,30 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     final updated = book.copyWith(customCoverUrl: result);
     setState(() => _loadedBook = updated);
     if (_inBookshelf) {
+      // [审查意见 2 | 20261227] 只在保存成功时重读：原实现保存后无条件
+      // 重读，保存失败时界面上的新封面被悄悄改回旧值且无任何提示 → 现
+      // 失败时不重读、明确提示用户（界面保留新封面预览，库中仍为旧值）。
+      var saved = false;
       try {
         await ref.read(bookApiProvider).updateBook(updated);
+        saved = true;
         // [同步修复 | 20261227] 封面已更新：同步刷新书架侧（沿用书架
         // 管理页的既有做法），否则书架上仍显示旧封面。
         await ref.read(bookshelfNotifierProvider.notifier).refresh();
       } catch (e) {
         debugPrint('保存封面失败: $e');
+        if (mounted) _snack(AppStrings.coverSaveFailed(_errMsg(e)));
+      }
+      if (!saved) return;
+      // [步骤 5 第二轮 | 契约 §2.2/§2.58] updateBook 在 Rust 侧可能已按
+      // 标签分组规则自动并入分组，_loadedBook 仍是写入前旧对象 → 从 DB
+      // 重读同步，分组 chip 按库显示；重读失败不阻断（下次重载生效）。
+      try {
+        final fresh =
+            await ref.read(bookApiProvider).getBook(updated.bookUrl);
+        if (mounted && fresh != null) setState(() => _loadedBook = fresh);
+      } catch (e) {
+        debugPrint('封面保存后重读书籍失败（分组 chip 暂显旧值）: $e');
       }
     }
   }
@@ -2416,6 +2433,16 @@ extension _BookInfoBuilders on _BookInfoScreenState {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(AppStrings.addedToShelf(book.name))));
+      // [步骤 5 第二轮 | 契约 §2.2/§2.58] addBook 在 Rust 侧可能已按标签
+      // 分组规则自动并入分组，而 _loadedBook 仍是落库前旧对象（缺规则
+      // 组位）→ 从 DB 重读同步，分组 chip 按库显示；重读失败不阻断
+      //（书架列表已由 notifier 用 addBook 返回值同步）。
+      try {
+        final fresh = await ref.read(bookApiProvider).getBook(book.bookUrl);
+        if (mounted && fresh != null) setState(() => _loadedBook = fresh);
+      } catch (e) {
+        debugPrint('加书架后重读书籍失败（分组 chip 暂显旧值）: $e');
+      }
     }
   }
 

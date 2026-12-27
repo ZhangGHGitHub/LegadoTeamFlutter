@@ -7123,4 +7123,23 @@ class AppStrings {
               '原始内容前 120 字符：$preview'
           : '$method (RustApi object decode): expected a JSON object, got '
               '$actualType; first 120 characters: $preview';
+
+  // ----- 书籍信息编辑：自定义标签（对齐参考版 KindEditor，
+  // `BookInfoEditScreen.kt:410-549` + values-zh-rCN `my_tags/add_tag/edit_tag/tag`） -----
+  static String get bookInfoMyTags => _get('我的标签', 'My tags');
+  static String get bookInfoAddTagTitle => _get('添加标签', 'Add Tag');
+  static String get bookInfoEditTagTitle => _get('编辑标签', 'Edit Tag');
+  static String get bookInfoTagLabel => _get('标签', 'Tag');
+
+  // ----- [D5 Web 服务自启 | 2026-12-27] 其他设置页开关文案（键名与文案
+  // 对齐参考版 `strings.xml web_service_auto_start`：zh「启动应用时打开Web服务」
+  // / en "Start Web Service When App Opens"） -----
+  static String get webServiceAutoStartLabel =>
+      _get('启动应用时打开Web服务', 'Start Web Service When App Opens');
+
+  // ----- [审查意见 2 | 2026-12-27] 书籍详情页更换封面保存失败提示
+  // （原实现失败被静默吞掉并重读回旧封面，用户无感知） -----
+  static String coverSaveFailed(String error) => _locale == 'zh'
+      ? '封面保存失败：$error'
+      : 'Failed to save cover: $error';
 }

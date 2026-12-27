@@ -1822,7 +1822,14 @@ new Function('__legadoCode', 'return eval(__legadoCode);')({block_lit})"
     /// 搜索链均走该入口。本函数保留为「声明 charset 解码原语」及其
     /// `None` → lossy UTF-8 最终兜底，避免在共享原语上叠加统计探测造成
     /// 双份实现与隐式语义扩散。
+    ///
+    /// [步骤 5 第二轮 | 2026-12-27] 解码入口先剥离前导 UTF-8 BOM（EF BB BF，
+    /// 对齐上游 `Utf8BomUtils.removeUTF8BOM`）：此前 BOM 只在第四级自动探测
+    /// （`for_bom`）处理，声明编码路径（前三级）的 BOM 字符会残留在解码
+    /// 文本中；脚本请求路径（`legado-js` `network::decode_web_response`）
+    /// 同批对齐。
     pub fn decode_response_bytes(bytes: &[u8], charset: Option<&str>) -> String {
+        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
         match charset {
             Some(cs) if Self::is_non_utf8_charset(Some(cs)) => {
                 let enc = Self::encoding_for_label(cs);

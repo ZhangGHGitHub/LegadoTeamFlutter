@@ -285,6 +285,12 @@ async fn update_one_toc(
         legado_db::CacheBookRepository::new(conn)
             .clear_stale_chapter_urls(book_url)
             .map_err(|e| e.to_string())?;
+        // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动生效（契约 §2.9/§2.58，
+        // 与 FFI `refresh_toc` 同口径）：目录落库事务内对本书应用规则
+        // （只加不摘）；规则失败 ⇒ 事务回滚 ⇒ 本次目录更新失败。
+        // 取回目录为空的路径在上方提前返回 Err，不会走到这里（契约：
+        // 目录为空时不应用规则）。
+        legado_db::apply_tag_group_rules_to_book_tx(&tx, book_url).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
 

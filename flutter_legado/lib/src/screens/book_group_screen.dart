@@ -67,8 +67,10 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
 
   /// 打开标签分组规则管理 sheet（批3，契约 §2.58；审核 P0-2 整改）
   ///
-  /// 关闭后重新加载分组：「应用归组」可能按规则 groupName 自动建新组，
-  /// 书架刷新已在 sheet 内 sync 成功分支处理，这里只补分组列表。
+  /// 关闭后重新加载分组：「应用归组」/保存规则/删除规则均可能按规则
+  /// groupName 自动建新组（契约 §2.58：Rust 在同一事务内已对书架全部
+  /// 书籍应用规则，可能新建分组、改变书籍组位），书架刷新已在 sheet 内
+  /// 各成功分支处理，这里只补分组列表。
   Future<void> _openTagGroupRules() async {
     await showTagGroupRulesSheet(context);
     if (!mounted) return;

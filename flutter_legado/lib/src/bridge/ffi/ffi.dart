@@ -81,6 +81,18 @@ Future<void> setImageCacheDir({required String dir}) =>
 Future<void> setAudioCacheDir({required String dir}) =>
     RustLib.instance.api.crateFfiFfiSetAudioCacheDir(dir: dir);
 
+/// 注入「用阅读打开」导入副本目录（步骤 5 第二轮 C，契约 §2.2
+/// `setImportCopyDir`；与 `set_image_cache_dir`/`set_audio_cache_dir` 同型）
+///
+/// Flutter 侧启动时传应用支持目录（Dart `getApplicationSupportDirectory()`
+/// == 原生 filesDir）下 `external_import` 子目录（Android 侧
+/// `MainActivity.handleCopyContentUri` 的 VIEW intent 导入落盘位置）。
+/// 注入后该目录计入删除书籍「删除源文件」的可信根集合
+/// （`delete_books` 源文件清理）；其余校验（扩展名白名单/常规文件/
+/// 非符号链接）不变。未注入时根集合与历史完全一致（无回落默认值）。
+Future<void> setImportCopyDir({required String dir}) =>
+    RustLib.instance.api.crateFfiFfiSetImportCopyDir(dir: dir);
+
 /// 获取版本号
 Future<String> version() => RustLib.instance.api.crateFfiFfiVersion();
 

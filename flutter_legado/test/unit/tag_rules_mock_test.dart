@@ -5,7 +5,10 @@
 //   求值（禁用过滤 / 首命中 break / 非法正则跳过 / 空白 title→null /
 //   无命中组不输出 / regular 兜底 / 非法 tagsJson 抛错）；
 // - tagGroupRule*：CRUD + 全量/单书归组（命中加组、手动组位保留、幂等、
-//   书不存在 false）。
+//   书不存在 false）；
+// - [步骤 5 第二轮 | 2026-12-27] 写入路径自动归组（契约 §2.2/§2.9/§2.58）：
+//   updateBook/addBook/refreshToc 自动分组、重复调用幂等、无规则不变化、
+//   保存/删除规则后自动对全部书籍应用规则（不级联摘组）。
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -221,8 +224,9 @@ void main() {
       expect(await api.tagGroupRuleDelete(id: id), false);
     });
 
-    test('sync：命中加组（新组 2^n）、手动组位保留、幂等', () async {
-      // 受控书（唯一 bookUrl/标签，种子书标签不含「测试」字样 → changed 精确可断言）
+    test('save 自动全量归组：命中加组（新组 2^n）、手动组位保留、sync 幂等',
+        () async {
+      // 受控书（唯一 bookUrl/标签，种子书标签不含「测试」字样 → 命中精确可断言）
       await api.addBook(
         const Book(
           bookUrl: 'test://sync1',
@@ -240,6 +244,12 @@ void main() {
           group: 2, // 手动组位（= 种子组「收藏」）
         ),
       );
+      // 此时无规则：两本书 group 不变
+      expect((await api.getBook('test://sync1'))!.group, 0);
+      expect((await api.getBook('test://sync2'))!.group, 2);
+
+      // [步骤 5 第二轮 | 契约 §2.58] 保存规则即在同一事务内对书架全部书籍
+      // 应用规则（无需再手动 sync）
       await api.tagGroupRuleSave(
         ruleJson: jsonEncode({
           'pattern': '测试甲',
@@ -247,6 +257,18 @@ void main() {
           'order': 0,
         }),
       );
+      // 第一条规则已即时归组：S1（kind 命中）叠入新组位
+      final groupsAfterFirst = await api.getBookGroups();
+      final bitA =
+          groupsAfterFirst.firstWhere((g) => g.groupName == '测试组甲').groupId;
+      expect(bitA & (bitA - 1), 0, reason: '新组 ID 应为 2^n 位掩码');
+      expect((await api.getBook('test://sync1'))!.group, bitA);
+      expect(
+        (await api.getBook('test://sync2'))!.group,
+        2,
+        reason: 'S2 不匹配第一条规则，仅保留手动组位',
+      );
+
       await api.tagGroupRuleSave(
         ruleJson: jsonEncode({
           'pattern': '测试乙',
@@ -254,30 +276,18 @@ void main() {
           'order': 1,
         }),
       );
-
-      final changed = await api.tagGroupRuleSync();
-      expect(changed, 2, reason: '仅两本受控书命中（种子书不匹配规则）');
-
-      // 自动建的组存在于分组列表；取其真实位掩码断言（不硬编码 2^n 具体值）
       final groups = await api.getBookGroups();
-      final bitA =
-          groups.firstWhere((g) => g.groupName == '测试组甲').groupId;
       final bitB =
           groups.firstWhere((g) => g.groupName == '测试组乙').groupId;
-      expect(bitA & (bitA - 1), 0, reason: '新组 ID 应为 2^n 位掩码');
       expect(bitB & (bitB - 1), 0);
 
-      // sync1：kind 命中 → 叠入新组位（原无组）
-      final b1 = await api.getBook('test://sync1');
-      expect(b1!.group, bitA);
-
-      // sync2：customTag 命中 → 手动位保留 + 叠入新组位（只加组不摘组）
+      // S2：customTag 命中 → 手动位保留 + 叠入新组位（只加组不摘组）
       final b2 = await api.getBook('test://sync2');
       expect(b2!.group & 2, 2, reason: '手动分组位必须保留');
       expect(b2.group & bitB, bitB, reason: '应叠入新组位');
       expect(b2.group, 2 | bitB);
 
-      // 幂等：二次 sync 无变化
+      // 幂等：save 已自动归组，手动「应用归组」二次无变化
       expect(await api.tagGroupRuleSync(), 0);
     });
 
@@ -331,7 +341,8 @@ void main() {
       expect(groups.any((g) => g.groupName == '坏组'), false);
     });
 
-    test('applyToBook：单书归组、二次无变化、书不存在 false', () async {
+    test('applyToBook：save 已自动归组、手动摘组后可恢复、书不存在 false',
+        () async {
       await api.addBook(
         const Book(
           bookUrl: 'test://single',
@@ -340,6 +351,12 @@ void main() {
           group: 0,
         ),
       );
+      expect(
+        (await api.getBook('test://single'))!.group,
+        0,
+        reason: '无规则时 addBook 不归组',
+      );
+      // [步骤 5 第二轮] 保存规则即自动对全部书籍归组
       await api.tagGroupRuleSave(
         ruleJson: jsonEncode({
           'pattern': '唯一',
@@ -347,14 +364,17 @@ void main() {
           'order': 0,
         }),
       );
-      expect(await api.tagGroupRuleApplyToBook(bookUrl: 'test://single'), true);
       final b = await api.getBook('test://single');
-      expect(b!.group, isNot(0));
-      // 已归组再应用 → 无变化
+      expect(b!.group, isNot(0), reason: 'save 已自动归组');
+      // 已归组再手动应用 → 无变化
       expect(
         await api.tagGroupRuleApplyToBook(bookUrl: 'test://single'),
         false,
       );
+      // 手动摘掉组位后，单书应用入口可恢复（true 路径仍可达）
+      await api.setBookGroup('test://single', 0);
+      expect(await api.tagGroupRuleApplyToBook(bookUrl: 'test://single'), true);
+      expect((await api.getBook('test://single'))!.group, isNot(0));
       // 书不存在 → false
       expect(
         await api.tagGroupRuleApplyToBook(bookUrl: 'test://nonexistent'),
@@ -367,6 +387,258 @@ void main() {
         api.tagGroupRuleSave(ruleJson: '{invalid'),
         throwsA(anything),
       );
+    });
+  });
+
+  // ===== [步骤 5 第二轮 | 2026-12-27] 写入路径自动归组（契约 §2.2/§2.9/§2.58）=====
+  // updateBook/addBook/refreshToc 写入时按标签分组规则自动归组；
+  // tagGroupRuleSave/tagGroupRuleDelete 之后自动对书架全部书籍应用规则。
+  group('MockBookApi 写入路径自动归组（步骤 5 第二轮）', () {
+    late MockBookApi api;
+
+    setUp(() {
+      api = MockBookApi();
+    });
+
+    /// 取指定 groupName 的真实组位掩码（不硬编码 2^n 具体值）
+    Future<int> bitOf(String groupName) async {
+      final groups = await api.getBookGroups();
+      return groups.firstWhere((g) => g.groupName == groupName).groupId;
+    }
+
+    test('addBook 自动归组：命中标签并入 group，未命中不变', () async {
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '自动甲',
+          'groupName': '自动组甲',
+          'order': 0,
+        }),
+      );
+      final bit = await bitOf('自动组甲');
+
+      // kind 命中（customTag + kind 双来源之 kind）
+      final added = await api.addBook(
+        const Book(
+          bookUrl: 'test://auto-add1',
+          name: 'AA1',
+          kind: '自动甲类',
+          group: 0,
+        ),
+      );
+      expect(added.group & bit, bit, reason: '返回实例应携带规则组位');
+      expect((await api.getBook('test://auto-add1'))!.group & bit, bit);
+
+      // customTag 命中
+      final added2 = await api.addBook(
+        const Book(
+          bookUrl: 'test://auto-add2',
+          name: 'AA2',
+          customTag: '自动甲签',
+          group: 2, // 手动组位保留
+        ),
+      );
+      expect(added2.group, 2 | bit);
+
+      // 未命中：group 不变
+      final added3 = await api.addBook(
+        const Book(
+          bookUrl: 'test://auto-add3',
+          name: 'AA3',
+          kind: '不相关',
+          group: 0,
+        ),
+      );
+      expect(added3.group, 0);
+    });
+
+    test('updateBook 自动归组：标签命中并入 group、手动组位保留、重复调用幂等',
+        () async {
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '改签命中',
+          'groupName': '更新组',
+          'order': 0,
+        }),
+      );
+      final bit = await bitOf('更新组');
+
+      // 先落一本不命中的书（addBook 自动归组不触发），手动组位 2
+      await api.addBook(
+        const Book(
+          bookUrl: 'test://auto-upd',
+          name: 'U1',
+          kind: '原始分类',
+          group: 2,
+        ),
+      );
+      expect((await api.getBook('test://auto-upd'))!.group, 2);
+
+      // 编辑标签命中 → updateBook 自动并入规则组位，手动位保留
+      final current = (await api.getBook('test://auto-upd'))!;
+      await api.updateBook(current.copyWith(customTag: '改签命中'));
+      final after = (await api.getBook('test://auto-upd'))!;
+      expect(after.group, 2 | bit, reason: '只加组不摘手动分组');
+
+      // 重复调用幂等：二次 updateBook 无变化
+      await api.updateBook(after);
+      expect((await api.getBook('test://auto-upd'))!.group, 2 | bit);
+    });
+
+    test('refreshToc 自动归组：目录写入事务内对本书应用规则、重复刷新幂等',
+        () async {
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '刷新命中',
+          'groupName': '刷新组',
+          'order': 0,
+        }),
+      );
+      final bit = await bitOf('刷新组');
+
+      await api.addBook(
+        const Book(
+          bookUrl: 'test://auto-toc',
+          name: 'T1',
+          kind: '刷新命中',
+          group: 0,
+        ),
+      );
+      // addBook 已自动归组 → 先手动摘掉组位，模拟「库内未归组」状态，
+      // 以验证 refreshToc 自身的应用（Rust 在目录事务内执行）
+      await api.setBookGroup('test://auto-toc', 0);
+      expect((await api.getBook('test://auto-toc'))!.group, 0);
+
+      await api.refreshToc('test://auto-toc', 'mock://source');
+      expect(
+        (await api.getBook('test://auto-toc'))!.group & bit,
+        bit,
+        reason: 'refreshToc 自动归组',
+      );
+
+      // 重复刷新幂等
+      await api.refreshToc('test://auto-toc', 'mock://source');
+      expect((await api.getBook('test://auto-toc'))!.group, bit);
+
+      // 书不存在：no-op 不抛错
+      await api.refreshToc('test://auto-toc-none', 'mock://source');
+    });
+
+    test('无规则时：addBook/updateBook/refreshToc 均不改变分组', () async {
+      final added = await api.addBook(
+        const Book(
+          bookUrl: 'test://no-rule',
+          name: 'NR',
+          kind: '无规则类',
+          group: 0,
+        ),
+      );
+      expect(added.group, 0);
+      await api.updateBook(added.copyWith(name: 'NR2'));
+      expect((await api.getBook('test://no-rule'))!.group, 0);
+      await api.refreshToc('test://no-rule', 'mock://source');
+      expect((await api.getBook('test://no-rule'))!.group, 0);
+      // 种子书同样不受影响（无规则）
+      final seed = (await api.getBook('mock://book/5'))!;
+      expect(seed.group, 1, reason: '种子书科幻组位不变');
+    });
+
+    test('deleteRule：自动应用剩余规则、不级联摘组（已建组与归属保留）',
+        () async {
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '删甲',
+          'groupName': '删组甲',
+          'order': 0,
+        }),
+      );
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '删乙',
+          'groupName': '删组乙',
+          'order': 1,
+        }),
+      );
+      await api.addBook(
+        const Book(
+          bookUrl: 'test://del-a',
+          name: 'DA',
+          kind: '删甲类',
+          group: 0,
+        ),
+      );
+      await api.addBook(
+        const Book(
+          bookUrl: 'test://del-b',
+          name: 'DB',
+          customTag: '删乙签',
+          group: 0,
+        ),
+      );
+      // 两本书 addBook 时已按各自规则自动归组
+      final ga = (await api.getBook('test://del-a'))!;
+      final gb = (await api.getBook('test://del-b'))!;
+      expect(ga.group, isNot(0));
+      expect(gb.group, isNot(0));
+
+      // 取「删甲」规则 id 并删除
+      final list = jsonDecode(await api.tagGroupRuleList()) as List<dynamic>;
+      final ruleA =
+          list.firstWhere((r) => (r as Map)['pattern'] == '删甲') as Map;
+      final removed = await api.tagGroupRuleDelete(id: ruleA['id'] as int);
+      expect(removed, true);
+
+      // 只加组不摘：删除规则不回收已归组位（不级联删除已建组与书籍归属）
+      expect(
+        (await api.getBook('test://del-a'))!.group,
+        ga.group,
+        reason: '删除规则后书籍归属保留',
+      );
+      expect((await api.getBook('test://del-b'))!.group, gb.group);
+      final groups = await api.getBookGroups();
+      expect(
+        groups.any((g) => g.groupName == '删组甲'),
+        true,
+        reason: '已建组不级联删除',
+      );
+      // 剩余规则仍自动生效：删除不存在的 id → false 且无副作用
+      expect(await api.tagGroupRuleDelete(id: 999999), false);
+    });
+
+    test('save 规则后全书架自动归组（非仅当前操作书）+ 新建分组可见', () async {
+      // 三本受控书先落库（无规则 → 不归组）
+      for (final entry in const [
+        ('test://bulk-1', '批量甲一'),
+        ('test://bulk-2', '批量甲二'),
+        ('test://bulk-3', '批量乙'),
+      ]) {
+        await api.addBook(
+          Book(
+            bookUrl: entry.$1,
+            name: entry.$2,
+            kind: entry.$2,
+            group: 0,
+          ),
+        );
+      }
+      expect(await api.tagGroupRuleSync(), 0, reason: '无规则 sync 无变化');
+
+      // 保存一条命中两本书的规则 → 无需手动 sync 即全部归组
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '批量甲',
+          'groupName': '批量组',
+          'order': 0,
+        }),
+      );
+      final bit = await bitOf('批量组');
+      expect((await api.getBook('test://bulk-1'))!.group & bit, bit);
+      expect((await api.getBook('test://bulk-2'))!.group & bit, bit);
+      expect((await api.getBook('test://bulk-3'))!.group, 0);
+      // 新建分组出现在分组列表
+      final groups = await api.getBookGroups();
+      expect(groups.any((g) => g.groupName == '批量组'), true);
+      // 手动 sync 幂等
+      expect(await api.tagGroupRuleSync(), 0);
     });
   });
 }

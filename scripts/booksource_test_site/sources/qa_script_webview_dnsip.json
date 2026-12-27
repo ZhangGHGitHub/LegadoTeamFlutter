@@ -1,0 +1,32 @@
+{
+  "bookSourceUrl": "http://__HOST__:__PORT__/qa/script-webview-dnsip",
+  "bookSourceName": "QA网络-脚本WebView与dnsIp",
+  "bookSourceGroup": "QA网络测试",
+  "bookSourceType": 0,
+  "bookSourceComment": "验证目标：书源脚本内 java.ajax 的 URL 高级选项 webView / dnsIp（步骤 5 第二轮：脚本请求路径接线，与主流程同语义）。\njsLib 定义 qaScriptWebviewName / qaScriptDnsIpCheck；规则用 <js> 调脚本发请求：\n- 书名 = JS-WebView检测[...]：java.ajax 请求 /webjs/book1 并带选项 {\"webView\":true,\"webJs\":\"document.getElementById('qa-book-detail').textContent\",\"webViewDelayTime\":1500}。/webjs/book1 的书名/作者/简介由页面脚本延时 400ms 写入，普通 HTTP 直接请求拿不到——结果应含「QA测试书二」（脚本渲染内容经 WebView+webJs 取得）。若结果含 [ERROR] 且提示「无 WebView 通道订阅者」属预期（桌面/无头环境不可用 WebView，明确报错不静默回退普通 HTTP）；若显示的是未渲染的空内容/原始 HTML 说明 webView 选项未被脚本路径消费。\n- 作者 = JS-dnsIp检测[...]：java.ajax 请求 http://qa-script-dns.invalid:__PORT__/search/utf8?q=QA 并带选项 {\"dnsIp\":\"__HOST__\"}——.invalid 为保留测试顶级域，任何 DNS 都无法解析；dnsIp 指定解析到测试网站所在主机。预期 OK（页面含「QA搜索页」标记）；FAIL 且错误信息含 resolve/DNS 字样 = 脚本路径 dnsIp 未被消费。\n操作：搜索关键词 QA → 打开书一详情，查看详情页书名/作者两项「检测」文本。\n注意：WebView 检测依赖设备 WebView 通道（Android 模拟器可用）；两项检测互不依赖，可分别判定。",
+  "enabled": true,
+  "enabledExplore": false,
+  "customOrder": 12,
+  "jsLib": "function qaScriptWebviewName() {\n  var r = java.ajax(\"http://__HOST__:__PORT__/webjs/book1,{\\\"webView\\\":true,\\\"webJs\\\":\\\"document.getElementById('qa-book-detail').textContent\\\",\\\"webViewDelayTime\\\":1500}\");\n  return 'JS-WebView检测[' + r + ']';\n}\nfunction qaScriptDnsIpCheck() {\n  var r = java.ajax(\"http://qa-script-dns.invalid:__PORT__/search/utf8?q=QA,{\\\"dnsIp\\\":\\\"__HOST__\\\"}\");\n  var ok = String(r).indexOf('QA搜索页') >= 0;\n  return 'JS-dnsIp检测[' + (ok ? 'OK' : 'FAIL:' + String(r).substring(0, 60)) + ']';\n}",
+  "searchUrl": "http://__HOST__:__PORT__/search/utf8?q={{key}}",
+  "ruleSearch": {
+    "bookList": "class.book",
+    "name": "class.title@text",
+    "author": "class.author@text",
+    "bookUrl": "class.title@href"
+  },
+  "ruleBookInfo": {
+    "name": "<js>qaScriptWebviewName()</js>",
+    "author": "<js>qaScriptDnsIpCheck()</js>",
+    "intro": "class.intro@text",
+    "tocUrl": "class.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  }
+}

@@ -91,6 +91,8 @@ JSON 数组与单对象均可；`bookSourceUrl`、`bookSourceName` 为必填校�
 | `/echo/headers?q=` | 把服务器收到的**每个请求头**渲染成一条 `class.book` 搜索结果（名称为 `头名: 值`） |
 | `/echo/json` | 收到的全部请求头（JSON） |
 | `/jsapi/gbk-text` | GBK 字节纯文本，无任何编码声明（脚本编码识别验证） |
+| `/jsapi/big5-text` | Big5 字节纯文本（繁体中文），无任何编码声明（脚本第四级探测验证，步骤 5 第二轮新增） |
+| `/jsapi/sjis-text` | Shift_JIS 字节纯文本（日文），无任何编码声明（同上） |
 | `/jsapi/flaky-text` | 第 1 次请求 503，之后 200（体 `QA-FLAKY-OK-重试成功`）（脚本重试验证） |
 | `/jsapi/echo` | 收到的全部请求头 JSON（脚本自定义头验证） |
 | `/slow/<秒>` | 等待 0..30 秒（越界夹取）后返回 UTF-8 搜索页 |
@@ -119,8 +121,10 @@ HTTP 代理处理。目标主机以 `.invalid` 结尾（QA 专用不可解析测
 | QA网络-代理请求 | `proxy` 被消费 + 代理配置不作为请求头外发 | 搜索 QA | 结果含 `X-QA-Via-Proxy: 1`（经代理模式到达）且日志有 PROXY-MODE 行；结果中**不应有** proxy 条目。若报 DNS 解析错误=proxy 未被消费（.invalid 域名直连必失败） |
 | QA网络-慢响应 | 慢响应等待 | 搜索 QA，计时 | 约 6 秒后返回 2 本（单源 30s 预算内）；日志有 SLOW 行。延伸：改 `/slow/35` 可观察超时行为 |
 | QA网络-脚本请求一致性 | 脚本内 `java.ajax`：编码识别/重试/请求头与主流程一致 | 搜索 QA → 打开书一详情 | 书名=「JS编码检测[正确中文]」；作者=「JS重试检测[QA-FLAKY-OK-重试成功]」（重测前先 `/flaky/reset`；显示 QA-FLAKY-FAIL 或 [ERROR] = 脚本路径未消费 retry）；简介=「JS请求头检测 X-QA-Js-Header=js-ok / UA=...」。注：书名/作者为 `<js>` 拼接规则，若字段为空且网站日志无对应请求，多为规则 JS 语法错误被应用静默吞掉（并非请求未发出） |
+| QA网络-脚本WebView与dnsIp | 脚本内 `java.ajax` 的 URL 选项 `webView`/`webJs`/`webViewDelayTime` 与 `dnsIp`（步骤 5 第二轮新增） | 搜索 QA → 打开书一详情 | 书名=「JS-WebView检测[含 QA测试书二 …]」（脚本渲染内容经 WebView+webJs 取得；提示「无 WebView 通道订阅者」= 无 WebView 能力环境，明确报错不静默回退属预期）；作者=「JS-dnsIp检测[OK]」（`.invalid` 域名经 dnsIp 直达；FAIL 且含 resolve/DNS 字样 = 脚本路径 dnsIp 未消费） |
+| QA网络-ajaxTestAll批量检测 | 脚本内 `java.ajaxTestAll(urls, timeout)` 批量检测（步骤 5 第二轮新增：统一请求路径/并发 4/保序/失败不中断/错误码近似） | 搜索 QA → 打开书一详情 | 书名形如「ajaxTestAll[状态/耗时=200@正数 200@正数 200@正数 0@-3 Big5解码=OK SJIS解码=OK DNS项=-3]」（Big5/SJIS 两项同时验证脚本路径第四级探测与统一路径贯通；DNS 项 callTime=-3 为错误码近似映射） |
 
-建议验证顺序：基本UTF8 → GBK 两源 → 请求头回显 → bodyJs → 重试 → 慢响应 → WebView → dnsIp → 代理 → 脚本请求一致性。
+建议验证顺序：基本UTF8 → GBK 两源 → 请求头回显 → bodyJs → 重试 → 慢响应 → WebView → dnsIp → 代理 → 脚本请求一致性 → 脚本WebView与dnsIp → ajaxTestAll批量检测。
 
 ## 六、已知边界与不确定的写法（如实登记）
 
@@ -139,9 +143,10 @@ HTTP 代理处理。目标主机以 `.invalid` 结尾（QA 专用不可解析测
    `<script>` 源码文本），规则按 CSS 选择器取元素不受脚本文本影响；但**未实测**应用 WebView
    通道对含脚本页面的回传形态。若详情解析异常，可把 webJs 改为
    `document.getElementById('qa-book-detail').outerHTML` 缩小返回面再试。
-4. **脚本路径第四级解码与主流程实现不同**：主流程用 chardetng 统计探测，`java.ajax` 路径用
-   encoding_rs「严格 UTF-8 → GB18030 无损试解码」近似（`rust/legado-js/src/host_api/network.rs`
-   注释登记）。GBK 文本两者均应正确还原，但该差异本身就是要观察的对象——结果不一致请如实记录。
+4. **脚本路径第四级解码与主流程实现已统一**（步骤 5 第二轮，2026-12-27）：两条路径现均用
+   chardetng 统计探测（此前 `java.ajax` 路径为 encoding_rs「严格 UTF-8 → GB18030 无损试解码」
+   近似）。GBK/Big5/Shift_JIS 文本两者均应正确还原；解码入口同批对齐了前导 UTF-8 BOM 剥离
+   （上游 `Utf8BomUtils.removeUTF8BOM` 语义）。若仍出现两路径结果不一致请如实记录。
 5. **`/flaky` 计数器持续累计**：一次搜索消耗失败额度后，重复搜索直接命中 200。每轮重测前
    访问 `/flaky/reset`（或重启网站）。`/jsapi/flaky-text` 同理（第 1 次请求后复位）。
 6. **代理模式仅支持 http 明文**：不模拟 CONNECT/https 代理；`.invalid` 测试域的「代理解析」

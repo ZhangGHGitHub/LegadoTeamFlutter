@@ -347,6 +347,16 @@ extension _BookInfoLoad on _BookInfoScreenState {
               // 改名）：更新前登记旧名别名，更新成功后刷新隐私快照。
               final renamed = await _recordRenameAlias(book, b);
               await api.updateBook(b);
+              // [步骤 5 第二轮 | 契约 §2.2/§2.58] updateBook（及上方
+              // refreshToc）在 Rust 侧可能已按标签分组规则自动并入分组，
+              // 内存 b.group 仍是写入前旧快照 → 从 DB 重读并仅同步 group
+              // 字段，防止详情页分组 chip 显示旧分组；重读失败不阻断主流程。
+              try {
+                final fresh = await api.getBook(b.bookUrl);
+                if (fresh != null) b = b.copyWith(group: fresh.group);
+              } catch (e) {
+                debugPrint('详情回写后重读分组失败（分组 chip 暂显旧值）: $e');
+              }
               if (renamed) await _refreshPrivacyAfterRename();
               // [fix 20261227] 回写 DB 后通知书架刷新，避免书架 UI 与
               // DB 短暂不一致（沿用编辑页 _save 的既有做法）。
@@ -404,6 +414,16 @@ extension _BookInfoLoad on _BookInfoScreenState {
             try {
               final renamed = await _recordRenameAlias(book, b);
               await api.updateBook(b);
+              // [步骤 5 第二轮 | 契约 §2.2/§2.58] updateBook 在 Rust 侧可能
+              // 已按标签分组规则自动并入分组，内存 b.group 仍是写入前旧快照
+              // → 从 DB 重读并仅同步 group 字段，防止详情页分组 chip 显示
+              // 旧分组；重读失败不阻断主流程。
+              try {
+                final fresh = await api.getBook(b.bookUrl);
+                if (fresh != null) b = b.copyWith(group: fresh.group);
+              } catch (e) {
+                debugPrint('U7 回写后重读分组失败（分组 chip 暂显旧值）: $e');
+              }
               if (renamed) await _refreshPrivacyAfterRename();
               // [fix 20261227] 回写 DB 后通知书架刷新，避免书架 UI 与
               // DB 短暂不一致（沿用编辑页 _save 的既有做法）。

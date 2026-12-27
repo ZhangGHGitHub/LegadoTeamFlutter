@@ -49,6 +49,14 @@ mixin MockBookApiStore {
   /// 分组位掩码 ID 游标（2^n，独立于通用实体自增 ID）
   int _nextGroupBit = 1;
 
+  /// 标签分组归组主体（契约 §2.58；实现在 [MockBookApiContentExt]）。
+  ///
+  /// [步骤 5 第二轮] `updateBook`/`addBook`（契约 §2.2）与 `refreshToc`
+  /// （契约 §2.9）写入时自动按标签分组规则归组，需要跨分域 mixin 调用本
+  /// 方法；声明为抽象成员使各分域 mixin（`on MockBookApiStore` 约束）可经
+  /// 此类型访问，[MockBookApi] 最终 with [MockBookApiContentExt] 提供实现。
+  Future<int> _mockApplyTagGroupRules(String? onlyBookUrl);
+
   /// 备份探测结果（Mock 默认：JSON 备份、无需密码）
   ///
   /// 批5 起：`backupInspect` 先校验文件存在与基本格式，再按内容计算探测

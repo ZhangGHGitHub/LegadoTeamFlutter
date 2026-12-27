@@ -250,8 +250,11 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
   Future<bool> addBook(Book book) async {
     try {
       final api = ref.read(bookApiProvider);
-      await api.addBook(book);
-      state = state.copyWith(books: [...state.books, book]);
+      // [步骤 5 第二轮 | 契约 §2.2/§2.58] Rust 写入前按标签分组规则并入
+      // group 并返回落库实例——书架列表消费返回值而非入参旧对象，避免
+      // 书架分组标签显示未归组的陈旧 group。
+      final saved = await api.addBook(book);
+      state = state.copyWith(books: [...state.books, saved]);
       // [P4-2b V4] 新加入的视频书触发视频聚合分组出现
       _applyVideoGroup();
       return true;

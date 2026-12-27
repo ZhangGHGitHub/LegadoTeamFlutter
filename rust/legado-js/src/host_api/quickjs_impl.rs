@@ -30,7 +30,7 @@
 #![cfg(feature = "quickjs")]
 
 use crate::host_api::coerce::{
-    RhinoInt, RhinoLong, RhinoOptInt, RhinoOptLong, RhinoOptStr, RhinoStr,
+    RhinoInt, RhinoLong, RhinoOptBool, RhinoOptInt, RhinoOptLong, RhinoOptStr, RhinoStr,
 };
 use legado_core::LegadoError;
 
@@ -5027,15 +5027,38 @@ fn register_misc_apis<'js>(
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 
-    // ajaxTestAll(urls) -> String（入参宽松收敛同 ajaxAll：上游 Kotlin
-    // `ajaxTestAll(urlList: Array<String>, timeout: Int)`，JsExtensions.kt:173）
+    // ajaxTestAll(urls, timeout, skipRateLimit?) -> String（JSON 数组，StrResponse 形态）
+    // 上游 Kotlin 两个重载：`ajaxTestAll(urlList: Array<String>, timeout: Int)` 与
+    // `(urlList, timeout, skipRateLimit: Boolean = false)`（JsExtensions.kt:219-234）
+    // ——timeout 为必传位置参数、无单参用法。我方单函数收敛（步骤 5 第二轮，
+    // 批量机制走统一请求路径，见 network::ajax_test_all_eval）：
+    // - urls：LooseStrList 宽松收敛（同 ajaxAll：JS 数组 → 元素级 ToString 的
+    //   JSON 数组文本；null/undefined → 空串 = 空列表）；
+    // - timeout：RhinoOptLong（缺失/null/undefined → None → misc_api 显式报错）；
+    // - skipRateLimit：RhinoOptBool（缺失/null/undefined → None → 按 false；
+    //   接受但不生效——我方脚本路径无限流器）。显式 null 按 false 为用户
+    //   裁决（2026-12-27，原版把 null 当 false）：rquickjs `Opt<bool>` 只认
+    //   undefined、不认显式 null（同 `Opt<String>` 陷阱），故换用与
+    //   timeout（RhinoOptLong）同型的可空包装。arity 注意：必须走 FromParam
+    //   optional + is_empty 防御的包装类型而非 NullBool（blanket single
+    //   要求、无防御，可空参数之后再放「必需」参数会让少参调用在
+    //   ParamsAccessor::arg 越界断言 panic）——RhinoOptBool 自带守卫。
     mount_dual(
         java,
         globals,
         "ajaxTestAll",
-        rquickjs::Function::new(ctx.clone(), |urls: LooseStrList| -> String {
-            misc_api::ajax_test_all(&urls.0)
-        })
+        rquickjs::Function::new(
+            ctx.clone(),
+            |ctx: rquickjs::Ctx<'js>,
+             urls: LooseStrList,
+             timeout: RhinoOptLong,
+             skip_rate_limit: RhinoOptBool|
+             -> String {
+                let eval =
+                    |code: &str, result: Option<&str>| eval_js_in_current_ctx(&ctx, code, result);
+                misc_api::ajax_test_all(&urls.0, timeout.0, skip_rate_limit.0, Some(&eval))
+            },
+        )
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?,
     )?;
 

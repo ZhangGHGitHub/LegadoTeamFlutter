@@ -49,7 +49,7 @@ pub use repository::book_character_repository::{
 pub use repository::book_group_repository::{BookGroup, BookGroupRepository};
 pub use repository::book_marking_repository::BookMarkingRepository;
 pub use repository::book_memo_repository::{BookMemo, BookMemoRepository};
-pub use repository::book_repository::BookRepository;
+pub use repository::book_repository::{delete_book_with_memos, BookRepository};
 pub use repository::book_source_check_state_repository::{
     BookSourceCheckStateRepository, BOOK_SOURCE_QUERY_CHUNK_SIZE,
 };
@@ -84,7 +84,8 @@ pub use repository::server_repository::{
     ServerRepository, DEFAULT_WEBDAV_SERVER_ID, DEFAULT_WEBDAV_SERVER_NAME,
 };
 pub use repository::tag_group_applier::{
-    apply_tag_group_rules_to_all, apply_tag_group_rules_to_book,
+    apply_tag_group_rules_to_all, apply_tag_group_rules_to_all_tx, apply_tag_group_rules_to_book,
+    apply_tag_group_rules_to_book_tx, compute_book_group_mask,
 };
 pub use repository::tag_group_rule_repository::TagGroupRuleRepository;
 pub use repository::txt_toc_rule_repository::{TxtTocRuleRecord, TxtTocRuleRepository};

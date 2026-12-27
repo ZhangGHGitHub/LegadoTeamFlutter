@@ -8,12 +8,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::host_api::runtime_bridge::block_on;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use legado_core::LegadoError;
 use legado_net::{
-    CookiePersistence, CookieStore, LegadoClient, LegadoClientConfig, LegadoRequest, Method,
-    ResponseDecoder, COOKIE_JAR_HEADER,
+    default_user_agent, parse_dns_ips, CookiePersistence, CookieStore, DnsIpResolver, LegadoClient,
+    LegadoClientConfig, LegadoRequest, Method, ResponseDecoder, COOKIE_JAR_HEADER,
 };
 use legado_parser::{AnalyzeUrl, RequestMethod};
 
@@ -453,7 +455,9 @@ fn shared_client_no_redirect(url: &str) -> Result<LegadoClient, String> {
 ///
 /// `result_json` 非空时对应上游 `AnalyzeUrl.evalJS(js, result)` 的
 /// `bindings["result"]` 绑定（URL 选项 `js` / `bodyJs`）。
-type JsEvalCallback<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<String, String>;
+// pub（步骤 5 第二轮）：`misc_api::ajax_test_all` 等 network 模块外的宿主
+// 入口需转发当前上下文求值闭包（类型名跨模块引用）
+pub type JsEvalCallback<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<String, String>;
 
 /// 模板/bodyJs 求值上下文
 ///
@@ -559,6 +563,17 @@ struct PreparedRequest {
     response_type: Option<String>,
     body_js: Option<String>,
     data_uri_bytes: Option<Vec<u8>>,
+    /// URL 选项 `webView`（步骤 5 第二轮：与主流程 `fetch_page` 同样消费，
+    /// 派发见 [`send_plan_typed`]；`type` 选项优先于 webView——对齐上游
+    /// `getStrResponseAwait` 与主流程的分支次序）
+    use_web_view: bool,
+    /// URL 选项 `webJs`：WebView 中执行的 JS（缺省 WebView 收集 outerHTML）
+    web_js: Option<String>,
+    /// URL 选项 `webViewDelayTime`：WebView 等待延时（毫秒）
+    web_view_delay_time: u64,
+    /// URL 选项 `dnsIp`：自定义域名解析（逗号分隔 IP，非法段跳过；
+    /// 空 = 回落系统 DNS。与主流程共用 `legado_net::dns_ip` 实现）
+    dns_ip: String,
 }
 
 /// 一次响应（统一 raw / text 路径）
@@ -568,6 +583,10 @@ struct RawResponse {
     headers: HashMap<String, String>,
     body: Vec<u8>,
     url: String,
+    /// `body` 已是解码后 Unicode 文本的字节形态（步骤 5 第二轮：webView
+    /// 分支回流结果）——[`finalize_response`] 不得再解码/补 XML 前缀/执行
+    /// `bodyJs`（对齐上游 `executeStrRequest` webView 分支直接返回）
+    pre_decoded: bool,
 }
 
 /// 校验并解析 JS 宿主入口的 HTTP 方法（对齐既有入口允许集）
@@ -689,6 +708,9 @@ fn prepare_request(
     } else {
         None
     };
+    // 步骤 5 第二轮：webView / webJs / webViewDelayTime / dnsIp 四选项与
+    // 主流程同样从 AnalyzeUrl 消费（此前脚本路径静默丢弃——选项解析在
+    // legado_parser 已就绪，仅发送层未接线）
     Ok(PreparedRequest {
         url,
         method,
@@ -702,10 +724,17 @@ fn prepare_request(
         response_type: analyze.response_type().map(str::to_string),
         body_js: analyze.body_js().map(str::to_string),
         data_uri_bytes,
+        use_web_view: analyze.use_web_view(),
+        web_js: analyze
+            .web_js()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        web_view_delay_time: analyze.web_view_delay_time(),
+        dns_ip: analyze.dns_ip().unwrap_or("").trim().to_string(),
     })
 }
 
-/// 为请求计划选择客户端（回环免代理 / 不跟随重定向 / per-request proxy）
+/// 为请求计划选择客户端（回环免代理 / 不跟随重定向 / per-request proxy / dnsIp）
 fn client_for_plan(plan: &PreparedRequest) -> Result<LegadoClient, String> {
     let base = match plan.proxy.as_deref() {
         Some(_) => shared_client_for_url(&plan.url)?,
@@ -717,23 +746,51 @@ fn client_for_plan(plan: &PreparedRequest) -> Result<LegadoClient, String> {
             let proxied = base
                 .with_proxy(proxy)
                 .map_err(|e| format!("build proxy client error: {e}"))?;
+            // 派生次序对齐上游 `AnalyzeUrl.getClient()`（AnalyzeUrl.kt:638-670）：
+            // 先代理派生（getProxyClient），再覆盖 DNS 解析（步骤 5 第二轮）
+            let derived = apply_dns_ip_override(proxied, plan)?;
             if plan.follow_redirects {
-                Ok(proxied)
+                Ok(derived)
             } else {
-                proxied
+                derived
                     .no_redirect_variant()
                     .map_err(|e| format!("build no-redirect client error: {e}"))
             }
         }
-        None => Ok(base),
+        None => apply_dns_ip_override(base, plan),
     }
 }
 
+/// dnsIp 派生（步骤 5 第二轮）：解析出至少一个合法 IP 时覆盖域名解析
+///
+/// 与主流程（`legado-fetcher` `request_options::send_raw_with_dns_ip` /
+/// `web_book::send_http_raw_with_client`）共用 `legado_net::dns_ip` 同一份
+/// 实现，语义保持主流程现状不变：错误地址段跳过、适用于所有域名、允许与
+/// 代理同时生效（全部段非法 → 空列表 → 回落系统 DNS）。派生沿用其余全部
+/// 客户端配置（`LegadoClient::with_dns_resolver`，与 `with_proxy` 同模式）。
+fn apply_dns_ip_override(
+    client: LegadoClient,
+    plan: &PreparedRequest,
+) -> Result<LegadoClient, String> {
+    let ips = parse_dns_ips(&plan.dns_ip);
+    if ips.is_empty() {
+        return Ok(client);
+    }
+    client
+        .with_dns_resolver(Arc::new(DnsIpResolver::new(ips)))
+        .map_err(|e| format!("build dnsIp client error: {e}"))
+}
+
 /// 发送一次请求（不含重试）
+///
+/// 步骤 5 第二轮：错误类型由 `String` 改为 [`LegadoError`]（`LegadoClient`
+/// 本就返回该类型，此前在发送层转字符串丢失了变体信息）——`ajaxTestAll`
+/// 需按错误变体/链路归类上游错误码（超时/DNS/连接拒绝等），普通入口经
+/// [`send_plan_async`] 包装仍返回字符串（对外行为不变）。
 async fn send_request_once(
     client: &LegadoClient,
     plan: &PreparedRequest,
-) -> Result<RawResponse, String> {
+) -> Result<RawResponse, LegadoError> {
     let headers = if plan.headers.is_empty() {
         None
     } else {
@@ -743,26 +800,26 @@ async fn send_request_once(
         Method::Get => {
             let resp = client
                 .get_raw_with_timeout(&plan.url, headers, plan.timeout)
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
             Ok(RawResponse {
                 status: resp.status,
                 headers: resp.headers,
                 body: resp.body,
                 url: resp.url,
+                pre_decoded: false,
             })
         }
         Method::Post => {
             let body = plan.body.as_deref().unwrap_or("");
             let resp = client
                 .post_raw_with_timeout(&plan.url, body, headers, plan.timeout)
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
             Ok(RawResponse {
                 status: resp.status,
                 headers: resp.headers,
                 body: resp.body,
                 url: resp.url,
+                pre_decoded: false,
             })
         }
         other => {
@@ -773,33 +830,29 @@ async fn send_request_once(
                 body: plan.body.clone(),
                 timeout: plan.timeout,
             };
-            let resp = client.send(&request).await.map_err(|e| e.to_string())?;
+            let resp = client.send(&request).await?;
             Ok(RawResponse {
                 status: resp.status,
                 headers: resp.headers,
                 body: resp.body.into_bytes(),
                 url: resp.url,
+                pre_decoded: false,
             })
         }
     }
 }
 
-/// 发送请求（`data:` URI 本地短路 + retry 语义 + 跟随/不跟随重定向）
-async fn send_plan_async(plan: &PreparedRequest) -> Result<RawResponse, String> {
-    if let Some(bytes) = &plan.data_uri_bytes {
-        return Ok(RawResponse {
-            status: 200,
-            headers: HashMap::new(),
-            body: bytes.clone(),
-            url: plan.url.clone(),
-        });
-    }
-    let client = client_for_plan(plan)?;
-    // retry：响应非 2xx/3xx 时立即重发，至多 retry 次（总尝试 = retry + 1），
-    // 对齐上游 OkHttpUtils.newCallResponse（2xx/3xx 与传输错误不重试）
+/// 普通 HTTP 发送 + retry 语义：响应非 2xx/3xx 时立即重发，至多 retry 次
+/// （总尝试 = retry + 1），对齐上游 OkHttpUtils.newCallResponse（2xx/3xx
+/// 与传输错误不重试）。webView POST 预检复用本函数（与主流程
+/// `webview_fetch_with_rules` 的预检汇聚点同语义）。
+async fn send_http_with_retry(
+    client: &LegadoClient,
+    plan: &PreparedRequest,
+) -> Result<RawResponse, LegadoError> {
     let mut retries_remaining = plan.retry;
     loop {
-        let response = send_request_once(&client, plan).await?;
+        let response = send_request_once(client, plan).await?;
         if (200..400).contains(&response.status) || retries_remaining == 0 {
             return Ok(response);
         }
@@ -807,12 +860,169 @@ async fn send_plan_async(plan: &PreparedRequest) -> Result<RawResponse, String> 
     }
 }
 
+/// 发送请求（类型化错误版）：`data:` URI 本地短路 → `webView` 分支 →
+/// 普通 HTTP（retry + 跟随/不跟随重定向 + proxy/dnsIp 派生）
+///
+/// 分支次序对齐主流程 `fetch_page` 与上游 `getStrResponseAwait`：
+/// data URI → `type`（hex，在 [`finalize_response`] 层短路）→ `webView` →
+/// 普通请求；`type` 选项存在时不进 WebView（上游 webView 分支前的
+/// `type != null` 提前返回同语义）。
+async fn send_plan_typed(plan: &PreparedRequest) -> Result<RawResponse, LegadoError> {
+    if let Some(bytes) = &plan.data_uri_bytes {
+        return Ok(RawResponse {
+            status: 200,
+            headers: HashMap::new(),
+            body: bytes.clone(),
+            url: plan.url.clone(),
+            pre_decoded: false,
+        });
+    }
+    if plan.use_web_view && plan.response_type.is_none() {
+        return send_plan_webview(plan).await;
+    }
+    let client = client_for_plan(plan).map_err(LegadoError::Internal)?;
+    send_http_with_retry(&client, plan).await
+}
+
+/// [`send_plan_typed`] 的字符串错误包装（既有入口行为不变）
+async fn send_plan_async(plan: &PreparedRequest) -> Result<RawResponse, String> {
+    send_plan_typed(plan).await.map_err(|e| e.to_string())
+}
+
 fn send_plan_blocking(plan: &PreparedRequest) -> Result<RawResponse, String> {
     block_on(send_plan_async(plan))
 }
 
+/// 构造 WebView 事件 `headers` 字段（JSON 对象字符串）——与主流程
+/// `legado-fetcher` `web_book::serialize_webview_headers` 同语义：
+/// - 剔除内部 `CookieJar` 标记头（写侧门控标记不得经 WebView `loadUrl`
+///   附加头外泄）；
+/// - 缺 `User-Agent` 时补进程默认 UA（对齐上游 `BaseSource.getHeaderMap`
+///   缺省注入 UA + `BackstageWebView` 以 `headerMap[UA]` 设 userAgentString）；
+/// - 属域 JS cookie 不在此重复（cookie 经 `WebViewRequest.cookie` 由
+///   CookieManager 预写；`plan.headers` 中脚本显式给出的 Cookie 头按主流程
+///   同口径透传）。
+fn serialize_webview_headers_for_script(headers: &HashMap<String, String>) -> String {
+    let mut map = headers.clone();
+    map.retain(|k, _| !k.eq_ignore_ascii_case(COOKIE_JAR_HEADER));
+    if !map.keys().any(|k| k.eq_ignore_ascii_case("user-agent")) {
+        map.insert("User-Agent".to_string(), default_user_agent());
+    }
+    serde_json::to_string(&map).unwrap_or_default()
+}
+
+/// 脚本路径 URL 选项 `webView=true` 分支（步骤 5 第二轮）
+///
+/// 建模自主流程 `legado-fetcher` `web_book::webview_fetch_with_rules`，差异：
+/// 无正文规则穿透参数（脚本路径没有 rule webJs/sourceRegex）、等待经
+/// `spawn_blocking` 承载（同步等待形态参照 `platform.rs` `java.webView`，
+/// 但不阻塞 tokio worker——批量入口 `ajaxAll`/`ajaxTestAll` 的 buffered
+/// 并发不被 Condvar 阻塞卡死）。语义对齐点：
+/// - 无订阅者（桌面/服务端/无头环境）→ 明确错误，**不降级普通 HTTP**
+///   （用户裁决 2026-12-26，docs/REFACTORING_NEXT_BATCHES_20261226.md）；
+/// - POST：先经统一路径发普通请求预检（保留 retry/proxy/dnsIp/timeout），
+///   非 2xx → 错误；响应体四级解码后作为 `html`、以最终 URL 载入 WebView
+///   （对齐上游 `AnalyzeUrl.kt:462-481`）；
+/// - GET：直接以解析后 URL 载入；
+/// - `webJs` → WebView 内执行 JS；`webViewDelayTime` → 等待延时；
+///   `source_key` 留空（不注入 java/source/cache 接口）；`cookie` 预填
+///   属域 JS cookie；headers 处理同主流程（见
+///   [`serialize_webview_headers_for_script`]）；
+/// - 等待上限 60s（[`legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT`]）；
+/// - 回流结果已是解码后 Unicode 文本 → `pre_decoded` 标记，调用方不得
+///   再解码（防二次解码乱码）。
+async fn send_plan_webview(plan: &PreparedRequest) -> Result<RawResponse, LegadoError> {
+    let url = plan.url.clone();
+    if !legado_core::webview_channel::has_subscribers() {
+        return Err(LegadoError::Internal(format!(
+            "URL 选项 webView=true 需要 WebView 能力，但当前无 WebView 通道订阅者（桌面/服务端/无头环境不可用；请求 {url}）"
+        )));
+    }
+
+    let (webview_url, webview_html) = if plan.method == Method::Post {
+        // POST 预检：与主流程一致——先经统一汇聚点发普通 POST（保留
+        // retry/proxy/dnsIp/timeout 语义），非 2xx 直接报错，响应体解码后
+        // 作为 html 载入 WebView
+        let client = client_for_plan(plan).map_err(LegadoError::Internal)?;
+        let response = send_http_with_retry(&client, plan).await?;
+        if !(200..300).contains(&response.status) {
+            return Err(LegadoError::Network(format!(
+                "HTTP {} for {}",
+                response.status, url
+            )));
+        }
+        let final_url = if response.url.is_empty() {
+            url.clone()
+        } else {
+            response.url.clone()
+        };
+        let body = decode_web_response(&response.body, &response.headers, plan.charset.as_deref());
+        (final_url, body)
+    } else {
+        (url.clone(), String::new())
+    };
+
+    let headers_json = serialize_webview_headers_for_script(&plan.headers);
+    let req = legado_core::webview_channel::WebViewRequest {
+        key: String::new(),
+        action: "webView".to_string(),
+        html: webview_html,
+        url: webview_url.clone(),
+        js: plan.web_js.clone().unwrap_or_default(),
+        source_regex: String::new(),
+        override_url_regex: String::new(),
+        cache_first: false,
+        delay_time: plan.web_view_delay_time as i64,
+        is_rule: false,
+        result: String::new(),
+        // 留空：参考版 URL 选项路径 isRule=false → 不注入 java/source/cache
+        // 接口（与主流程 webview_fetch_with_rules 同口径）
+        source_key: String::new(),
+        cookie: crate::host_api::cookie_store::cookies_for_url(&webview_url),
+        created_at_ms: 0,
+    };
+    // 发起与等待拆分（同主流程批2C 形态）：入表 + 广播取 handle，再经
+    // `spawn_blocking` 承载 Condvar 阻塞等待（任务不可取消，脚本路径无
+    // 外部取消源——platform.rs `java.webView` 同步等待先例，故不设取消守卫）
+    let handle =
+        legado_core::webview_channel::webview_manager().request_with_headers(req, headers_json);
+    let wait_timeout = legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT;
+    let waited = tokio::task::spawn_blocking(move || handle.wait_result(wait_timeout))
+        .await
+        .map_err(|e| LegadoError::Internal(format!("WebView 等待任务失败: {e}")))?;
+    let outcome = waited.map_err(|e| match e {
+        LegadoError::Timeout(_) => {
+            LegadoError::Timeout(format!("URL 选项 webView=true 等待 WebView 超时（{url}）"))
+        }
+        other => LegadoError::Internal(format!("URL 选项 webView=true 执行失败（{url}）：{other}")),
+    })?;
+    if outcome.result.starts_with("[ERROR]") || outcome.result.trim().is_empty() {
+        return Err(LegadoError::Internal(format!(
+            "URL 选项 webView=true 执行失败（{url}）：{}",
+            if outcome.result.trim().is_empty() {
+                "WebView 返回空结果"
+            } else {
+                outcome.result.as_str()
+            }
+        )));
+    }
+    let final_url = if outcome.final_url.trim().is_empty() {
+        webview_url
+    } else {
+        outcome.final_url
+    };
+    Ok(RawResponse {
+        status: 200,
+        headers: HashMap::new(),
+        body: outcome.result.into_bytes(),
+        url: final_url,
+        pre_decoded: true,
+    })
+}
+
 /// 最终响应体处理：`type` 非空 → 原始字节 hex（上游 `HexUtil.encodeHexStr`）；
-/// 否则四级解码 + XML 前缀补齐 + `bodyJs` 二次处理
+/// webView 回流（`pre_decoded`）→ 原样返回；否则四级解码 + XML 前缀补齐 +
+/// `bodyJs` 二次处理
 fn finalize_response(
     plan: &PreparedRequest,
     raw: RawResponse,
@@ -820,6 +1030,12 @@ fn finalize_response(
 ) -> Result<String, String> {
     if plan.response_type.is_some() {
         return Ok(crate::host_api::encoding::hex_encode_bytes(&raw.body));
+    }
+    // webView 分支（步骤 5 第二轮）：结果已是解码后 Unicode 文本——不再
+    // 解码、不补 XML 前缀、不执行 bodyJs（对齐上游 executeStrRequest 的
+    // webView 分支直接返回）
+    if raw.pre_decoded {
+        return Ok(String::from_utf8_lossy(&raw.body).into_owned());
     }
     let mut body = decode_web_response(&raw.body, &raw.headers, plan.charset.as_deref());
     if is_xml_content_type(&raw.headers)
@@ -858,15 +1074,22 @@ fn is_xml_content_type(headers: &HashMap<String, String>) -> bool {
 /// 的 meta 扫描）；第四级对齐其 meta 无果后的 ICU4J `CharsetDetector`
 /// 统计探测，缺省 UTF-8。
 ///
-/// 实现说明：`legado-js` 无 `chardetng` 直接依赖（不新增 Cargo.toml 依赖），
-/// 第四级采用 `encoding_rs` 的 BOM → 严格 UTF-8 → GB18030 无损试解码近似
-/// 统计探测（中文书源常见 GBK/GB18030 无声明页可正确还原；未声明 Big5 等
-/// 其它 legacy 编码仍回 lossy UTF-8，登记为已知边界）。
+/// 实现说明（步骤 5 第二轮对齐主流程）：
+/// - 解码入口先剥离前导 UTF-8 BOM（对齐上游 `Utf8BomUtils.removeUTF8BOM`，
+///   此前仅第四级自动探测经 `for_bom` 处理 BOM——声明编码路径的 BOM 字符
+///   会残留在解码文本中）；
+/// - 第四级采用 `chardetng` 统计探测，与主流程 `legado-fetcher`
+///   `web_book::decode_detected_or_lossy` 同语义（Big5/Shift_JIS/EUC-JP/
+///   EUC-KR 等无声明编码页可正确还原；此前为 `encoding_rs` BOM → 严格
+///   UTF-8 → GB18030 试解码近似，未声明 Big5 等回 lossy UTF-8 的已知边界
+///   已消除）。
 fn decode_web_response(
     bytes: &[u8],
     headers: &HashMap<String, String>,
     explicit: Option<&str>,
 ) -> String {
+    // 上游 Utf8BomUtils.removeUTF8BOM 语义：带声明编码解码前同样剥离
+    let bytes = strip_utf8_bom(bytes);
     let candidates = [
         explicit
             .filter(|s| !s.trim().is_empty())
@@ -882,27 +1105,44 @@ fn decode_web_response(
     decode_detected_or_lossy(bytes)
 }
 
+/// 剥离前导 UTF-8 BOM（EF BB BF）——对齐上游 `Utf8BomUtils.removeUTF8BOM`
+///
+/// UTF-16 BOM（FF FE / FE FF）不在此列：由第四级 `Encoding::for_bom`
+/// 权威处理（与主流程同口径）。
+fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
 fn decode_with_label(bytes: &[u8], label: &str) -> Option<String> {
     let encoding = encoding_rs::Encoding::for_label(label.trim().as_bytes())?;
     let (decoded, _, _) = encoding.decode(bytes);
     Some(decoded.into_owned())
 }
 
-/// 第四级回退：BOM 权威 → 合法 UTF-8 → GB18030 无损 → lossy UTF-8
+/// 第四级回退：BOM 权威 → chardetng 统计探测（步骤 5 第二轮：与主流程
+/// `legado-fetcher` `web_book::decode_detected_or_lossy` 同语义）
+///
+/// - BOM（UTF-16 等）命中 → 按 BOM 编码无损解码（BOM 字节剥离）；
+/// - chardetng 探测为 UTF-8（`Utf8Detection::Allow`）→ lossy UTF-8；
+/// - 探测为其它编码（Big5/Shift_JIS/EUC-JP/EUC-KR/GBK 等）→ 无损试解码，
+///   含替换字符（解码失败）时回落 lossy UTF-8。
 fn decode_detected_or_lossy(bytes: &[u8]) -> String {
-    if let Some((encoding, _bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
-        let (decoded, _, _) = encoding.decode(bytes);
-        return decoded.into_owned();
+    if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        return encoding
+            .decode_without_bom_handling(&bytes[bom_len..])
+            .0
+            .into_owned();
     }
-    if std::str::from_utf8(bytes).is_ok() {
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    let _ = detector.feed(bytes, true);
+    let guessed = detector.guess(None, Utf8Detection::Allow);
+    if guessed == encoding_rs::UTF_8 {
         return String::from_utf8_lossy(bytes).into_owned();
     }
-    if let Some(decoded) =
-        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes)
-    {
-        return decoded.into_owned();
+    match guessed.decode_without_bom_handling_and_without_replacement(bytes) {
+        Some(decoded) => decoded.into_owned(),
+        None => String::from_utf8_lossy(bytes).into_owned(),
     }
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn charset_from_content_type(headers: &HashMap<String, String>) -> Option<String> {
@@ -1105,9 +1345,20 @@ pub fn ajax_with_timeout_eval(
         if opts.url.is_empty() {
             return Err("ajax: url is required".to_string());
         }
-        let method = parse_method_strict(opts.method.as_deref().unwrap_or("GET"), "ajax")?;
+        // 地址选项 method 对齐（与 URL 字符串路径同型，步骤 5 第二轮补充，
+        // 独立审查建议 1，2026-12-27）：对象未显式写 method 时不再强制
+        // GET 覆盖——留 `None` 给 `prepare_request` 回落 `AnalyzeUrl::method()`
+        // （url 尾部地址选项 `,{"method":"POST"}` 可指定；缺省 GET）。
+        // 对象显式写了 method 时仍以它为准。内部调用方核查（2026-12-27）：
+        // JSON 形态仅 JS 入口透传（quickjs_impl ajax 注册）与既有测试使用，
+        // 无依赖「强制 GET」的调用方（测试均显式传 method 或裸 URL）。
+        let method = opts
+            .method
+            .as_deref()
+            .map(|m| parse_method_strict(m, "ajax"))
+            .transpose()?;
         let options = RequestOptions {
-            method: Some(method),
+            method,
             headers: opts.headers.clone().unwrap_or_default(),
             headers_win: true,
             body: opts.body.clone(),
@@ -1212,9 +1463,21 @@ fn ajax_request_body_eval(opts: &HttpOptions, eval: JsEval<'_>) -> Result<String
     if opts.url.is_empty() {
         return Err("ajax: url is required".to_string());
     }
-    let method = parse_method_strict(opts.method.as_deref().unwrap_or("GET"), "ajax")?;
+    // 地址选项 method 对齐原版（步骤 5 第二轮补充，2026-12-27）：调用方未显式
+    // 传 method 时**不再**强制以 GET 覆盖 URL 地址选项——留 `None` 给
+    // `prepare_request` 回落 `AnalyzeUrl::method()`（原版
+    // `AnalyzeUrl.kt:266-273` 构造期消费 `UrlOption.getMethod()`：缺省
+    // GET、地址选项 `,{"method":"POST"}` 可指定 POST/HEAD；`JsExtensions.ajax`
+    // 不强制 method）。调用方显式传 method 时仍优先。body 维持既有消费
+    // （原版 `UrlOption.body` 字段存在且构造期消费，`prepare_request` 的
+    // `analyze.body()` 回落为既有对齐逻辑，本改动未新增）。
+    let method = opts
+        .method
+        .as_deref()
+        .map(|m| parse_method_strict(m, "ajax"))
+        .transpose()?;
     let options = RequestOptions {
-        method: Some(method),
+        method,
         headers: opts.headers.clone().unwrap_or_default(),
         headers_win: true,
         body: opts.body.clone(),
@@ -1285,6 +1548,215 @@ pub fn ajax_all_eval(
         bodies.push(body);
     }
     serde_json::to_string(&bodies).map_err(|e| format!("ajaxAll serialize error: {}", e))
+}
+
+/// ajaxTestAll 单项返回（对齐上游 `StrResponse` 字段形态，步骤 5 第二轮）
+///
+/// 上游字段 `raw`/`errorBody`（OkHttp 对象）我方无对应数据不返回；HTTP
+/// 状态码以 `statusCode` 返回（上游经 `code()` 访问 raw.code——失败项上游
+/// 造 200 合成响应，我方以 0 表示「无 HTTP 响应」，jsHelp 已注明）。
+#[derive(Serialize)]
+struct AjaxTestItem {
+    /// 成功 = 最终 URL（对齐上游 `StrResponse.url()` = networkResponse 的
+    /// 请求 URL；重定向后为最后一跳）；失败 = 解析后请求 URL / 模板原文
+    url: String,
+    /// 成功 = 四级解码后响应体文本；失败 = 错误消息（对齐上游
+    /// `StrResponse(url, e.message)`）
+    body: String,
+    /// 成功 = 请求耗时 ms（发送区间——prepare/解码/bodyJs 不计入，近似）；
+    /// 失败 = 错误码（[`ajax_test_error_code`] 近似映射，非原版一一对应）
+    #[serde(rename = "callTime")]
+    call_time: i64,
+    /// HTTP 状态码（失败/无响应 = 0）
+    #[serde(rename = "statusCode")]
+    status_code: u16,
+}
+
+/// ajaxTestAll 失败项错误码——对原版错误码的**近似映射**（步骤 5 第二轮）
+///
+/// 原版（`AnalyzeUrl.kt:557-577`，isTest=true 捕获）按 JVM 异常类型分类：
+/// SocketTimeoutException → -2、UnknownHostException → -3、ConnectException
+/// → -4、SocketException → -5、SSLException → -6、InterruptedIOException
+/// （含 timeout 标志）→ -1、其它 → -7。我方 `LegadoError` 无异常类型信息
+/// （reqwest 错误链经 `LegadoClient` 拼接为字符串），只能按变体 + 链路关键
+/// 字近似归类——**与原版并非一一对应**（同一失败在不同网络环境/平台可能
+/// 落入相邻错误码），此为固有近似（代码注释与 jsHelp 均已声明）；集成测试
+/// 只钉死可确定类别（-2 超时 / -3 DNS / -4 连接拒绝 / -7 其它）。
+/// 原版 -1（InterruptedIOException 中断）我方脚本路径无对应取消语义，不映射。
+///
+/// 关键字同时匹配**英文措辞**与 **locale 无关的 errno 码**：OS 层错误文本
+/// 随系统语言本地化（中文 Windows 连接拒绝为「由于目标计算机积极拒绝，
+/// 无法连接。 (os error 10061)」，实测集成测试命中），英文关键字在该环境
+/// 失配——errno 码（Windows 10061=WSAECONNREFUSED / 10054=WSAECONNRESET，
+/// POSIX 111=ECONNREFUSED / 104=ECONNRESET）不随 locale 变化，作稳定锚点。
+/// DNS 类不受影响：std 的 getaddrinfo 失败前缀「failed to lookup address
+/// information」出自 Rust std（非本地化），`lookup` 关键字恒命中。
+fn ajax_test_error_code(err: &LegadoError) -> i64 {
+    match err {
+        LegadoError::Timeout(_) => -2,
+        LegadoError::Network(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("dns")
+                || lower.contains("resolve")
+                || lower.contains("lookup")
+                || lower.contains("no such host")
+            {
+                -3
+            } else if lower.contains("refused")
+                || lower.contains("拒绝")
+                || lower.contains("os error 10061")
+                || lower.contains("os error 111")
+            {
+                -4
+            } else if lower.contains("certificate")
+                || lower.contains("tls")
+                || lower.contains("ssl")
+                || lower.contains("handshake")
+            {
+                -6
+            } else if lower.contains("reset")
+                || lower.contains("aborted")
+                || lower.contains("broken pipe")
+                || lower.contains("closed")
+                || lower.contains("os error 10054")
+                || lower.contains("os error 104")
+            {
+                -5
+            } else {
+                -7
+            }
+        }
+        // 其它变体（Internal/解析失败/WebView 分支错误等）→ 原版「其它错误」类
+        _ => -7,
+    }
+}
+
+/// ajaxTestAll(urls_json, timeout_ms, skip_rate_limit) → JSON 数组（StrResponse 形态）
+///
+/// 宿主入口（timeout 必填校验等）在 `misc_api::ajax_test_all`；本函数承载
+/// 统一请求路径的批量机制（与 `ajax_all_eval` 同族）。
+///
+/// 步骤 5 第二轮：由串行裸 GET 改为与 `ajax` 完全相同的统一请求路径
+/// （`parse_analyze_url` → `prepare_request` → `send_plan_typed` →
+/// `finalize_response`）——URL 模板 `{{}}`/`@js:`、`,{json}` 选项
+/// （charset/type/retry/proxy/followRedirects/webView/dnsIp/headers…）、
+/// 四级解码与 bodyJs 全部生效（项一的 webView/dnsIp 接线随统一路径自动
+/// 贯通）。并发骨架参照 `ajax_all_eval`：有界并发 [`AJAX_ALL_CONCURRENCY`]
+/// （4，原版 threadCount 语义我方无对应配置，登记差异）、`buffered` 保序
+/// （返回顺序与入参一致）。
+///
+/// 单项失败不中断批次（对齐上游 isTest=true 语义）：`callTime` 为错误码
+/// （[`ajax_test_error_code`] 近似映射）、`body` 为错误消息。
+pub fn ajax_test_all_eval(
+    urls_json: &str,
+    timeout_ms: i64,
+    skip_rate_limit: bool,
+    eval_cb: Option<JsEvalCallback<'_>>,
+) -> Result<String, String> {
+    // skipRateLimit：我方脚本路径无限流器（限流属主流程 DomainRateLimiter
+    // 面，书源请求从未限速），参数接受但不生效（2026-12-27 裁决，jsHelp 注明）
+    let _ = skip_rate_limit;
+    // 空输入 = 空列表（同 ajaxAll 收敛口径：null/undefined → 空串、`[]`）
+    if urls_json.trim().is_empty() {
+        return Ok("[]".to_string());
+    }
+    let eval = JsEval::from_option(eval_cb);
+    let urls: Vec<String> =
+        serde_json::from_str(urls_json).map_err(|e| format!("ajaxTestAll parse error: {}", e))?;
+    // timeout 映射（ajax 族 callTimeout 同口径）：0 → 不设逐请求超时（回落
+    // URL 选项 `$timeout`/默认派生）；负值/超 Integer.MAX_VALUE → 各项直接
+    // 失败 -7（对齐上游逐请求 OkHttp checkDuration 异常被 isTest 捕获的
+    // 表现；原版 >Int.MaxValue 实为 Rhino 转换期整调用抛错，我方按项
+    // -7 呈现，登记为近似差异）
+    let timeout = call_timeout_to_request_timeout(Some(timeout_ms));
+    // 逐项预解析须在 JS 线程完成（模板/选项求值依赖当前上下文）；解析
+    // 失败（含 timeout 非法）保留错误消息，批内该项直接失败
+    let prepared_items: Vec<(String, Result<PreparedRequest, String>)> = urls
+        .iter()
+        .map(|url| {
+            let prepared = match &timeout {
+                Ok(call_timeout_ms) => prepare_request(
+                    url,
+                    eval,
+                    RequestOptions {
+                        call_timeout_ms: *call_timeout_ms,
+                        include_global_headers: true,
+                        ..Default::default()
+                    },
+                ),
+                Err(e) => Err(e.clone()),
+            };
+            (url.clone(), prepared)
+        })
+        .collect();
+    // 并发发送（有界 4、保序）：计时区间 = 发送段（prepare/解码/bodyJs 不
+    // 计入 callTime，近似——原版计时含请求执行全程）
+    let results: Vec<Result<(u64, RawResponse), LegadoError>> = block_on(async {
+        use futures::stream::{self, StreamExt};
+        stream::iter(prepared_items.iter().map(|(_, prepared)| async move {
+            match prepared.as_ref() {
+                Ok(plan) => {
+                    let start = Instant::now();
+                    let raw = send_plan_typed(plan).await?;
+                    Ok((start.elapsed().as_millis() as u64, raw))
+                }
+                // 预解析失败不发请求：包装为 Internal 统一走错误归类（-7）
+                Err(msg) => Err(LegadoError::Internal(msg.clone())),
+            }
+        }))
+        .buffered(AJAX_ALL_CONCURRENCY)
+        .collect()
+        .await
+    });
+    let mut items = Vec::with_capacity(urls.len());
+    for ((template, prepared), result) in prepared_items.into_iter().zip(results) {
+        let item = match (prepared, result) {
+            // 预解析失败（模板/选项解析、timeout 非法）：body = 解析错误
+            // 消息、url = 模板原文（无解析后 URL 可用）
+            (Err(msg), _) => AjaxTestItem {
+                url: template,
+                body: msg,
+                call_time: -7,
+                status_code: 0,
+            },
+            // 发送失败：callTime = 错误码（近似映射）、body = 错误消息
+            // （对齐上游 StrResponse(url, e.message) + putCallTime(code)）
+            (Ok(plan), Err(err)) => AjaxTestItem {
+                url: plan.url,
+                body: err.to_string(),
+                call_time: ajax_test_error_code(&err),
+                status_code: 0,
+            },
+            // 成功：body = 四级解码/bodyJs 后文本；finalize（bodyJs 求值）
+            // 失败按上游语义归入该项错误（-7），状态码保留实际响应
+            (Ok(plan), Ok((elapsed_ms, raw))) => {
+                let status = raw.status;
+                // 最终 URL 优先（上游 StrResponse.url() = networkResponse 的
+                // 请求 URL；重定向后为最后一跳），缺省回落请求 URL
+                let url = if raw.url.is_empty() {
+                    plan.url.clone()
+                } else {
+                    raw.url.clone()
+                };
+                match finalize_response(&plan, raw, eval) {
+                    Ok(body) => AjaxTestItem {
+                        url,
+                        body,
+                        call_time: elapsed_ms as i64,
+                        status_code: status,
+                    },
+                    Err(e) => AjaxTestItem {
+                        url,
+                        body: e,
+                        call_time: -7,
+                        status_code: status,
+                    },
+                }
+            }
+        };
+        items.push(item);
+    }
+    serde_json::to_string(&items).map_err(|e| format!("ajaxTestAll serialize error: {}", e))
 }
 
 /// connectFull(url, method?, headers?, body?, timeoutMs?) → 完整 HTTP 响应 JSON
@@ -3462,6 +3934,300 @@ mod tests {
             final_hits.load(Ordering::SeqCst),
             0,
             "followRedirects=false 不得请求重定向目标 /final"
+        );
+    }
+
+    // ─── 步骤 5 第二轮：脚本路径 webView 分支 / ajaxTestAll 错误码 ───
+
+    /// WebView 通道测试串行锁（全局单例通道；lib 测试并行下隔离订阅者状态）
+    static WEBVIEW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 清理 WebView 通道订阅者（模式同 `legado-fetcher` `web_book.rs`）
+    fn drain_webview_subscribers() {
+        let mgr = legado_core::webview_channel::webview_manager();
+        let handle = mgr.request(legado_core::webview_channel::WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://drain.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        });
+        let key = handle.key().to_string();
+        mgr.cancel(&key);
+    }
+
+    /// 直接构造 webView POST 计划（URL 字符串路径现可经地址选项
+    /// `,{"method":"POST"}` 指定方法——步骤 5 第二轮补充生效；本单测仍直接
+    /// 构造以聚焦 `send_plan_webview` 的预检/回流语义，不依赖选项解析链路）
+    fn webview_post_plan(url: &str) -> PreparedRequest {
+        PreparedRequest {
+            url: url.to_string(),
+            method: Method::Post,
+            headers: HashMap::new(),
+            body: Some("a=1".to_string()),
+            timeout: None,
+            proxy: None,
+            retry: 0,
+            follow_redirects: true,
+            charset: None,
+            response_type: None,
+            body_js: None,
+            data_uri_bytes: None,
+            use_web_view: true,
+            web_js: None,
+            web_view_delay_time: 0,
+            dns_ip: String::new(),
+        }
+    }
+
+    /// webView POST 预检：先经统一汇聚点发普通 POST（保留 body），响应体
+    /// 解码后作为 WebView `html`、以响应 URL 载入；回流结果 `pre_decoded`
+    /// 原样返回（不再解码）
+    #[test]
+    fn test_send_plan_webview_post_preflights_http_then_loads_html() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+
+        let post_seen: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_for_handler = Arc::clone(&post_seen);
+        let addr = spawn_raw_http_server(4, move |req, _idx| {
+            if let Ok(mut guard) = seen_for_handler.lock() {
+                guard.push(format!("{} {}", req.method, req.path));
+            }
+            if req.method == "POST" && req.path == "/post" && req.body == "a=1" {
+                RawHttpReply {
+                    status_line: "200 OK",
+                    headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                    body: b"posted-html".to_vec(),
+                }
+            } else {
+                RawHttpReply {
+                    status_line: "200 OK",
+                    headers: vec![],
+                    body: b"unexpected".to_vec(),
+                }
+            }
+        });
+
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let receiver = std::thread::spawn(move || {
+            let evt = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("应收到 webView 事件");
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key,
+                "post-result",
+                "",
+                false,
+            );
+            (evt, hit)
+        });
+
+        let plan = webview_post_plan(&format!("http://{addr}/post"));
+        let raw = block_on(send_plan_webview(&plan)).expect("webView POST 应成功");
+        assert!(
+            raw.pre_decoded,
+            "webView 回流应标记 pre_decoded（不再解码）"
+        );
+        assert_eq!(String::from_utf8_lossy(&raw.body), "post-result");
+        assert_eq!(
+            raw.url,
+            format!("http://{addr}/post"),
+            "未回传 final_url 应回落预检最终 URL"
+        );
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(evt.action, "webView");
+        assert_eq!(evt.html, "posted-html", "POST 响应体应作为 WebView html");
+        assert_eq!(evt.url, format!("http://{addr}/post"));
+        assert_eq!(
+            post_seen.lock().unwrap().as_slice(),
+            ["POST /post"],
+            "预检应恰发起一次 POST（body 透传）"
+        );
+
+        drain_webview_subscribers();
+    }
+
+    /// webView POST 预检非 2xx → 明确报错（不进 WebView 通道）
+    #[test]
+    fn test_send_plan_webview_post_preflight_non_2xx_errors() {
+        let _lock = WEBVIEW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drain_webview_subscribers();
+        // 订阅者检查先于预检（与主流程 webview_fetch_with_rules 同次序）：
+        // 须先订阅才能到达预检分支。预检失败发生在事件广播之前——无需
+        // receiver 线程，订阅仅用于通过能力检查。
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+
+        let addr = spawn_raw_http_server(4, |_req, _idx| RawHttpReply {
+            status_line: "500 Internal Server Error",
+            headers: vec![],
+            body: b"boom".to_vec(),
+        });
+        let plan = webview_post_plan(&format!("http://{addr}/post"));
+        // RawResponse 无 Debug 派生（生产结构不动）：match 取代 expect_err
+        let err = match block_on(send_plan_webview(&plan)) {
+            Ok(raw) => panic!("预检 500 应报错，却成功返回: status={}", raw.status),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("HTTP 500") && msg.contains("/post"),
+            "错误应携带状态码与 URL；观测: {msg}"
+        );
+        drop(rx);
+        drain_webview_subscribers();
+    }
+
+    /// ajaxTestAll 失败项错误码近似分类器：Timeout→-2、DNS→-3、拒绝→-4、
+    /// 中断→-5、证书/TLS→-6、其它/非网络变体→-7（与原版非一一对应，
+    /// 代码注释与 jsHelp 已声明近似性）
+    #[test]
+    fn test_ajax_test_error_code_classification() {
+        assert_eq!(ajax_test_error_code(&LegadoError::Timeout("t".into())), -2);
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Request failed: error sending request <- dns error: lookup failed".into()
+            )),
+            -3
+        );
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Connection failed: tcp connect error: connection refused".into()
+            )),
+            -4
+        );
+        // locale 无关锚点：中文 Windows 连接拒绝（OS 文本本地化，errno 10061）
+        // 与 POSIX ECONNREFUSED（errno 111）——集成测试实测中文环境命中前者
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Network error: Connection failed: error sending request <- client error (Connect) <- tcp connect error <- 由于目标计算机积极拒绝，无法连接。 (os error 10061)".into()
+            )),
+            -4
+        );
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Connection failed: tcp connect error <- os error 111".into()
+            )),
+            -4
+        );
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Request failed: connection reset by peer".into()
+            )),
+            -5
+        );
+        // 连接中断的 errno 锚点：Windows 10054 / POSIX 104
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Network error: Connection failed: 远程主机强迫关闭了一个现有的连接。 (os error 10054)".into()
+            )),
+            -5
+        );
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network(
+                "Request failed: invalid certificate for host <- tls handshake failed".into()
+            )),
+            -6
+        );
+        assert_eq!(
+            ajax_test_error_code(&LegadoError::Network("Request failed: odd".into())),
+            -7
+        );
+        // 非网络变体（Internal/解析失败/WebView 分支错误等）→ 其它类
+        assert_eq!(ajax_test_error_code(&LegadoError::Internal("x".into())), -7);
+        assert_eq!(ajax_test_error_code(&LegadoError::Parser("x".into())), -7);
+    }
+
+    /// 步骤 5 第二轮补充：ajax URL 字符串路径的地址选项 `method` 生效
+    /// （对齐原版 `AnalyzeUrl.kt:266-273` 构造期消费 `UrlOption.getMethod()`：
+    /// 缺省 GET、地址选项可指定 POST/HEAD；`JsExtensions.ajax` 不强制 method）。
+    /// 改前 `ajax_request_body_eval` 恒以 `Some(GET)` 覆盖地址选项 → 指定
+    /// POST 仍发 GET。请求体保持为空（本用例地址选项不含 body；原版
+    /// `UrlOption.body` 字段的既有消费逻辑未动）。
+    #[test]
+    fn test_ajax_url_option_method_is_sent_as_specified() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_for_handler = Arc::clone(&seen);
+        let addr = spawn_raw_http_server(2, move |req, _idx| {
+            seen_for_handler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(req.method.clone());
+            RawHttpReply {
+                status_line: "200 OK",
+                headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                body: b"method-probe-ok".to_vec(),
+            }
+        });
+
+        // ① 地址选项指定 POST → 服务器应记录到 POST
+        let post_url = format!("http://{addr}/probe,{{\"method\":\"POST\"}}");
+        let out = ajax(&post_url).expect("method=POST 地址选项请求应成功");
+        assert_eq!(out, "method-probe-ok", "POST 请求响应体应正常返回");
+
+        // ② 裸 URL（无地址选项）→ 仍应为 GET（默认行为回归）
+        let get_url = format!("http://{addr}/probe");
+        let out = ajax(&get_url).expect("裸 URL 请求应成功");
+        assert_eq!(out, "method-probe-ok", "GET 请求响应体应正常返回");
+
+        let methods = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(
+            methods,
+            vec!["POST".to_string(), "GET".to_string()],
+            "地址选项 method=POST 应以 POST 发出；未指定时仍应为 GET；观测: {methods:?}"
+        );
+    }
+
+    /// 独立审查建议 1（2026-12-27）：ajax **JSON 对象形态**未显式写 method
+    /// 时同样回落 url 尾部地址选项的 method（与 URL 字符串路径同型；改前
+    /// 强制 GET 覆盖地址选项）；对象显式写了 method 时仍以它为准。
+    #[test]
+    fn test_ajax_object_form_method_falls_back_to_url_option() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_for_handler = Arc::clone(&seen);
+        let addr = spawn_raw_http_server(2, move |req, _idx| {
+            seen_for_handler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(req.method.clone());
+            RawHttpReply {
+                status_line: "200 OK",
+                headers: vec![("Content-Type".to_string(), "text/plain".to_string())],
+                body: b"object-form-ok".to_vec(),
+            }
+        });
+
+        // ① 对象未写 method、url 尾部地址选项 method=POST → 应以 POST 发出
+        //    （raw string 内 `\"` 为 JSON 文本所需的字面反斜杠转义）
+        let input = format!(r#"{{"url":"http://{addr}/probe1,{{\"method\":\"POST\"}}"}}"#);
+        let out = ajax(&input).expect("JSON 对象形态 method 回落请求应成功");
+        let resp: HttpResponse = serde_json::from_str(&out).expect("HttpResponse JSON 应可解析");
+        assert_eq!(resp.status_code, 200, "观测: {out}");
+
+        // ② 对象显式 method=GET、url 尾部地址选项 method=POST → 显式值优先
+        let input2 =
+            format!(r#"{{"method":"GET","url":"http://{addr}/probe2,{{\"method\":\"POST\"}}"}}"#);
+        let out2 = ajax(&input2).expect("显式 method 请求应成功");
+        let resp2: HttpResponse = serde_json::from_str(&out2).expect("HttpResponse JSON 应可解析");
+        assert_eq!(resp2.status_code, 200, "观测: {out2}");
+
+        let methods = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(
+            methods,
+            vec!["POST".to_string(), "GET".to_string()],
+            "对象未写 method 应回落 url 地址选项；显式写了以对象为准；观测: {methods:?}"
         );
     }
 }

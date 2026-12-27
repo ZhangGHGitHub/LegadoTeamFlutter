@@ -3,6 +3,7 @@
 //! 提供书籍的增删改查操作，通过 BookRepository 访问数据库。
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use legado_core::models::{book_type, Book};
 use legado_core::{LegadoError, LegadoResult};
@@ -170,6 +171,16 @@ pub fn add_book(book_json: &str) -> LegadoResult<Book> {
         merge_protected_columns(&repo, &mut book)?; // [B-2 / P2-8 / 批43b] 受保护列防回退
                                                     // [批35b P2-2] 缺键时保留库内书级阅读记录开关（重复加入书架不回退）
         merge_missing_user_switches(&repo, &mut book, disable_read_record_present)?;
+        // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动归组（契约 §2.2/§2.58）：
+        // 写入前按规则计算本书组掩码并入（只加不摘；非法规则单条跳过）；
+        // 计算或建组失败中止本次添加（写前上抛，对齐参考版 Book.save()）。
+        // upsert 与新建两分支共用本次计算结果。
+        let mask = legado_db::compute_book_group_mask(
+            db.connection(),
+            book.custom_tag.as_deref().unwrap_or(""),
+            book.kind.as_deref().unwrap_or(""),
+        )?;
+        book.group |= mask;
         if repo.find_by_url(&book.book_url)?.is_some() {
             // 地址已存在：原地 UPDATE（update() 的 exists 分支，行为与修复前一致）
             repo.update(&book)?;
@@ -206,6 +217,16 @@ pub fn update_book(book_json: &str) -> LegadoResult<()> {
         merge_protected_columns(&repo, &mut book)?; // [B-2] 陈旧快照不得撤销换源/规则/派生字段
                                                     // [批35b P2-2] 缺键时保留库内开关：整书全行写不得把 true 覆盖为 false
         merge_missing_user_switches(&repo, &mut book, disable_read_record_present)?;
+        // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动归组（契约 §2.2/§2.58）：
+        // 写入前按规则计算本书组掩码并入（只加不摘；非法规则单条跳过）；
+        // 计算或建组失败中止本次保存（写前上抛，对齐参考版 Book.save()），
+        // 书行不写入。随既有整行写一次落库（单写，无写放大）。
+        let mask = legado_db::compute_book_group_mask(
+            db.connection(),
+            book.custom_tag.as_deref().unwrap_or(""),
+            book.kind.as_deref().unwrap_or(""),
+        )?;
+        book.group |= mask;
         repo.update(&book)
     })
 }
@@ -242,11 +263,14 @@ pub fn update_read_config_field(book_url: &str, key: &str, value_json: &str) -> 
 }
 
 /// 按 bookUrl 删除书籍
+///
+/// [步骤 5 第二轮 | 2026-12-27] 同事务连带清理 `book_memos`（契约 §2.2；
+/// 该表无级联外键，对齐原版 `BookDao.delete`）。highlights/bookmarks/
+/// book_marks/阅读记录/角色卡/段评按两基准保留，不清理（见
+/// [`legado_db::delete_book_with_memos`] 文档）。本入口不删除任何源文件
+/// （单本删除无「删除源文件」语义，删源文件走 [`delete_books`]）。
 pub fn delete_book(book_url: &str) -> LegadoResult<()> {
-    with_database(|db| {
-        let repo = BookRepository::new(db.connection());
-        repo.delete_by_url(book_url)
-    })
+    with_database(|db| legado_db::delete_book_with_memos(db.connection(), book_url))
 }
 
 /// 可删除的本地书籍/媒体文件扩展名白名单（批35，路径安全 fail-safe）
@@ -287,6 +311,11 @@ fn is_local_storage_book(book: &Book) -> bool {
 ///   `Directory.systemTemp/legado_remote_books/<hash>/<file>`）；Rust 侧
 ///   `std::env::temp_dir()` 与 Dart 的 `Directory.systemTemp` 同源。
 ///
+/// [步骤 5 第二轮 | 2026-12-27] 宿主经 FFI `set_import_copy_dir` 注入
+/// 「导入副本」目录（契约 §2.2 `setImportCopyDir`）后，该目录也计入信任根
+/// （「用阅读打开」VIEW Intent 持久副本 `<filesDir>/external_import/`，
+/// 见 [`set_import_copy_dir`]）；未注入时根集合与历史完全一致。
+///
 /// DB 未初始化（无法确定 Documents 根）时只保留 Cache 根；两者都取不到时
 /// 返回空表，调用方一律拒绝删除（fail-closed）。
 fn trusted_file_roots() -> Vec<PathBuf> {
@@ -295,6 +324,9 @@ fn trusted_file_roots() -> Vec<PathBuf> {
         roots.push(docs);
     }
     roots.push(std::env::temp_dir());
+    if let Some(dir) = import_copy_dir() {
+        roots.push(dir);
+    }
     roots.sort();
     roots.dedup();
     roots
@@ -304,6 +336,48 @@ fn trusted_file_roots() -> Vec<PathBuf> {
 /// 失败时退回原样（仅用于前缀比较，不参与删除）
 fn canonical_root(root: &Path) -> PathBuf {
     std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// [步骤 5 第二轮 | 2026-12-27] 宿主注入的「导入副本」目录
+/// （契约 §2.2 `setImportCopyDir`，FFI `set_import_copy_dir`，与
+/// `set_image_cache_dir` 同型的 void 进程注入，§1.6.1）
+static IMPORT_COPY_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+/// 注入导入副本目录（void 进程注入，无返回值可上抛）
+///
+/// 「用阅读打开」（VIEW Intent）的书籍后缀持久副本落 Android
+/// `<filesDir>/external_import/`（`MainActivity.kt::handleCopyContentUri`；
+/// Dart `getApplicationSupportDirectory()` 与原生 `filesDir` 同源，
+/// `rust_api.dart::_initImportCopyDir` 启动注入）。注入后 [`trusted_file_roots`]
+/// 计入该目录，删除源文件时其中的副本可删；**未注入时行为与历史完全一致**
+/// （该目录在信任根外，删除被拒绝并提示）。与缓存目录注入不同，本注入
+/// **无缺省回落**——回落会把整个 filesDir 之外的任意目录误纳入信任根。
+pub fn set_import_copy_dir(path: &str) {
+    if let Ok(mut guard) = IMPORT_COPY_DIR.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some(PathBuf::from(path));
+    }
+}
+
+/// 读取宿主已注入的导入副本目录（未注入返回 `None`）
+fn import_copy_dir() -> Option<PathBuf> {
+    IMPORT_COPY_DIR
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// 注入槽测试锁（`cfg(test)`）：进程级全局状态，涉及注入/清空的测试
+/// 须共享同一把锁串行（对齐 image_cache_api `INJECTED_DIR_TEST_LOCK` 先例）
+#[cfg(test)]
+pub(crate) static IMPORT_COPY_DIR_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// 清空注入槽（`cfg(test)`：跨模块测试收尾复位进程级状态）
+#[cfg(test)]
+pub(crate) fn clear_import_copy_dir_for_test() {
+    if let Ok(mut guard) = IMPORT_COPY_DIR.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = None;
+    }
 }
 
 /// 校验一个待删除的本地文件路径，返回可交给 `remove_file` 的规范路径
@@ -373,19 +447,104 @@ fn validate_local_file_path(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, Str
 
 /// 删除本地/WebDAV 书的原文件（批35，[批35b P2-1] 信任边界收敛）
 ///
-/// - 非本地书：直接返回 `Ok(())`（非本地书不删任何文件）；
+/// - 非本地书：直接返回 `Ok(None)`（非本地书不删任何文件）；
 /// - 本地书：经 [`validate_local_file_path`] 做「相对标识 `..` 拒绝、
-///   Documents/Cache 根内、非符号链接、普通文件、扩展名白名单」全套校验；
+///   Documents/Cache/注入导入副本根内、非符号链接、普通文件、扩展名白名单」
+///   全套校验；删除成功后返回被删文件的规范路径（调用方据此做
+///   [步骤 5 第二轮] 编码转换原解压文件清理），未删文件返回 `Ok(None)`；
 /// - 失败语义：返回中文提示字符串，**调用方继续删除书籍记录**（对齐任务
 ///   「失败不阻断删除记录并提示」，也贴近参考版 `runCatching` 不中断删除）。
-fn delete_local_book_file(book: &Book, roots: &[PathBuf]) -> Result<(), String> {
+fn delete_local_book_file(book: &Book, roots: &[PathBuf]) -> Result<Option<PathBuf>, String> {
     if !is_local_storage_book(book) {
-        return Ok(());
+        return Ok(None);
     }
     let raw = book.book_url.trim();
     let canonical = validate_local_file_path(raw, roots)
         .map_err(|reason| format!("《{}》{reason}", book.name))?;
-    std::fs::remove_file(&canonical).map_err(|e| format!("《{}》原文件删除失败：{e}", book.name))
+    std::fs::remove_file(&canonical)
+        .map_err(|e| format!("《{}》原文件删除失败：{e}", book.name))?;
+    Ok(Some(canonical))
+}
+
+/// [步骤 5 第二轮 | 2026-12-27] 编码转换导入的原解压文件清理（契约 §2.2
+/// `deleteBooks` 注记）
+///
+/// 压缩包导入选编码转换时，转换产物落 `<Documents>/archive_import/converted/<名>`
+/// （与解压产物**同名**，`legado-book/src/encoding.rs` 输出到 `converted/`
+/// 子目录、保持原名），bookUrl 指向转换产物；原解压文件
+/// `<Documents>/archive_import/<名>` 无任何记录指向 → 永久孤儿。本函数在
+/// 本书源文件删除成功后被调用：路径形如 `<根>/archive_import/converted/<名>`
+/// 时计算同名原文件并一并删除——**先查库确认没有任何书籍记录指向该原文件**
+/// （防止用户同时把原解压文件当另一本书导入时误删）。
+///
+/// 失败语义（调用方收入 `warnings`，不阻断记录删除）：
+/// - 原文件不存在：静默跳过（无孤儿可清，不算失败）；
+/// - 占用查询失败 / 安全校验拒绝 / 删除 IO 失败：返回中文提示。
+fn cleanup_converted_import_original(
+    book: &Book,
+    canonical: &Path,
+    roots: &[PathBuf],
+) -> Option<String> {
+    // 路径形态判定：<...>/archive_import/converted/<名>（不符即非转换导入，跳过）
+    let file_name = canonical.file_name()?;
+    let converted_dir = canonical.parent()?;
+    if converted_dir.file_name().and_then(|n| n.to_str()) != Some("converted") {
+        return None;
+    }
+    let archive_dir = converted_dir.parent()?;
+    if archive_dir.file_name().and_then(|n| n.to_str()) != Some("archive_import") {
+        return None;
+    }
+    let original = archive_dir.join(file_name);
+    // 原文件不存在：无孤儿可清，静默跳过
+    if std::fs::symlink_metadata(&original).is_err() {
+        return None;
+    }
+    // 占用检查：库中任何书籍记录指向该原文件 → 保留（不删）
+    match original_is_referenced(&original) {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(e) => {
+            return Some(format!(
+                "《{}》编码转换原解压文件占用查询失败（{e}），已跳过同名原文件删除",
+                book.name
+            ))
+        }
+    }
+    // 与主文件同一套安全校验（信任根/普通文件/非符号链接/扩展名白名单）
+    let canonical_original = match validate_local_file_path(&original.to_string_lossy(), roots) {
+        Ok(path) => path,
+        Err(reason) => return Some(format!("《{}》编码转换原解压文件{reason}", book.name)),
+    };
+    if let Err(e) = std::fs::remove_file(&canonical_original) {
+        return Some(format!("《{}》编码转换原解压文件删除失败：{e}", book.name));
+    }
+    None
+}
+
+/// 占用检查：库中是否有任何书籍记录的 bookUrl 指向该原文件
+///
+/// 相对可迁移标识经 [`resolve_local_book_path`] 同语义解析后再规范化比较
+/// （导入路径可能存的是相对标识而非绝对路径）。
+fn original_is_referenced(original: &Path) -> LegadoResult<bool> {
+    let canonical = std::fs::canonicalize(original)?;
+    with_database(|db| {
+        let books = BookRepository::new(db.connection()).find_all()?;
+        Ok(books.into_iter().any(|b| {
+            let raw = b.book_url.trim();
+            if raw.is_empty() || raw.contains("://") {
+                return false;
+            }
+            let resolved = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else {
+                PathBuf::from(resolve_local_book_path(raw))
+            };
+            std::fs::canonicalize(&resolved)
+                .map(|c| c == canonical)
+                .unwrap_or(false)
+        }))
+    })
 }
 
 /// 批量删除的计数结果（[批35b P3-5]，供 UI 使用实际删除数而非选中数）
@@ -406,8 +565,11 @@ pub struct DeleteBooksOutcome {
 /// `with_database` 闭包内逐本查库 + 删文件，慢磁盘 IO 长期占用池连接）：
 /// 1. **短连接查库**：逐本 `find_by_url` 收集待删记录，闭包立即归还连接；
 /// 2. **文件删除**：仅本地/WebDAV 书，失败只收集中文提示、**不阻断**记录删除；
-/// 3. **单事务删记录**：`in_transaction` 内逐本 `delete_by_url`（章节经外键
-///    级联清理），任一条失败整体回滚，不出现「删一半」的部分成功态。
+///    [步骤 5 第二轮] 编码转换导入的转换产物删除成功后，连带清理
+///    `archive_import/` 下同名原解压文件（先查库确认无其它书籍记录指向）；
+/// 3. **单事务删记录**：`in_transaction` 内逐本 [`legado_db::delete_book_with_memos`]
+///    （删书行 + book_memos，章节经外键级联清理），任一条失败整体回滚，
+///    不出现「删一半」的部分成功态。
 ///
 /// 返回 [`DeleteBooksOutcome`]：实际删除数、已不在库中的数量与文件删除提示。
 pub fn delete_books(
@@ -444,8 +606,19 @@ pub fn delete_books(
             continue;
         };
         if delete_original {
-            if let Err(message) = delete_local_book_file(&book, &roots) {
-                outcome.warnings.push(message);
+            match delete_local_book_file(&book, &roots) {
+                Err(message) => outcome.warnings.push(message),
+                // [步骤 5 第二轮 | 2026-12-27] 编码转换导入：转换产物删除
+                // 成功后连带清理 archive_import/ 下同名原解压文件（占用检查
+                // + 同一套安全校验；失败只收集中文提示，不阻断记录删除）
+                Ok(Some(canonical)) => {
+                    if let Some(message) =
+                        cleanup_converted_import_original(&book, &canonical, &roots)
+                    {
+                        outcome.warnings.push(message);
+                    }
+                }
+                Ok(None) => {}
             }
         }
         existing_urls.push(url);
@@ -454,9 +627,11 @@ pub fn delete_books(
     // 阶段3：单事务删记录（失败整体回滚，避免部分删除）
     let deleted = with_database(|db| {
         legado_db::connection::in_transaction(db.connection(), "批量删除书籍", |conn| {
-            let repo = BookRepository::new(conn);
             for url in &existing_urls {
-                repo.delete_by_url(url)?;
+                // [步骤 5 第二轮 | 2026-12-27] 删书行 + book_memos 同事务
+                // （无级联外键；in_transaction 复用本外层事务，任一条失败
+                // 整体回滚；对齐原版 BookDao.delete）
+                legado_db::delete_book_with_memos(conn, url)?;
             }
             Ok(existing_urls.len())
         })
@@ -738,6 +913,7 @@ mod tests {
 
     use crate::db_state::with_database;
     use legado_core::models::{book_type, Book, BookChapter, ReadConfig};
+    use legado_core::LegadoError;
     use legado_db::repository::Repository;
     use legado_db::BookRepository;
 
@@ -2084,5 +2260,406 @@ mod tests {
         assert!(err.to_string().contains("书籍不存在"), "{err}");
 
         cleanup_book(book_url);
+    }
+
+    // ─── [步骤 5 第二轮 | 2026-12-27] A/B/C：规则自动生效 + 删除清理 +
+    //     导入副本目录（契约 §2.2/§2.9/§2.58）────────────────────────────
+
+    /// 造标签分组规则（唯一 pattern/groupName 隔离共享库），返回规则 id
+    fn insert_tag_rule(pattern: &str, group_name: &str) -> i64 {
+        with_database(|db| {
+            legado_db::TagGroupRuleRepository::new(db.connection()).insert(
+                &legado_core::models::TagGroupRule {
+                    id: 0,
+                    pattern: pattern.to_string(),
+                    groupName: group_name.to_string(),
+                    order: 0,
+                },
+            )
+        })
+        .expect("规则写入失败")
+    }
+
+    /// 读书籍当前组掩码
+    fn book_group_of(book_url: &str) -> i64 {
+        with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT \"group\" FROM books WHERE bookUrl = ?1",
+                    rusqlite::params![book_url],
+                    |r| r.get(0),
+                )
+                .map_err(|e| legado_core::LegadoError::Database(e.to_string()))
+        })
+        .expect("书籍应存在")
+    }
+
+    /// 按组名读组 id
+    fn group_id_by_name(name: &str) -> i64 {
+        with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT groupId FROM book_groups WHERE groupName = ?1",
+                    rusqlite::params![name],
+                    |r| r.get(0),
+                )
+                .map_err(|e| legado_core::LegadoError::Database(e.to_string()))
+        })
+        .expect("组应按名存在")
+    }
+
+    /// 规则用例收尾清理：规则 + 组 + 书籍（共享测试库不留固定行）
+    fn cleanup_rule_fixture(book_urls: &[&str], rule_ids: &[i64], group_names: &[&str]) {
+        with_database(|db| {
+            for id in rule_ids {
+                let _ = legado_db::TagGroupRuleRepository::new(db.connection()).delete(*id);
+            }
+            for g in group_names {
+                let _ = db.connection().execute(
+                    "DELETE FROM book_groups WHERE groupName = ?1",
+                    rusqlite::params![g],
+                );
+            }
+            for url in book_urls {
+                let _ = BookRepository::new(db.connection()).delete_by_url(url);
+            }
+            Ok(())
+        })
+        .ok();
+    }
+
+    /// [A.2] add_book/update_book 写入前按规则计算分组并入 `group`
+    ///（只加不摘：手动组位保留；非法规则单条跳过不阻断保存）
+    #[test]
+    fn test_add_and_update_book_apply_tag_group_rules() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "https://r2-bookrule.example.com/book/1";
+        const TOKEN: &str = "步骤5书架归组token";
+        const GROUP: &str = "步骤5书架归组组";
+        const MANUAL_BIT: i64 = 1024; // 手动组位（2^10），与规则新建组位独立
+
+        let rule_id = insert_tag_rule(TOKEN, GROUP);
+
+        // add_book：手动位 + 规则位合并（只加不摘）
+        let add_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "步骤5归组书",
+            "author": "作者",
+            "type": 0,
+            "customTag": TOKEN,
+            "kind": "校园",
+            "group": MANUAL_BIT,
+        })
+        .to_string();
+        super::add_book(&add_json).expect("添加书籍应成功");
+        let gid = group_id_by_name(GROUP);
+        assert_eq!(
+            book_group_of(BOOK),
+            MANUAL_BIT | gid,
+            "手动组位应保留、规则组位应并入"
+        );
+
+        // update_book：仍命中规则 → 组位保持
+        let update_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "步骤5归组书-改名",
+            "author": "作者",
+            "type": 0,
+            "customTag": TOKEN,
+            "kind": "校园",
+            "group": MANUAL_BIT | gid,
+        })
+        .to_string();
+        super::update_book(&update_json).expect("更新书籍应成功");
+        assert_eq!(book_group_of(BOOK), MANUAL_BIT | gid);
+
+        // 非法规则不阻断保存：植入坏规则后再 update → 成功、组位不变
+        let bad_id = insert_tag_rule("(", "步骤5坏组");
+        let update_json2 = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "步骤5归组书-改名2",
+            "author": "作者",
+            "type": 0,
+            "customTag": TOKEN,
+            "kind": "校园",
+            "group": MANUAL_BIT | gid,
+        })
+        .to_string();
+        super::update_book(&update_json2).expect("非法规则不应阻断保存");
+        assert_eq!(book_group_of(BOOK), MANUAL_BIT | gid);
+
+        cleanup_rule_fixture(&[BOOK], &[rule_id, bad_id], &[GROUP, "步骤5坏组"]);
+    }
+
+    /// [A.2] 建组失败（触发器 ABORT）→ 本次添加失败上抛，书籍不写入
+    #[test]
+    fn test_add_book_group_creation_failure_fails_save() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "https://r2-bookrule-fail.example.com/book/1";
+        const TOKEN: &str = "步骤5建组失败token";
+        const GROUP: &str = "步骤5建组失败组";
+
+        let rule_id = insert_tag_rule(TOKEN, GROUP);
+        with_database(|db| {
+            db.connection()
+                .execute_batch(
+                    "CREATE TRIGGER block_group_insert_r2 BEFORE INSERT ON book_groups
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .expect("创建触发器失败");
+
+        let add_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "步骤5建组失败书",
+            "author": "作者",
+            "type": 0,
+            "customTag": TOKEN,
+        })
+        .to_string();
+        let err = super::add_book(&add_json).expect_err("建组失败应使添加失败");
+        assert!(err.to_string().contains("blocked"), "{err}");
+
+        // 触发器先行撤除（断言失败也不污染共享库后续用例）
+        with_database(|db| {
+            db.connection()
+                .execute_batch("DROP TRIGGER IF EXISTS block_group_insert_r2;")
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .ok();
+
+        with_database(|db| {
+            let repo = BookRepository::new(db.connection());
+            assert!(repo.find_by_url(BOOK)?.is_none(), "添加失败不得留下书籍行");
+            Ok(())
+        })
+        .expect("DB 终态断言失败");
+
+        cleanup_rule_fixture(&[BOOK], &[rule_id], &[GROUP]);
+    }
+
+    /// [B.1] delete_book / delete_books 同事务连带删除 book_memos
+    ///（高亮/书签/阅读记录等保留语义见 legado-db `delete_book_with_memos` 单测）
+    #[test]
+    fn test_delete_book_and_delete_books_remove_memos() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        let url1 = "https://r2-memo.example.com/book/1";
+        let url2 = "https://r2-memo.example.com/book/2";
+
+        // 单删入口
+        seed_book(url1, "https://r2-memo.example.com", book_type::TEXT);
+        with_database(|db| {
+            legado_db::BookMemoRepository::new(db.connection()).upsert(&legado_db::BookMemo {
+                book_url: url1.to_string(),
+                content: "备忘1".to_string(),
+                updated_at: 1,
+            })
+        })
+        .expect("备忘写入失败");
+        super::delete_book(url1).expect("单本删除应成功");
+        with_database(|db| {
+            assert!(
+                legado_db::BookMemoRepository::new(db.connection())
+                    .get(url1)
+                    .expect("备忘查询失败")
+                    .is_none(),
+                "单删应连带删除备忘"
+            );
+            Ok(())
+        })
+        .expect("DB 断言失败");
+
+        // 批量入口（deleteOriginal=false 不涉文件）
+        seed_book(url2, "https://r2-memo.example.com", book_type::TEXT);
+        with_database(|db| {
+            legado_db::BookMemoRepository::new(db.connection()).upsert(&legado_db::BookMemo {
+                book_url: url2.to_string(),
+                content: "备忘2".to_string(),
+                updated_at: 2,
+            })
+        })
+        .expect("备忘写入失败");
+        let outcome = super::delete_books(&[url2.to_string()], false).expect("批量删除应成功");
+        assert_eq!(outcome.deleted, 1);
+        assert!(outcome.warnings.is_empty());
+        with_database(|db| {
+            assert!(
+                legado_db::BookMemoRepository::new(db.connection())
+                    .get(url2)
+                    .expect("备忘查询失败")
+                    .is_none(),
+                "批量删除应连带删除备忘"
+            );
+            Ok(())
+        })
+        .expect("DB 断言失败");
+    }
+
+    /// [C.1] 导入副本目录注入接线：注入后计入信任根，清空后恢复历史集合
+    #[test]
+    fn test_import_copy_dir_trusted_root_wiring() {
+        let _lock = super::IMPORT_COPY_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _db_guard = crate::db_state::ensure_test_db();
+        let dir = temp_unique_path("importdir");
+        std::fs::create_dir_all(&dir).expect("创建注入目录夹具失败");
+
+        // 未注入（先清空槽保证历史行为）：根集合不含该目录
+        super::clear_import_copy_dir_for_test();
+        assert!(
+            !super::trusted_file_roots().iter().any(|r| r == &dir),
+            "未注入时根集合不得含注入目录"
+        );
+
+        // 注入：根集合含该目录
+        super::set_import_copy_dir(&dir.to_string_lossy());
+        assert!(
+            super::trusted_file_roots().iter().any(|r| r == &dir),
+            "注入后根集合应含注入目录"
+        );
+
+        // 复位：恢复历史集合（跨用例不留进程级状态）
+        super::clear_import_copy_dir_for_test();
+        assert!(
+            !super::trusted_file_roots().iter().any(|r| r == &dir),
+            "清空后根集合不得含注入目录"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [C.1] 注入目录内的删除语义：根内常规文件可删；符号链接/非白名单
+    /// 扩展名仍拒绝；根外文件仍拒绝（其余校验不因新根放松）
+    #[test]
+    fn test_delete_local_file_under_injected_dir_respects_same_checks() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        let dir = temp_unique_path("importroot");
+        std::fs::create_dir_all(&dir).expect("创建注入根夹具失败");
+        let roots = vec![dir.clone()];
+
+        // 根内常规文件：可删（返回规范路径）
+        let file = dir.join("copy.txt");
+        std::fs::write(&file, b"import copy fixture").expect("写夹具失败");
+        let book = local_book(&file.to_string_lossy());
+        let canonical = super::delete_local_book_file(&book, &roots)
+            .expect("注入根内常规文件应通过")
+            .expect("删除成功应返回规范路径");
+        assert!(!file.exists(), "文件应被删除");
+        assert_eq!(
+            canonical,
+            std::fs::canonicalize(&dir)
+                .unwrap_or(dir.clone())
+                .join("copy.txt"),
+            "应返回规范路径"
+        );
+
+        // 根外文件：拒绝
+        std::fs::write(&file, b"again").expect("写夹具失败");
+        let other = temp_unique_path("otherroot");
+        std::fs::create_dir_all(&other).expect("创建对照根失败");
+        let err = super::delete_local_book_file(&book, std::slice::from_ref(&other))
+            .expect_err("根外文件必须被拒绝");
+        assert!(err.contains("不在应用 Documents/Cache 目录内"), "{err}");
+
+        // 非白名单扩展名：注入根内仍拒绝
+        let bad = dir.join("data.db");
+        std::fs::write(&bad, b"x").expect("写夹具失败");
+        let bad_book = local_book(&bad.to_string_lossy());
+        let err =
+            super::delete_local_book_file(&bad_book, &roots).expect_err("非白名单扩展名必须被拒绝");
+        assert!(err.contains("白名单"), "{err}");
+
+        // 符号链接：注入根内仍拒绝（平台不允许时跳过）
+        let target = temp_book_file("txt");
+        let link = dir.join("link.txt");
+        if try_symlink_file(&target, &link) {
+            let link_book = local_book(&link.to_string_lossy());
+            let err =
+                super::delete_local_book_file(&link_book, &roots).expect_err("符号链接必须被拒绝");
+            assert!(err.contains("符号链接"), "{err}");
+            assert!(link.exists(), "符号链接本身不得被删除");
+            let _ = std::fs::remove_file(&link);
+        } else {
+            eprintln!("跳过符号链接用例：当前环境不允许创建符号链接");
+        }
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&bad);
+        let _ = std::fs::remove_file(&target);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// [C.3] 编码转换导入联动清理：删除 `archive_import/converted/<名>` 后，
+    /// 同名原解压文件无其它书籍指向时一并删除；被指向时保留；原文件缺失
+    /// 静默跳过；失败只入 warnings 不阻断记录删除
+    #[test]
+    fn test_delete_books_converted_import_original_cleanup() {
+        let _db_guard = crate::db_state::ensure_test_db();
+
+        // 用例1：原文件未被占用 → 转换产物与原文件一起删除
+        let base1 = temp_unique_path("convbase1");
+        std::fs::create_dir_all(base1.join("archive_import/converted")).expect("创建目录夹具失败");
+        let converted1 = base1.join("archive_import/converted/conv.txt");
+        let original1 = base1.join("archive_import/conv.txt");
+        std::fs::write(&converted1, b"converted").expect("写夹具失败");
+        std::fs::write(&original1, b"original").expect("写夹具失败");
+        let url1 = converted1.to_string_lossy().into_owned();
+        seed_book(&url1, book_type::LOCAL_TAG, book_type::LOCAL);
+        let outcome =
+            super::delete_books(std::slice::from_ref(&url1), true).expect("批量删除应成功");
+        assert_eq!(outcome.deleted, 1);
+        assert!(
+            outcome.warnings.is_empty(),
+            "未占用原文件应静默连带删除：{:?}",
+            outcome.warnings
+        );
+        assert!(!converted1.exists(), "转换产物应被删除");
+        assert!(!original1.exists(), "未占用的同名原解压文件应连带删除");
+        let _ = std::fs::remove_dir_all(&base1);
+
+        // 用例2：原文件被另一本书指向 → 保留原文件（不误删）
+        let base2 = temp_unique_path("convbase2");
+        std::fs::create_dir_all(base2.join("archive_import/converted")).expect("创建目录夹具失败");
+        let converted2 = base2.join("archive_import/converted/conv.txt");
+        let original2 = base2.join("archive_import/conv.txt");
+        std::fs::write(&converted2, b"converted").expect("写夹具失败");
+        std::fs::write(&original2, b"original").expect("写夹具失败");
+        let url_conv2 = converted2.to_string_lossy().into_owned();
+        let url_orig2 = original2.to_string_lossy().into_owned();
+        seed_book(&url_conv2, book_type::LOCAL_TAG, book_type::LOCAL);
+        seed_book(&url_orig2, book_type::LOCAL_TAG, book_type::LOCAL);
+        let outcome =
+            super::delete_books(std::slice::from_ref(&url_conv2), true).expect("批量删除应成功");
+        assert_eq!(outcome.deleted, 1);
+        assert!(
+            outcome.warnings.is_empty(),
+            "被指向的原文件应保留且不算失败：{:?}",
+            outcome.warnings
+        );
+        assert!(!converted2.exists(), "转换产物应被删除");
+        assert!(original2.exists(), "被其它书籍指向的原文件不得删除");
+        cleanup_book(&url_orig2);
+        let _ = std::fs::remove_file(&original2);
+        let _ = std::fs::remove_dir_all(&base2);
+
+        // 用例3：原文件不存在 → 静默跳过（无孤儿可清）
+        let base3 = temp_unique_path("convbase3");
+        std::fs::create_dir_all(base3.join("archive_import/converted")).expect("创建目录夹具失败");
+        let converted3 = base3.join("archive_import/converted/conv.txt");
+        std::fs::write(&converted3, b"converted").expect("写夹具失败");
+        let url3 = converted3.to_string_lossy().into_owned();
+        seed_book(&url3, book_type::LOCAL_TAG, book_type::LOCAL);
+        let outcome =
+            super::delete_books(std::slice::from_ref(&url3), true).expect("批量删除应成功");
+        assert_eq!(outcome.deleted, 1);
+        assert!(
+            outcome.warnings.is_empty(),
+            "原文件缺失应静默跳过：{:?}",
+            outcome.warnings
+        );
+        assert!(!converted3.exists(), "转换产物应被删除");
+        let _ = std::fs::remove_dir_all(&base3);
     }
 }

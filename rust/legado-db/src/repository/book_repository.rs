@@ -1068,6 +1068,31 @@ impl<'a> Repository<Book> for BookRepository<'a> {
     }
 }
 
+/// [步骤 5 第二轮 | 2026-12-27] 删书 + 同事务清理 `book_memos`（FFI 与
+/// legado-server 共用的唯一删除编排，禁止各写一份）。
+///
+/// `book_memos` 表主键为 `bookUrl` 且**无级联外键**（`chapters` 经 FK
+/// `ON DELETE CASCADE` 自动清理，见 schema.rs），只删 books 行会残留备注
+/// 孤儿行；对齐原版 `BookDao.delete`（`BookDao.kt:368-370,378-382`：
+/// `@Transaction` 内逐本 `deleteMemo` + `deleteRows`）。
+///
+/// 事务边界经 [`crate::connection::in_transaction`]：无外层事务时自开
+/// `BEGIN IMMEDIATE`（单本删除路径）；已有外层事务时复用之（批量删除
+/// 阶段 3 的整批事务），任一步失败整体回滚。
+///
+/// **明确不清理**（两基准均保留，契约 §2.2 登记）：highlights（划线高亮）、
+/// bookmarks（书签，按书名+作者跨源关联）、book_marks（划线笔记）、
+/// readRecord（阅读记录）、book_character_profiles（角色卡）、
+/// chapter_reviews（段评）、download_tasks、cached_chapters（在线书缓存；
+/// 本地书阅读不产生该表记录，无需清理）。
+pub fn delete_book_with_memos(conn: &Connection, book_url: &str) -> LegadoResult<()> {
+    crate::connection::in_transaction(conn, "删除书籍", |conn| {
+        BookRepository::new(conn).delete_by_url(book_url)?;
+        super::book_memo_repository::BookMemoRepository::new(conn).delete(book_url)?;
+        Ok(())
+    })
+}
+
 fn row_to_book(row: &rusqlite::Row<'_>) -> rusqlite::Result<Book> {
     let read_config_str: Option<String> = row.get(31)?;
     let read_config = read_config_str.and_then(|s| serde_json::from_str(&s).ok());
@@ -1198,6 +1223,99 @@ mod tests {
         repo.insert(&make_book("u1", "n1", "a1")).unwrap();
         repo.delete_by_url("u1").unwrap();
         assert_eq!(repo.count().unwrap(), 0);
+    }
+
+    /// [步骤 5 第二轮 B.1/B.2 | 2026-12-27] `delete_book_with_memos`：
+    /// 删书记录同事务删 `book_memos`（对齐参考版 `BookDao.delete` 级联清单），
+    /// 高亮/书签/阅读记录保留（这些表无外键级联，两基线均不删）
+    #[test]
+    fn test_delete_book_with_memos_cleans_memo_preserves_others() {
+        use crate::repository::book_memo_repository::BookMemoRepository;
+
+        let db = crate::init_in_memory_database().unwrap();
+        let conn = db.connection();
+        let repo = BookRepository::new(conn);
+        repo.insert(&make_book("u1", "n1", "a1")).unwrap();
+        repo.insert(&make_book("u2", "n2", "a2")).unwrap();
+
+        // 铺数据：两书备忘 + u1 的高亮/书签/阅读记录
+        conn.execute(
+            "INSERT INTO book_memos (bookUrl, content, updatedAt) VALUES ('u1', 'memo1', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO book_memos (bookUrl, content, updatedAt) VALUES ('u2', 'memo2', 2)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO highlights (time, bookUrl, bookName, bookAuthor, chapterIndex,
+              chapterPos, chapterPosEnd, chapterName, bookText, style, note)
+             VALUES (1, 'u1', 'n1', 'a1', 0, 0, 5, '第1章', '文本', 'style', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bookmarks (bookName, bookAuthor, chapterIndex, chapterPos,
+              chapterName, bookText, content, time)
+             VALUES ('n1', 'a1', 0, 0, '第1章', '文本', '书签内容', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO readRecord (deviceId, bookName, author, readTime)
+             VALUES ('dev', 'n1', 'a1', 100)",
+            [],
+        )
+        .unwrap();
+
+        // 删 u1
+        delete_book_with_memos(conn, "u1").unwrap();
+
+        assert!(repo.find_by_url("u1").unwrap().is_none());
+        assert!(
+            BookMemoRepository::new(conn).get("u1").unwrap().is_none(),
+            "u1 备忘应同事务删除"
+        );
+        assert!(
+            BookMemoRepository::new(conn).get("u2").unwrap().is_some(),
+            "u2 备忘不受影响"
+        );
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM highlights"), 1, "高亮应保留");
+        assert_eq!(count("SELECT COUNT(*) FROM bookmarks"), 1, "书签应保留");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM readRecord"),
+            1,
+            "阅读记录应保留"
+        );
+    }
+
+    /// [步骤 5 第二轮 B.1] 备忘删除失败 → 整体回滚，书籍行保留
+    /// （同事务同成功同失败）
+    #[test]
+    fn test_delete_book_with_memos_rolls_back_together() {
+        let db = crate::init_in_memory_database().unwrap();
+        let conn = db.connection();
+        let repo = BookRepository::new(conn);
+        repo.insert(&make_book("u1", "n1", "a1")).unwrap();
+        conn.execute(
+            "INSERT INTO book_memos (bookUrl, content, updatedAt) VALUES ('u1', 'memo', 1)",
+            [],
+        )
+        .unwrap();
+        // 备忘删除被触发器 ABORT → 事务失败
+        conn.execute_batch(
+            "CREATE TRIGGER block_memo_delete BEFORE DELETE ON book_memos
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )
+        .unwrap();
+        assert!(delete_book_with_memos(conn, "u1").is_err());
+        assert!(
+            repo.find_by_url("u1").unwrap().is_some(),
+            "回滚后书籍行应保留（不允许「书记录已删但备忘残留」中间态）"
+        );
     }
 
     #[test]

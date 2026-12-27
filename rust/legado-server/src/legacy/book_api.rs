@@ -1479,12 +1479,14 @@ pub async fn save_book(
 /// POST `/deleteBook` — 删除书籍（BookController.kt:264-271）
 ///
 /// 原版语义：解析 Book 失败 → 「格式不对」；成功则 `book.delete()`
-/// （Book.kt:475-480）= 仅 `appDb.bookDao.delete(this)` 按主键删行（书不存在
-/// 时删 0 行亦成功；原版书籍文件/封面缓存清理属 App UI 链
-/// `LocalBook.deleteBook`，Web 端点不做）。我方复用
-/// [`BookRepository::delete_by_url`]；章节经外键
+/// （Book.kt:475-480）按主键删行（书不存在时删 0 行亦成功；原版书籍
+/// 文件/封面缓存清理属 App UI 链 `LocalBook.deleteBook`，Web 端点不做）。
+/// 我方复用 [`legado_db::delete_book_with_memos`]：同一事务内连同书籍行
+/// 删除 `book_memos`（书籍笔记）（[审查修正 | 2026-12-27]，对齐接口层
+/// FFI `delete_book`/`delete_books` 与参考版删除级联清单）；章节经外键
 /// `ON DELETE CASCADE`（schema.rs 与原版 Room `BookChapter.ForeignKey`
-/// 级联一致）随行删除。
+/// 级联一致）随行删除；高亮/书签/划线笔记/阅读记录等在我方表无外键，
+/// 天然保留。
 ///
 /// 登记差异：`ReadBook.book = null` 为原版 App 进程内存态，Web 服务无对应物。
 pub async fn delete_book(
@@ -1498,8 +1500,7 @@ pub async fn delete_book(
         None => Err("格式不对".to_string()),
         Some(book) => {
             let db = state.db.lock().await;
-            BookRepository::new(db.connection())
-                .delete_by_url(&book.book_url)
+            legado_db::delete_book_with_memos(db.connection(), &book.book_url)
                 .map(|_| Value::String(String::new()))
                 .map_err(|e| e.to_string())
         }

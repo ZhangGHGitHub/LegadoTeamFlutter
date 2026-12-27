@@ -307,15 +307,22 @@ fn fetch_url_body(url: &str) -> LegadoResult<String> {
     }
     let analyze_url = legado_parser::AnalyzeUrl::parse(url, &std::collections::HashMap::new(), 1)
         .map_err(|e| LegadoError::Database(format!("解析导入 URL 失败: {e}")))?;
+    // 审查建议 1（2026-12-27）：外层超时改用与字典共用的
+    // `dict_api::dict_fetch_timeout`——webView 规则不再被 15s 硬包裹截断
+    // （放宽到 60s 等待上限 + 5s 余量）；普通分支保持 15s，行为不变。
+    let timeout = crate::api::dict_api::dict_fetch_timeout(&analyze_url);
     crate::runtime::block_on(async {
         match tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            timeout,
             crate::api::dict_api::fetch_body(&analyze_url, None),
         )
         .await
         {
             Ok(result) => result.map_err(LegadoError::Database),
-            Err(_) => Err(LegadoError::Database("导入 URL 请求超时".to_string())),
+            Err(_) => Err(LegadoError::Database(format!(
+                "导入 URL 请求超时（>{}s）",
+                timeout.as_secs()
+            ))),
         }
     })
 }

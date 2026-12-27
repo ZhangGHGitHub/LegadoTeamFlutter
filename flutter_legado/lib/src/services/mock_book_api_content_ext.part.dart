@@ -778,6 +778,11 @@ mixin MockBookApiContentExt on MockBookApiStore implements BookApi {
       _mockHighlightTagRules.values.toList()..sort(_compareTagRuleOrder);
 
   // ========== 标签分组规则（tagGroupRule Mock，契约 §2.58，批3） ==========
+  //
+  // [步骤 5 第二轮 | 2026-12-27] `tagGroupRuleSave` / `tagGroupRuleDelete`
+  // 之后 Rust 在同一事务内对书架全部书籍应用规则（可能新建分组；一并成功
+  // 或一并失败）——Mock 等价在写入规则后调用 `_mockApplyTagGroupRules(null)`。
+  // `tagGroupRuleSync`（手动全量）与 `tagGroupRuleApplyToBook`（单书）入口保留。
 
   @override
   Future<String> tagGroupRuleList() async {
@@ -800,12 +805,21 @@ mixin MockBookApiContentExt on MockBookApiStore implements BookApi {
       'groupName': (rule['groupName'] as String?) ?? '',
       'order': (rule['order'] as num?)?.toInt() ?? 0,
     };
+    // [步骤 5 第二轮] 保存规则与「对书架全部书籍应用规则」同一事务完成
+    await _mockApplyTagGroupRules(null);
     return id;
   }
 
   @override
-  Future<bool> tagGroupRuleDelete({required int id}) async =>
-      _mockTagGroupRules.remove(id) != null;
+  Future<bool> tagGroupRuleDelete({required int id}) async {
+    final removed = _mockTagGroupRules.remove(id) != null;
+    if (removed) {
+      // [步骤 5 第二轮] 删除规则后同一事务内对书架全部书籍应用剩余规则；
+      // 不级联删除已建组与书籍组归属（只加组不摘，已归组位保留）。
+      await _mockApplyTagGroupRules(null);
+    }
+    return removed;
+  }
 
   /// 书籍显示标签（对齐 Rust `book_display_tag_list` / 参考版
   /// `getDisplayTagList`）：customTag 与 kind 各按 `,`/换行切分 → trim →
@@ -842,6 +856,10 @@ mixin MockBookApiContentExt on MockBookApiStore implements BookApi {
   /// 任一规则 → 该规则组位 OR 入掩码；`finalGroup = book.group | mask`
   /// 只加组不摘手动分组；仅变化书回写。`onlyBookUrl` 非空时只处理该书
   /// （书不存在 → 0）。返回掩码变化的书籍数。
+  ///
+  /// 抽象声明在 [MockBookApiStore]（供 updateBook/addBook/refreshToc 自动
+  /// 归组钩子跨分域调用，[步骤 5 第二轮]），此处为具体实现。
+  @override
   Future<int> _mockApplyTagGroupRules(String? onlyBookUrl) async {
     await _ensureBooksLoaded();
     final rules = _mockTagGroupRules.values.toList()

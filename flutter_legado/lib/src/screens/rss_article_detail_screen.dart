@@ -16,6 +16,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/models.dart';
 import '../l10n/app_strings.dart';
+import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/providers.dart';
 import '../providers/rss_read_record_pref_notifier.dart';
 import '../services/crash_log_service.dart';
@@ -1004,6 +1005,9 @@ class _RssArticleDetailScreenState
       }
       await api.addBook(book);
       if (!mounted) return;
+      // [审查意见 8 | 20261227] 脚本加书架后刷新书架列表（写法参照书架
+      // 「添加网址」加入书籍之后的刷新），否则回到书架看不到新书。
+      ref.read(bookshelfNotifierProvider.notifier).refresh();
       _showBridgeSnack(AppStrings.addedToBookshelfNamed(book.name));
     } catch (e) {
       if (!mounted) return;

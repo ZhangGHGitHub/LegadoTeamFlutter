@@ -113,22 +113,46 @@ fn ajax_all_null_and_undefined_coerce_to_empty_list() {
 }
 
 /// 数组元素按 JS ToString 收敛（对齐 Rhino LiveConnect 元素级转换）：
-/// int/bool 元素 → "1"/"false"（`ajaxTestAll` 不发起真实请求：非法 URL
-/// 逐条失败为 statusCode 0）
+/// int/bool 元素 → "1"/"false"。步骤 5 第二轮：`ajaxTestAll` 改走统一
+/// 请求路径且 timeout 必填（上游 `ajaxTestAll(urlList, timeout[, skipRateLimit])`
+/// 无单参用法）——缺 timeout 显式报错；带 timeout 时 "1"/"false" 为非法
+/// URL，逐条失败（callTime = 错误码 < 0、statusCode = 0，不发起真实请求）
 #[test]
 fn ajax_test_all_array_elements_coerce_via_to_string() {
     let engine = production_engine();
     current_source::with_current_source_tag("e2e.ajaxtestall", || {
-        let out = JsEngine::eval(&engine, "java.ajaxTestAll([1, false])")
-            .unwrap_or_else(|e| panic!("数组元素应逐项 ToString 收敛: {e}"));
+        // 缺 timeout：显式报错（对齐原版必传位置参数形态）
+        let no_timeout = JsEngine::eval(&engine, "java.ajaxTestAll([1, false])")
+            .unwrap_or_else(|e| panic!("数组元素入参应逐项 ToString 收敛: {e}"));
         assert!(
-            out.contains("\"url\":\"1\""),
+            no_timeout.contains("timeout 参数必填"),
+            "缺 timeout 应显式报错；观测: {no_timeout}"
+        );
+
+        // 带 timeout：元素收敛为 "1"/"false"，非法 URL 逐条失败、保序
+        let out = JsEngine::eval(&engine, "java.ajaxTestAll([1, false], 5000)")
+            .unwrap_or_else(|e| panic!("数组元素入参应逐项 ToString 收敛: {e}"));
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("应返回 JSON 数组（StrResponse 形态）: {out}（{e}）"));
+        assert_eq!(arr.len(), 2, "返回条数与顺序应与入参一致；观测: {out}");
+        assert_eq!(
+            arr[0]["url"], "1",
             "int 元素应按 JS 语义转为 \"1\"；观测: {out}"
         );
-        assert!(
-            out.contains("\"url\":\"false\""),
+        assert_eq!(
+            arr[1]["url"], "false",
             "bool 元素应按 JS 语义转为 \"false\"；观测: {out}"
         );
+        for (i, item) in arr.iter().enumerate() {
+            assert!(
+                item["callTime"].as_i64().is_some_and(|t| t < 0),
+                "失败项 callTime 应为错误码（负数）；观测 item[{i}]: {item}"
+            );
+            assert_eq!(
+                item["statusCode"], 0,
+                "失败项（无 HTTP 响应）statusCode 应为 0；观测 item[{i}]: {item}"
+            );
+        }
     });
 }
 

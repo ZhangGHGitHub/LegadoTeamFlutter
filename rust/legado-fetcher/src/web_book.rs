@@ -497,6 +497,47 @@ fn lookup_book_meta_for_chapter(source_url: &str, chapter_url: &str) -> Option<B
     book_meta_cache().lock().ok()?.get(&book_url).cloned()
 }
 
+/// bodyJs 变量 `book`（步骤 5 第二轮；审查修正 2026-12-27）：由调用点显式
+/// 传入的「本书书籍元信息」构造 `book` 绑定 JS 表达式
+///
+/// 上游 evalJS `bindings["book"] = ruleData as? Book`（AnalyzeUrl.kt:405）
+/// 仅当 ruleData 是 Book 对象时非 null：详情/目录/正文（WebBook.kt:222/322/448）、
+/// 正文分页/副内容（BookContent.kt:86/113/141）、目录分页（BookChapterList.kt:74/104）
+/// 均传 ruleData=book；搜索/发现（WebBook.kt:68/142）传 RuleData() → book 为
+/// null。
+///
+/// [审查修正 2026-12-27] 本函数**不再**经进程级流程 scope
+/// （`variable_store::current_flow_scope`）反查书籍——全局状态可能滞后于
+/// 当前请求（深链直进正文时 scope 残留上一本书的 bookUrl；阅读期间后台
+/// 刷新/换源另一本书时 scope 被切换），bodyJs 会拿到别的书的信息。现改为
+/// 各请求调用点显式传入本书的书籍元信息：
+/// - 书籍详情/目录请求：按本书 bookUrl 经 [`lookup_book_meta_by_book_url`]
+///   查找（与缓存写入点 [`record_book_meta_from_info`] /
+///   [`record_chapter_list_cache`] 同键；刷新目录链上 = 书籍主键
+///   `book_key`，与登记键一致）；
+/// - 正文请求：按（书源 URL, 章节 URL）复合键经
+///   [`lookup_book_meta_for_chapter`] 查找（JS 编排器正文路径
+///   `webbook_content` 同源）；
+/// - 搜索/发现请求：传 `None`（上游 ruleData=RuleData() → book null，同口径）；
+/// - 无法确认书籍信息属于当前这本书（缓存未命中/淘汰、深链未走详情/目录、
+///   已知目录页路径无书籍上下文等）→ `None` → `book` 字段不注入（bodyJs 内
+///   不可见，优雅降级），**绝不注入别的书的信息**。
+///
+/// 绑定表达式复用规则绑定路径的 [`iife_book_expr`]（审查建议 3）：字段面与
+/// 可用方法（getVariable/putVariable/putCustomVariable/getCustomVariable/
+/// setType/setReverseToc 等）对齐原版 Book 对象（RuleDataInterface.kt:7-34），
+/// 而非裸 [`Book`] 序列化；`totalChapterNum` 初值 0（与目录层
+/// [`book_binding_expr`] 调用同口径——请求阶段章总数未知）。
+fn body_js_book_binding(source: &BookSource, meta: Option<&BookMeta>) -> Option<String> {
+    // meta None → 不注入（book 必须为空，不得回退全局 scope 的书或字面量）
+    let meta = meta?;
+    Some(iife_book_expr(
+        meta,
+        book_type_of_source(source.book_source_type),
+        0,
+    ))
+}
+
 // ─── P2-9 ③：全局变量 store 桥接与书籍流程生命周期 ─────────────────────────────
 //
 /// 进程级幂等注册：把 parser 侧 `AnalyzeRule::get` 的全局兜底读取器
@@ -1210,7 +1251,9 @@ pub async fn send_http_raw_with_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !crate::request_options::parse_dns_ips(dns_ip).is_empty() {
+        // 步骤 5 第二轮：parse_dns_ips 已下沉 legado_net::dns_ip（主流程与
+        // 脚本请求路径共用同一实现），此处改从新位置引用
+        if !legado_net::parse_dns_ips(dns_ip).is_empty() {
             return crate::request_options::send_raw_with_dns_ip(
                 base_client,
                 analyze_url,
@@ -1248,6 +1291,11 @@ pub async fn send_http_raw_with_client(
 /// （legado-js `register_all_apis`），不经本上下文注入；`key`/`page`/
 /// `baseUrl`/`result`/`cookie`（缺省形态）由 `AnalyzeUrl::eval_body_js`
 /// 前导绑定。
+///
+/// 步骤 5 第二轮新增三个可选变量（对齐上游 evalJS 绑定表 AnalyzeUrl.kt:403-405）：
+/// `book`/`speakText`/`speakSpeed` 经 [`prepend_evaljs_var_bindings`] 拼入
+/// setup_script 注入（引擎创建期求值、先于 bodyJs 主代码）；`None` 字段不注入。
+/// `chapter` 原版 bindings 表也不提供（AnalyzeUrl.kt:395-424），不添加。
 #[derive(Clone)]
 pub struct BodyJsContext {
     /// 引擎书源 tag（引擎缓存键 `executor:<tag>` 与当前书源绑定）
@@ -1256,6 +1304,30 @@ pub struct BodyJsContext {
     pub js_lib: Option<String>,
     /// 书源 JS setup 脚本（source/cookie/infoMap/java 扩展）
     pub setup_script: Option<String>,
+    /// book 绑定 JS 表达式（步骤 5 第二轮）：上游 `bindings["book"] = ruleData
+    /// as? Book`（AnalyzeUrl.kt:405）——仅请求携带书籍信息时提供（详情/目录/
+    /// 正文及其分页请求 ruleData=book；搜索/发现 ruleData=RuleData() → book
+    /// 为 null）。由 [`body_js_book_binding`] 经 [`iife_book_expr`] 构造
+    /// （审查建议 3：字段与可用方法 getVariable/putVariable 等对齐原版 Book
+    /// 对象，非裸 [`Book`] 序列化）；书籍信息由调用点显式传入、无法确认属
+    /// 于当前书时传 `None` 不注入（审查修正 2026-12-27，见
+    /// [`body_js_book_binding`]）。`None` 不注入。
+    pub book: Option<String>,
+    /// 朗读文本（上游 `bindings["speakText"]`，AnalyzeUrl.kt:403）——仅朗读
+    /// （HttpTTS）请求提供（HttpReadAloudService.kt:496-501 构造 AnalyzeUrl
+    /// 时传 speakText）。`None` 不注入。
+    ///
+    /// 接线现状（审查建议 6，2026-12-27 登记）：我方朗读请求不经过 bodyJs
+    /// 执行链路（HttpReadAloudService 口径的朗读取体未接入本模块 fetch 链），
+    /// 目前没有生产代码传入本值；字段保留对齐上游 evalJS 绑定表，后续为朗读
+    /// 请求接线 bodyJs 时直接传入即可。
+    pub speak_text: Option<String>,
+    /// 语速（上游 `bindings["speakSpeed"]`，AnalyzeUrl.kt:404；
+    /// HttpReadAloudService.kt:499 传 speechRate，Int 语义）。`None` 不注入。
+    ///
+    /// 接线现状同 [`BodyJsContext::speak_text`]（审查建议 6）：无生产代码
+    /// 传入本值。
+    pub speak_speed: Option<i32>,
 }
 
 /// 消费 URL 选项 `bodyJs`（批2a）：仅非 webView 分支、响应解码后调用
@@ -1281,6 +1353,10 @@ pub fn apply_body_js_option(body: String, analyze_url: &AnalyzeUrl) -> LegadoRes
 /// `infoMap`/java 扩展可见），引擎 tag 用 `context.source_tag`；缺省
 /// `None` 保持旧口径（tag `body_js`、无注入）。守卫语义（bodyJs 空 /
 /// `type` 非空 → 原样返回）两形态一致。
+///
+/// 步骤 5 第二轮：`context` 的 `book`/`speak_text`/`speak_speed` 非空字段
+/// 经 [`prepend_evaljs_var_bindings`] 拼入 setup_script 注入（上游 evalJS
+/// 绑定表 AnalyzeUrl.kt:403-405 同口径）。
 pub fn apply_body_js_option_with(
     body: String,
     analyze_url: &AnalyzeUrl,
@@ -1307,9 +1383,12 @@ pub fn apply_body_js_option_with(
     #[cfg(feature = "quickjs")]
     {
         let executor = match context {
-            Some(ctx) => legado_js::executor::QuickJsExecutor::new(&ctx.source_tag)
-                .with_js_lib(ctx.js_lib)
-                .with_setup_script(ctx.setup_script),
+            Some(ctx) => {
+                let setup_script = prepend_evaljs_var_bindings(ctx.setup_script.as_deref(), &ctx);
+                legado_js::executor::QuickJsExecutor::new(&ctx.source_tag)
+                    .with_js_lib(ctx.js_lib)
+                    .with_setup_script(setup_script)
+            }
             None => legado_js::executor::QuickJsExecutor::new("body_js"),
         };
         analyze_url.eval_body_js(&body, &executor)
@@ -1318,6 +1397,82 @@ pub fn apply_body_js_option_with(
     {
         let _ = context;
         Ok(body)
+    }
+}
+
+/// 步骤 5 第二轮：把上游 evalJS 变量绑定（book/speakText/speakSpeed）前置拼入
+/// setup 脚本
+///
+/// 上游 `AnalyzeUrl.evalJS`（AnalyzeUrl.kt:395-424）把 `book`（ruleData
+/// as? Book，:405）、`speakText`（:403）、`speakSpeed`（:404）放进绑定表，
+/// 与 bodyJs 同作用域求值。我方 `AnalyzeUrl::eval_body_js`（legado-parser）
+/// 前导只绑定 baseUrl/key/page/cookie 与 result，这三个变量改经执行器
+/// setup_script 注入（引擎创建期求值、先于 bodyJs 主代码，与 jsLib/source
+/// 同一时机——QuickJsExecutor 求值顺序 prelude → jsLib → setup → 主代码）。
+///
+/// 仅 `Some` 字段生成绑定语句：`None` 字段不注入（bodyJs 内 `book` 不可见，
+/// `typeof book === 'undefined'`），同时避免无书籍/朗读信息的请求（搜索、
+/// 字典、RSS 等）改变 setup_script——引擎缓存键含 setup_script 相等匹配
+/// （legado-js `engine_cache::Entry::matches`），不注入即保持缓存命中。
+///
+/// 审查建议 4（2026-12-27）：拼入的 book 表达式 / speakText JSON 串经
+/// [`escape_js_line_separators`] 对 U+2028/U+2029 转义（换用其他脚本引擎时
+/// 避免语法错误）。
+///
+/// `#[cfg(feature = "quickjs")]`（审查建议 5）：唯一调用点在
+/// [`apply_body_js_option_with`] 的 quickjs 分支内，非 quickjs 构建不编译
+/// 本函数（否则产生「函数未使用」dead_code 警告，CI `-D warnings` 失败）。
+#[cfg(feature = "quickjs")]
+fn prepend_evaljs_var_bindings(setup_script: Option<&str>, ctx: &BodyJsContext) -> Option<String> {
+    let mut bindings = String::new();
+    if let Some(book) = ctx.book.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // book 为 JS 表达式（[`iife_book_expr`] 绑定表达式；手工构造形态的
+        // JSON 对象串亦兼容），行分隔符字符转义后原样拼接
+        bindings.push_str("globalThis.book = ");
+        bindings.push_str(&escape_js_line_separators(book));
+        bindings.push_str(";\n");
+    }
+    if let Some(text) = ctx.speak_text.as_deref() {
+        // JSON 字符串字面量（引号/反斜杠/换行天然转义）；行分隔符再转义
+        bindings.push_str("globalThis.speakText = ");
+        bindings.push_str(&escape_js_line_separators(
+            &serde_json::to_string(text).unwrap_or_else(|_| "null".to_string()),
+        ));
+        bindings.push_str(";\n");
+    }
+    if let Some(speed) = ctx.speak_speed {
+        bindings.push_str(&format!("globalThis.speakSpeed = {speed};\n"));
+    }
+    if bindings.is_empty() {
+        return setup_script.map(str::to_string);
+    }
+    Some(match setup_script {
+        Some(s) => format!("{bindings}{s}"),
+        None => bindings,
+    })
+}
+
+/// 审查建议 4（2026-12-27）：U+2028/U+2029 转义为 `\u2028`/`\u2029` 字面序列
+///
+/// 这两个字符在 JS 源码中是行终止符（ES2019 前行分隔符不算字符串内容），
+/// 出现在字符串字面量内会导致「未终止的字符串字面量」语法错误；而
+/// `serde_json::to_string` **不转义**它们（JSON 规范允许原始 U+2028 出现在
+/// 字符串值中）。`\uXXXX` 转义形态对 JSON 解析器与 JS 引擎语义等价（解析后
+/// 还原为原字符），换用不同脚本引擎均安全。
+///
+/// 适用面：书名/作者/目录章名/朗读文本等**数据**可能携带 U+2028/U+2029；
+/// 绑定表达式模板（[`BOOK_BINDING_IIFE`]）本身为纯 ASCII 不含这两个字符，
+/// 故对拼接产物整串替换安全（只会命中字符串值内的字符）。
+///
+/// `#[cfg(feature = "quickjs")]`：仅 [`prepend_evaljs_var_bindings`] 调用
+/// （同建议 5 的条件编译口径）。
+#[cfg(feature = "quickjs")]
+fn escape_js_line_separators(s: &str) -> String {
+    if s.contains('\u{2028}') || s.contains('\u{2029}') {
+        s.replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
+    } else {
+        s.to_string()
     }
 }
 
@@ -1523,7 +1678,7 @@ impl RealBookSourceFetcher {
         source_headers: Option<&HashMap<String, String>>,
     ) -> LegadoResult<String> {
         Ok(self
-            .fetch_page(analyze_url, source_headers, None, None, None)
+            .fetch_page(analyze_url, source_headers, None, None, None, None)
             .await?
             .body)
     }
@@ -1535,6 +1690,12 @@ impl RealBookSourceFetcher {
     /// `rule_source_regex`：P2-1 正文规则脚本穿透（仅 webView 分支消费，见
     /// [`webview_fetch_with_rules`]；非 webView 分支上游本就忽略这两条规则，
     /// 不消费）。
+    ///
+    /// `book_meta`：本书的书籍元信息（审查修正 2026-12-27——bodyJs `book`
+    /// 变量专用，经 [`body_js_book_binding`] 构造绑定表达式；由调用点按
+    /// 「详情/目录按 bookUrl 查、正文按（书源, 章节）复合键查、搜索/发现
+    /// 传空」的口径显式传入，见 [`body_js_context`]。无法确认属于当前书时
+    /// 传 `None` → `book` 不注入，绝不注入别的书的信息）。
     async fn fetch_page(
         &self,
         analyze_url: &AnalyzeUrl,
@@ -1542,6 +1703,7 @@ impl RealBookSourceFetcher {
         source: Option<&BookSource>,
         rule_web_js: Option<&str>,
         rule_source_regex: Option<&str>,
+        book_meta: Option<&BookMeta>,
     ) -> LegadoResult<FetchedPage> {
         let url = analyze_url.url();
         if url.is_empty() {
@@ -1686,7 +1848,8 @@ impl RealBookSourceFetcher {
         let body = decode_web_response(&response.body, &response.headers, analyze_url.charset());
         // 批2a：bodyJs 仅非 webView 分支执行（响应解码后替换正文）
         // P3-3：书源上下文可用时注入 jsLib/setup（source/infoMap/jsLib 函数可见）
-        let body_js_ctx = self.body_js_context(analyze_url, source);
+        // 审查修正（2026-12-27）：book 绑定用调用点显式传入的 book_meta
+        let body_js_ctx = self.body_js_context(analyze_url, source, book_meta);
         let body = apply_body_js_option_with(body, analyze_url, body_js_ctx)?;
         Ok(FetchedPage { body, final_url })
     }
@@ -1695,13 +1858,16 @@ impl RealBookSourceFetcher {
     ///
     /// `use_page_cache`：详情→目录同页复用时读/写短时缓存（对标 infoHtml/tocHtml）。
     /// `source`：书源上下文（P3-3 bodyJs 变量对齐，透传 [`Self::fetch_simple_cached`]）。
+    /// `book_meta`：本书的书籍元信息（bodyJs `book` 变量，透传
+    /// [`Self::fetch_simple_cached`]，口径见 [`Self::fetch_page`]）。
     async fn fetch_simple(
         &self,
         url: &str,
         source_headers: Option<&HashMap<String, String>>,
         source: Option<&BookSource>,
+        book_meta: Option<&BookMeta>,
     ) -> LegadoResult<String> {
-        self.fetch_simple_cached(url, source_headers, false, source)
+        self.fetch_simple_cached(url, source_headers, false, source, book_meta)
             .await
     }
 
@@ -1723,6 +1889,7 @@ impl RealBookSourceFetcher {
         source_headers: Option<&HashMap<String, String>>,
         use_page_cache: bool,
         source: Option<&BookSource>,
+        book_meta: Option<&BookMeta>,
     ) -> LegadoResult<String> {
         // data: URI（书山 bookUrl 形态）优先处理、不读缓存（缓存可能是修复前
         // 写入的旧 body，非 hex → hexDecodeToString 失败 → [ERROR]）
@@ -1796,7 +1963,8 @@ impl RealBookSourceFetcher {
             // P3-3：分页/副内容页 bodyJs 同样注入书源上下文（对齐上游
             // BookContent 分页 AnalyzeUrl 以 source+ruleData 构建 → evalJS
             // 书源共享作用域可见 source/infoMap/jsLib）
-            let body_js_ctx = self.body_js_context(&analyze_url, source);
+            // 审查修正（2026-12-27）：book 绑定用调用点显式传入的 book_meta
+            let body_js_ctx = self.body_js_context(&analyze_url, source, book_meta);
             apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
         };
         if use_page_cache {
@@ -1823,6 +1991,7 @@ impl RealBookSourceFetcher {
         url: &str,
         source_headers: Option<&HashMap<String, String>>,
         source: Option<&BookSource>,
+        book_meta: Option<&BookMeta>,
     ) -> LegadoResult<Option<String>> {
         // data: URI（书山 bookUrl 形态）优先处理、不读缓存（同 fetch_simple_cached）
         if let Some(result) = fetch_data_uri_content(url) {
@@ -1883,7 +2052,8 @@ impl RealBookSourceFetcher {
             // 批2a：bodyJs 仅非 webView 分支执行
             // P3-3：目录分页页 bodyJs 同样注入书源上下文（对齐上游
             // BookChapterList 分页 AnalyzeUrl 以 source+ruleData 构建）
-            let body_js_ctx = self.body_js_context(&analyze_url, source);
+            // 审查修正（2026-12-27）：book 绑定用调用点显式传入的 book_meta
+            let body_js_ctx = self.body_js_context(&analyze_url, source, book_meta);
             apply_body_js_option_with(body, &analyze_url, body_js_ctx)?
         };
         cache_put_page_body(url, &body);
@@ -1918,10 +2088,21 @@ impl RealBookSourceFetcher {
     /// 键口径与规则/loginCheck 执行器一致（`book_source_url` 作引擎缓存 tag +
     /// 宿主 API 书源绑定）；jsLib 经 [`sanitize_js_lib_for_quickjs`] 去 Rhino
     /// 特有行（与 `execute_login_check` / 规则构造器同口径）。
+    ///
+    /// [审查修正 2026-12-27] `book_meta`：**本书**的书籍元信息，由本方法
+    /// 不再读取进程级流程 scope（全局状态可能滞后/被并发书籍流程切换，
+    /// 见 [`body_js_book_binding`] 注释），改由各请求调用点显式传入：
+    /// - 书籍详情/目录请求（含目录分页）：按本书 bookUrl/主键经
+    ///   [`lookup_book_meta_by_book_url`] 查找后传入；
+    /// - 正文请求（含分页/副内容）：按（书源 URL, 章节 URL）复合键经
+    ///   [`lookup_book_meta_for_chapter`] 查找后传入；
+    /// - 搜索/发现请求：传 `None`；
+    /// - 无法确认属于当前书（缓存未命中等）：传 `None` → `book` 不注入。
     fn body_js_context(
         &self,
         analyze_url: &AnalyzeUrl,
         source: Option<&BookSource>,
+        book_meta: Option<&BookMeta>,
     ) -> Option<BodyJsContext> {
         let source = source?;
         if analyze_url
@@ -1936,6 +2117,11 @@ impl RealBookSourceFetcher {
             source_tag: source.book_source_url.clone(),
             js_lib: source.js_lib.as_deref().map(sanitize_js_lib_for_quickjs),
             setup_script: self.deps.setup_script_for(source),
+            // 步骤 5 第二轮：book 变量（上游详情/目录/正文/分页请求
+            // ruleData=book；搜索/发现/无法确认书籍信息 → None 不注入）
+            book: body_js_book_binding(source, book_meta),
+            speak_text: None,
+            speak_speed: None,
         })
     }
 
@@ -2390,11 +2576,15 @@ impl BookSourceFetcher for RealBookSourceFetcher {
         //    （对齐 Kotlin WebBook.search → BookList.analyzeBookList(baseUrl = res.url)）。
         //    书书小说等会把搜索 302 到书籍页；若仍用请求 URL，bookList 空列表回退
         //    会把 search.php 当成 bookUrl，详情规则也解不出书名 → 搜索 0 条。
+        // 审查修正（2026-12-27）：搜索请求 book_meta 传 None——上游
+        // WebBook.kt:68 搜索 AnalyzeUrl 传 ruleData=RuleData()（非 Book）→
+        // bodyJs `book` 为 null，同口径
         let fetched = self
             .fetch_page(
                 &analyze_url,
                 source_headers.as_ref(),
                 Some(source),
+                None,
                 None,
                 None,
             )
@@ -2620,6 +2810,13 @@ impl BookSourceFetcher for RealBookSourceFetcher {
             .map_err(|e| LegadoError::Internal(format!("bookUrl 解析失败: {e}")))?;
         // 书源 header 按详情请求最终 URL 门控登录头（原版 #1099）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_book);
+        // 审查修正（2026-12-27）：bodyJs `book` 绑定按本书 bookUrl 查元信息
+        // （与缓存写入点 [`record_book_meta_from_info`] 同键 = FFI 入参
+        // bookUrl 原样；换源后 Dart 以 originBookUrl 为取址点传入时，缓存
+        // 亦以同一取址点为键记录——查/写同键不漏）。首次入架详情时缓存尚未
+        // 记录本书 → 未命中 → None → `book` 不注入（绝不注入别的书的信息；
+        // 重进详情/换源重拉详情时命中既有记录）。
+        let book_meta = lookup_book_meta_by_book_url(book_url);
         // P3-3：详情请求经 fetch_page 携带书源上下文（bodyJs 可见 source/infoMap/jsLib）
         let body = self
             .fetch_page(
@@ -2628,6 +2825,7 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                 Some(source),
                 None,
                 None,
+                book_meta.as_ref(),
             )
             .await?
             .body;
@@ -2757,6 +2955,23 @@ impl BookSourceFetcher for RealBookSourceFetcher {
         // `webView=false` 时上游 executeStrRequest 忽略这两条规则（仅 bodyJs），
         // 穿透参数不被消费；我方 DOM 通道 + 无头回退为既有设计，见 1.6。
         let content_rule = source.rule_content.as_ref();
+        // P2-9 ②：反查详情/目录阶段记录的 book 元信息 → `book` 绑定扩面
+        // （name/author/bookUrl/tocUrl/lastChapter/variable + 方法）；
+        // 未命中时回退既有空 name 字面量（行为不变）
+        // [P2-11 §193] 按 (书源 URL, 章节 URL) 复合键反查，同章节 URL 的
+        // 不同书源书籍不串键
+        // 审查修正（2026-12-27）：反查提前到首页抓取之前——bodyJs `book`
+        // 绑定（fetch_page 内）与规则解析/分页共用同一份查询结果；正文期
+        // 不再读进程级流程 scope（深链直进正文时 scope 残留上一本书、阅读
+        // 期间后台刷新/换源切换 scope 都会串书，见 [`body_js_book_binding`]）
+        let mut book_meta = lookup_book_meta_for_chapter(&source.book_source_url, &chapter.url);
+        // P1-1：缓存 meta 有值但 variable 缺失/为空（记录点未补到、或缓存
+        // 早于用户后来设置的变量）→ 按 bookUrl 从 DB 补
+        if let Some(m) = book_meta.as_mut() {
+            if m.variable.as_deref().is_none_or(|v| v.trim().is_empty()) {
+                m.variable = db_book_variable(&self.deps, &m.book_url);
+            }
+        }
         let mut body = self
             .fetch_page(
                 &analyze_chapter,
@@ -2764,6 +2979,7 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                 Some(source),
                 content_rule.and_then(|r| r.web_js.as_deref()),
                 content_rule.and_then(|r| r.source_regex.as_deref()),
+                book_meta.as_ref(),
             )
             .await?
             .body;
@@ -2832,19 +3048,6 @@ impl BookSourceFetcher for RealBookSourceFetcher {
 
         // 书山等聚合源正文依赖书源上下文 setup（header 规则注入 + loginHeader）
         let content_setup = self.deps.setup_script_for(source);
-        // P2-9 ②：反查详情/目录阶段记录的 book 元信息 → `book` 绑定扩面
-        // （name/author/bookUrl/tocUrl/lastChapter/variable + 方法）；
-        // 未命中时回退既有空 name 字面量（行为不变）
-        // [P2-11 §193] 按 (书源 URL, 章节 URL) 复合键反查，同章节 URL 的
-        // 不同书源书籍不串键
-        let mut book_meta = lookup_book_meta_for_chapter(&source.book_source_url, &chapter.url);
-        // P1-1：缓存 meta 有值但 variable 缺失/为空（记录点未补到、或缓存
-        // 早于用户后来设置的变量）→ 按 bookUrl 从 DB 补
-        if let Some(m) = book_meta.as_mut() {
-            if m.variable.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                m.variable = db_book_variable(&self.deps, &m.book_url);
-            }
-        }
         let (first_content, next_urls) = parse_content_page_with_bindings(
             body,
             content_rule_str,
@@ -2874,6 +3077,10 @@ impl BookSourceFetcher for RealBookSourceFetcher {
         let chapter_title = chapter.title.clone();
         let chapter_index = chapter.index;
         let chapter_variable = chapter.variable.clone();
+        // 审查修正（2026-12-27）：book_meta 引用在闭包前取一次——`Option<&BookMeta>`
+        // 为 Copy，move 闭包捕获其副本而非 move `book_meta` 本身（两个分页/副内容
+        // 闭包与后续 capture_media_sub_content / 标题链共用同一引用）
+        let book_meta_arg: Option<&BookMeta> = book_meta.as_ref();
         let mut content = fetch_paginated_content(
             first_content,
             next_urls,
@@ -2888,7 +3095,7 @@ impl BookSourceFetcher for RealBookSourceFetcher {
             Some(chapter_index),
             Some(total_chapters),
             chapter_variable.as_deref(),
-            book_meta.as_ref(),
+            book_meta_arg,
             |url: String| {
                 let headers = content_header_set.for_request(
                     &source.book_source_url,
@@ -2896,7 +3103,10 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                     Some(&chapter.url),
                 );
                 async move {
-                    self.fetch_simple(&url, headers.as_ref(), Some(source))
+                    // 审查修正（2026-12-27）：正文分页页 bodyJs `book` 绑定
+                    // 复用本章已查得的 book_meta（上游 BookContent.kt:86
+                    // 分页 AnalyzeUrl 同传 ruleData=book）
+                    self.fetch_simple(&url, headers.as_ref(), Some(source), book_meta_arg)
                         .await
                 }
             },
@@ -2924,7 +3134,9 @@ impl BookSourceFetcher for RealBookSourceFetcher {
                         Some(&chapter.url),
                     );
                     async move {
-                        self.fetch_simple(&url, headers.as_ref(), Some(source))
+                        // 审查修正（2026-12-27）：副内容请求同正文口径
+                        // 传本章 book_meta（上游 BookContent.kt:141）
+                        self.fetch_simple(&url, headers.as_ref(), Some(source), book_meta_arg)
                             .await
                     }
                 },
@@ -3223,12 +3435,16 @@ impl RealBookSourceFetcher {
             .map_err(|e| LegadoError::Internal(format!("tocUrl 解析失败: {e}")))?;
         // [B-11] 取响应体 + 重定向后最终 URL（原 fetch_url 丢弃 final_url）
         // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
+        // 审查修正（2026-12-27）：bodyJs `book` 绑定传 None——本路径无
+        // bookUrl 入参，无法确认书籍信息属于当前这本书（见下方
+        // parse_chapters_from_toc_body 调用处 book_meta 注释，同口径）
         let source_headers = self.source_headers_for_analyze_url(source, &analyze_toc);
         let page = self
             .fetch_page(
                 &analyze_toc,
                 source_headers.as_ref(),
                 Some(source),
+                None,
                 None,
                 None,
             )
@@ -3257,6 +3473,8 @@ impl RealBookSourceFetcher {
         // P2-9 ②：本路径无 bookUrl 入参（调用方未传入 book 上下文）→
         // book_meta 传 None：`book` 绑定回退既有 `{"name":…}` 字面量，
         // 且不记录章节→book 映射（正文阶段该路径的 book 绑定走降级面）。
+        // 审查修正（2026-12-27）：目录页抓取请求的 bodyJs `book` 绑定同因
+        // 传 None（上方 fetch_page 调用）——无法确认书籍信息时不注入。
         self.parse_chapters_from_toc_body(
             source,
             toc_url,
@@ -3295,6 +3513,13 @@ impl RealBookSourceFetcher {
         t0: std::time::Instant,
     ) -> LegadoResult<(String, String, String, String)> {
         let info_rule = source.rule_book_info.as_ref();
+        // 审查修正（2026-12-27）：目录阶段请求的 bodyJs `book` 绑定按本书
+        // 主键 `book_key` 查元信息——与缓存写入点 [`record_chapter_list_cache`]
+        // 登记键一致（webbook_chapters 链上 = FFI 入参 bookUrl 原样；刷新
+        // 目录链上 = DB `books.bookUrl`）。未命中（深链直进目录未走详情、
+        // 缓存淘汰）→ None → `book` 不注入，绝不读进程级流程 scope（可能
+        // 是别的书，见 [`body_js_book_binding`]）。
+        let book_meta = lookup_book_meta_by_book_url(book_key);
         let toc_url = if raw_toc.starts_with("http://") || raw_toc.starts_with("https://") {
             raw_toc.to_string()
         } else {
@@ -3313,7 +3538,14 @@ impl RealBookSourceFetcher {
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_book);
             let page = self
-                .fetch_page(&analyze_book, headers.as_ref(), Some(source), None, None)
+                .fetch_page(
+                    &analyze_book,
+                    headers.as_ref(),
+                    Some(source),
+                    None,
+                    None,
+                    book_meta.as_ref(),
+                )
                 .await?;
             let toc_final_url = page.final_url;
             let info_body = page.body;
@@ -3386,7 +3618,14 @@ impl RealBookSourceFetcher {
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_toc);
             let page = self
-                .fetch_page(&analyze_toc, headers.as_ref(), Some(source), None, None)
+                .fetch_page(
+                    &analyze_toc,
+                    headers.as_ref(),
+                    Some(source),
+                    None,
+                    None,
+                    book_meta.as_ref(),
+                )
                 .await?;
             // P2-9 ②：纯目录页路径无详情字段，author 空（详情阶段记录可补）
             Ok((toc_url, page.body, String::new(), page.final_url))
@@ -3418,6 +3657,10 @@ impl RealBookSourceFetcher {
         t0: std::time::Instant,
     ) -> LegadoResult<(String, String, String, String)> {
         let info_rule = source.rule_book_info.as_ref();
+        // 审查修正（2026-12-27）：详情/目录阶段请求的 bodyJs `book` 绑定按
+        // 本书主键 `book_key` 查元信息（键口径与 [`fetch_known_toc_body`]
+        // 及缓存写入点一致；未命中 → None → 不注入，不读进程级流程 scope）
+        let book_meta = lookup_book_meta_by_book_url(book_key);
         // 1. 先获取详情页以确定 toc_url
         //    （bookUrl 可能带「url,{json}」请求选项，七猫发现列表 qmGetUrl 生成；
         //    经 AnalyzeUrl 解析出 url/method/headers 再请求，直接 GET 会 401/404）
@@ -3427,7 +3670,14 @@ impl RealBookSourceFetcher {
         // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
         let headers = self.source_headers_for_analyze_url(source, &analyze_book);
         let page = self
-            .fetch_page(&analyze_book, headers.as_ref(), Some(source), None, None)
+            .fetch_page(
+                &analyze_book,
+                headers.as_ref(),
+                Some(source),
+                None,
+                None,
+                book_meta.as_ref(),
+            )
             .await?;
         let detail_final_url = page.final_url;
         let info_body = page.body;
@@ -3528,7 +3778,14 @@ impl RealBookSourceFetcher {
             // 书源 header 按本请求最终 URL 门控登录头（原版 #1099）
             let headers = self.source_headers_for_analyze_url(source, &analyze_toc);
             let page = self
-                .fetch_page(&analyze_toc, headers.as_ref(), Some(source), None, None)
+                .fetch_page(
+                    &analyze_toc,
+                    headers.as_ref(),
+                    Some(source),
+                    None,
+                    None,
+                    book_meta.as_ref(),
+                )
                 .await?;
             (page.body, page.final_url)
         };
@@ -3742,8 +3999,16 @@ impl RealBookSourceFetcher {
                         &next_url,
                         Some(toc_final_url),
                     );
+                    // 审查修正（2026-12-27）：目录分页页 bodyJs `book` 绑定
+                    // 透传本函数的 book_meta（上游 BookChapterList.kt:83 分页
+                    // AnalyzeUrl 同传 ruleData=book）
                     let Some(page_body) = self
-                        .fetch_toc_page_optional(&next_url, page_headers.as_ref(), Some(source))
+                        .fetch_toc_page_optional(
+                            &next_url,
+                            page_headers.as_ref(),
+                            Some(source),
+                            book_meta,
+                        )
                         .await?
                     else {
                         break;
@@ -3817,12 +4082,18 @@ impl RealBookSourceFetcher {
                 // tag 用书源 URL，与串行路径/规则引擎键一致。
                 let body_js_source = source.clone();
                 let body_js_source_context = self.deps.source_context.clone();
+                // 审查修正（2026-12-27）：并发分页页 bodyJs `book` 绑定——与
+                // 串行路径同口径，用本函数显式传入的 book_meta 构造（不再读
+                // 进程级流程 scope，见 [`body_js_book_binding`]）；循环外一次
+                // 计算、逐页克隆
+                let body_js_book = body_js_book_binding(source, book_meta);
 
                 let futs: Vec<_> = next_urls
                     .into_iter()
                     .map(|page_url| {
                         let source_url = source_url.clone();
                         let js_lib = js_lib.clone();
+                        let body_js_book = body_js_book.clone();
                         let list_rule = list_rule.clone();
                         let name_r = name_r.clone();
                         let url_r = url_r.clone();
@@ -3943,6 +4214,13 @@ impl RealBookSourceFetcher {
                                                 setup_script: body_js_source_context
                                                     .as_ref()
                                                     .and_then(|f| f(&body_js_source)),
+                                                // 步骤 5 第二轮：book 变量（目录分页与
+                                                // 串行路径同口径，上游 ruleData=book）；
+                                                // 审查修正（2026-12-27）：显式 book_meta
+                                                // 构造（循环外已算好），不读全局 scope
+                                                book: body_js_book,
+                                                speak_text: None,
+                                                speak_speed: None,
                                             })
                                         };
                                         let decoded = apply_body_js_option_with(
@@ -5560,8 +5838,18 @@ impl RealBookSourceFetcher {
             analyze_url.url(),
             None,
         );
+        // 审查修正（2026-12-27）：发现请求 book_meta 传 None——上游
+        // WebBook.kt:142 发现 AnalyzeUrl 传 ruleData=RuleData()（非 Book）→
+        // bodyJs `book` 为 null，同口径
         let fetched = self
-            .fetch_page(&analyze_url, headers.as_ref(), Some(source), None, None)
+            .fetch_page(
+                &analyze_url,
+                headers.as_ref(),
+                Some(source),
+                None,
+                None,
+                None,
+            )
             .await?;
         // loginCheckJs：未登录上抛，交由调用方按「发现请求失败」处理
         let login = Self::execute_login_check(
@@ -6670,13 +6958,13 @@ mod tests {
 
         // ① 正文 nextContentUrl 分页（fetch_simple_cached 承载）
         let content_url = format!("http://127.0.0.1:{port}/content-page,{{\"timeout\":120000}}");
-        let body = block_on(fetcher.fetch_simple(&content_url, None, None))
+        let body = block_on(fetcher.fetch_simple(&content_url, None, None, None))
             .expect("正文分页必须消费 $timeout（派生 240s，不得被默认 60s/200ms 掐断）");
         assert_eq!(body, "page-ok");
 
         // ② 目录 nextTocUrl 分页（fetch_toc_page_optional 承载）
         let toc_url = format!("http://127.0.0.1:{port}/toc-page,{{\"timeout\":120000}}");
-        let toc_body = block_on(fetcher.fetch_toc_page_optional(&toc_url, None, None))
+        let toc_body = block_on(fetcher.fetch_toc_page_optional(&toc_url, None, None, None))
             .expect("目录分页必须消费 $timeout")
             .expect("2xx 应返回 Some(body)");
         assert_eq!(toc_body, "page-ok");
@@ -6684,7 +6972,7 @@ mod tests {
         // ③ 未配置 $timeout → 仍按客户端默认超时（默认值未被意外改宽）
         let plain_url = format!("http://127.0.0.1:{port}/plain-page");
         let started = Instant::now();
-        let err = block_on(fetcher.fetch_simple(&plain_url, None, None))
+        let err = block_on(fetcher.fetch_simple(&plain_url, None, None, None))
             .expect_err("未配置 $timeout 应沿用客户端默认总超时");
         assert!(
             matches!(err, LegadoError::Timeout(_)),
@@ -11142,7 +11430,7 @@ mod tests {
         assert_eq!(analyze_url.dns_ip(), Some("127.0.0.1"));
 
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None, None))
             .expect("dnsIp 自定义解析应直连 127.0.0.1");
         assert_eq!(page.body, "dns-ip-ok");
         let seen = seen.lock().unwrap();
@@ -11204,8 +11492,9 @@ mod tests {
                 .ok()
         }));
         let fetcher = RealBookSourceFetcher::with_deps(deps);
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, Some(&source), None, None))
-            .expect("bodyJs 请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, None, Some(&source), None, None, None))
+                .expect("bodyJs 请求应成功");
         assert_eq!(
             page.body,
             r#"["object","object","object","object","https://p33-src.test","function","lib:x","kw",2,"object"]"#,
@@ -11241,6 +11530,9 @@ mod tests {
             setup_script: Some(
                 "globalThis.source = { bookSourceUrl: 'https://p33-direct-src.test' };".to_string(),
             ),
+            book: None,
+            speak_text: None,
+            speak_speed: None,
         };
         let out_ctx =
             apply_body_js_option_with("b".to_string(), &au, Some(ctx)).expect("有上下文形态应成功");
@@ -11248,6 +11540,313 @@ mod tests {
             out_ctx, "function|https://p33-direct-src.test|function",
             "有上下文时 jsLib 函数与 setup source 应可见"
         );
+    }
+
+    /// 步骤 5 第二轮 + 审查修正（2026-12-27）：`book` 变量注入（上游 evalJS
+    /// `bindings["book"] = ruleData as? Book`，AnalyzeUrl.kt:405）——审查建议 3：
+    /// 绑定表达式复用规则绑定路径的 [`iife_book_expr`]（经 [`body_js_book_binding`]
+    /// 构造，字段面与可用方法对齐原版 Book 对象），非裸 [`Book`] 序列化；
+    /// setup 脚本与绑定共存（前置拼接不破坏既有 setup）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_apply_body_js_option_injects_book_variable() {
+        let _lock = crate::test_support::lock_global_store();
+        let au = AnalyzeUrl::parse(
+            r#"https://r2-book.test/x,{"bodyJs":"JSON.stringify([book.name, book.author, book.bookUrl, book.tocUrl, book.lastChapter, book.variable, typeof book.getVariable, typeof book.putVariable, globalThis.marker])"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        // 与生产路径同构：BookMeta → body_js_book_binding → IIFE 绑定表达式
+        let source = BookSource {
+            book_source_url: "https://r2-book-src.test".to_string(),
+            ..BookSource::default()
+        };
+        let meta = BookMeta {
+            name: "书名甲".to_string(),
+            author: "作者甲".to_string(),
+            book_url: "https://r2-book.test/b/1".to_string(),
+            toc_url: "https://r2-book.test/toc".to_string(),
+            last_chapter: "第3章".to_string(),
+            variable: None,
+        };
+        let ctx = BodyJsContext {
+            source_tag: "https://r2-book-src.test".to_string(),
+            js_lib: None,
+            setup_script: Some("globalThis.marker = 1;".to_string()),
+            book: body_js_book_binding(&source, Some(&meta)),
+            speak_text: None,
+            speak_speed: None,
+        };
+        let out =
+            apply_body_js_option_with("b".to_string(), &au, Some(ctx)).expect("book 注入应成功");
+        assert_eq!(
+            out,
+            r#"["书名甲","作者甲","https://r2-book.test/b/1","https://r2-book.test/toc","第3章",null,"function","function",1]"#,
+            "book 应以 IIFE 绑定对象可读（字段 lastChapter/variable + 方法面与原版 Book 一致），setup 绑定不受前置拼接影响"
+        );
+    }
+
+    /// 步骤 5 第二轮：`speakText`/`speakSpeed` 注入（上游 evalJS
+    /// AnalyzeUrl.kt:403-404；朗读请求 HttpReadAloudService.kt:496-501 传入）；
+    /// 无书籍信息的朗读请求 `book` 不可见（上游 ruleData 非 Book → null）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_apply_body_js_option_injects_speak_variables() {
+        let au = AnalyzeUrl::parse(
+            r#"https://r2-speak.test/x,{"bodyJs":"JSON.stringify([typeof speakText, speakText, typeof speakSpeed, speakSpeed, typeof book])"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let ctx = BodyJsContext {
+            source_tag: "https://r2-speak-src.test".to_string(),
+            js_lib: None,
+            setup_script: None,
+            book: None,
+            speak_text: Some("朗读文本「甲」".to_string()),
+            speak_speed: Some(2),
+        };
+        let out =
+            apply_body_js_option_with("b".to_string(), &au, Some(ctx)).expect("朗读变量注入应成功");
+        assert_eq!(
+            out, r#"["string","朗读文本「甲」","number",2,"undefined"]"#,
+            "朗读请求应可读 speakText/speakSpeed；无书籍信息时 book 不可见"
+        );
+    }
+
+    /// 审查建议 4（2026-12-27）：书名/作者/朗读文本含 U+2028/U+2029（JS 源码
+    /// 行终止符，`serde_json::to_string` 不转义）时经 [`escape_js_line_separators`]
+    /// 转义后拼接——脚本不产生语法错误，bodyJs 读回原字符（转义语义等价）。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_body_js_bindings_escape_line_separators() {
+        let au = AnalyzeUrl::parse(
+            r#"https://r2-ls.test/x,{"bodyJs":"book.name + '|' + speakText"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let source = BookSource {
+            book_source_url: "https://r2-ls-src.test".to_string(),
+            ..BookSource::default()
+        };
+        let meta = BookMeta {
+            // 书名同时含 U+2028 与 U+2029
+            name: "书\u{2028}甲\u{2029}名".to_string(),
+            author: "作者".to_string(),
+            book_url: "https://r2-ls.test/b/1".to_string(),
+            toc_url: String::new(),
+            last_chapter: String::new(),
+            variable: None,
+        };
+        let ctx = BodyJsContext {
+            source_tag: "https://r2-ls-src.test".to_string(),
+            js_lib: None,
+            setup_script: None,
+            book: body_js_book_binding(&source, Some(&meta)),
+            speak_text: Some("朗读\u{2028}文本".to_string()),
+            speak_speed: None,
+        };
+        let out = apply_body_js_option_with("b".to_string(), &au, Some(ctx))
+            .expect("行分隔符转义后注入应成功（无语法错误）");
+        assert_eq!(
+            out, "书\u{2028}甲\u{2029}名|朗读\u{2028}文本",
+            "U+2028/U+2029 转义后 bodyJs 应读回原字符"
+        );
+    }
+
+    /// 步骤 5 第二轮：不带书籍/朗读信息的请求（搜索/字典/RSS 等，上游
+    /// ruleData 非 Book 且非朗读请求）——`None` 字段不注入，三个变量均不可见。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_body_js_variables_absent_without_book_info() {
+        let au = AnalyzeUrl::parse(
+            r#"https://r2-absent.test/x,{"bodyJs":"JSON.stringify([typeof book, typeof speakText, typeof speakSpeed])"}"#,
+            &HashMap::new(),
+            1,
+        )
+        .expect("解析 bodyJs 选项");
+        let ctx = BodyJsContext {
+            source_tag: "https://r2-absent-src.test".to_string(),
+            js_lib: None,
+            setup_script: None,
+            book: None,
+            speak_text: None,
+            speak_speed: None,
+        };
+        let out =
+            apply_body_js_option_with("b".to_string(), &au, Some(ctx)).expect("无注入形态应成功");
+        assert_eq!(
+            out, r#"["undefined","undefined","undefined"]"#,
+            "None 字段不应注入，book/speakText/speakSpeed 均不可见"
+        );
+    }
+
+    /// 审查修正（2026-12-27）阻塞回归①：bodyJs `book` 绑定**不得**读进程级
+    /// 流程 scope——全局状态指向另一本书时（深链直进正文残留上一本书 scope、
+    /// 阅读期间后台刷新/换源切换 scope），当前请求不得拿到那本书的信息；
+    /// 显式传入本书信息 → book 为本书；无法确认书籍信息（搜索/发现口径）→
+    /// `book` 必须为空（不注入），绝不回退全局 scope 的书。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_body_js_book_not_taken_from_stale_flow_scope() {
+        let _lock = crate::test_support::lock_global_store();
+        let pid = std::process::id();
+        let book_a = format!("https://r2-stale.example.com/b/a-{pid}");
+        let book_b = format!("https://r2-stale.example.com/b/b-{pid}");
+        // 播种：书 A 的 meta 在缓存，且全局流程 scope 指向 A（模拟「上一本
+        // 书的 scope 残留」/「后台换源把 scope 切到 A」两种串书面）
+        {
+            let mut map = book_meta_cache().lock().expect("meta 缓存锁");
+            map.insert(
+                book_a.clone(),
+                BookMeta {
+                    name: "书甲".to_string(),
+                    author: "作者甲".to_string(),
+                    book_url: book_a.clone(),
+                    toc_url: String::new(),
+                    last_chapter: String::new(),
+                    variable: None,
+                },
+            );
+        }
+        begin_book_flow(&book_a);
+        let (port, _seen) = spawn_loopback_server("raw-body");
+        let source = BookSource {
+            book_source_url: format!("https://r2-stale-src-{pid}.example.com"),
+            ..BookSource::default()
+        };
+        let fetcher = test_fetcher();
+        let body_js_rule = || {
+            format!(
+                r#"http://127.0.0.1:{port}/x,{{"bodyJs":"typeof book === 'object' && book !== null ? book.name : 'no-book'"}}"#
+            )
+        };
+
+        // 请求 1：显式传书 B 的 meta（书 B 的正文/目录请求）→ book 应为 B，
+        // 不得读全局 scope 指向的 A
+        let meta_b = BookMeta {
+            name: "书乙".to_string(),
+            author: "作者乙".to_string(),
+            book_url: book_b.clone(),
+            toc_url: String::new(),
+            last_chapter: String::new(),
+            variable: None,
+        };
+        let au = AnalyzeUrl::parse(&body_js_rule(), &HashMap::new(), 1).expect("解析 bodyJs 选项");
+        let page =
+            block_on(fetcher.fetch_page(&au, None, Some(&source), None, None, Some(&meta_b)))
+                .expect("书籍流程请求应成功");
+        assert_eq!(
+            page.body, "书乙",
+            "显式传入书籍信息时 book 应为该书，不得读全局 scope 指向的另一本书"
+        );
+
+        // 请求 2：不传书籍 meta（搜索/发现请求，或无法确认属于哪本书）→
+        // book 不可见，同样不得回退全局 scope 的书 A
+        let au2 = AnalyzeUrl::parse(&body_js_rule(), &HashMap::new(), 1).expect("解析 bodyJs 选项");
+        let page2 = block_on(fetcher.fetch_page(&au2, None, Some(&source), None, None, None))
+            .expect("无书籍信息请求应成功");
+        assert_eq!(
+            page2.body, "no-book",
+            "无法确认书籍信息时 book 必须为空，不得取全局 scope 的书"
+        );
+
+        // 测试卫生：复位 flow scope + 移除播种 meta（防污染并行用例）
+        variable_store::clear_flow_scope().expect("复位 flow scope");
+        if let Ok(mut map) = book_meta_cache().lock() {
+            map.remove(&book_a);
+            map.remove(&book_b);
+        }
+    }
+
+    /// 审查修正（2026-12-27）阻塞回归②：正文请求按（书源 URL, 章节 URL）
+    /// 复合键查到正确的书（与 JS 编排器正文路径 `webbook_content` 同源的
+    /// [`lookup_book_meta_for_chapter`]），查到的结果传给 bodyJs——全局流程
+    /// scope 指向另一本书时，正文 book 绑定仍以章节反查结果为准。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_body_js_book_resolved_for_chapter_by_composite_key() {
+        let _lock = crate::test_support::lock_global_store();
+        let pid = std::process::id();
+        let source_url = format!("https://r2-chap.example.com/src/{pid}");
+        let book_url = format!("https://r2-chap.example.com/b/{pid}");
+        let chapter_url = format!("https://r2-chap.example.com/c/{pid}/1");
+        let other_book_url = format!("https://r2-chap.example.com/b/other-{pid}");
+        // 模拟详情/目录阶段记录：本书 meta + (书源, 章节) → 本书映射
+        record_chapter_list_cache(
+            &test_deps(),
+            &book_url,
+            &source_url,
+            &format!("https://r2-chap.example.com/toc/{pid}"),
+            "章节书",
+            "章节作者",
+            &[WebChapter {
+                url: chapter_url.clone(),
+                title: "第一章".to_string(),
+                index: 0,
+                is_vip: false,
+                is_volume: false,
+                is_pay: false,
+                tag: None,
+                variable: None,
+                word_count: None,
+            }],
+        );
+        // 污染源：另一本书的 meta 也在缓存，且全局 scope 指向它——正文
+        // 反查必须按章节复合键命中「章节书」，而非读 scope 的书
+        {
+            let mut map = book_meta_cache().lock().expect("meta 缓存锁");
+            map.insert(
+                other_book_url.clone(),
+                BookMeta {
+                    name: "别的书".to_string(),
+                    author: "别的作者".to_string(),
+                    book_url: other_book_url.clone(),
+                    toc_url: String::new(),
+                    last_chapter: String::new(),
+                    variable: None,
+                },
+            );
+        }
+        begin_book_flow(&other_book_url);
+
+        // 正文路径同款反查（get_content_with_meta / webbook_content 同源）
+        let meta = lookup_book_meta_for_chapter(&source_url, &chapter_url)
+            .expect("章节 URL 应能反查到 meta");
+        assert_eq!(
+            meta.name, "章节书",
+            "章节复合键反查应命中本书，而非全局 scope 指向的书"
+        );
+
+        // 正文请求（fetch_simple 携带查得的 meta，上游 BookContent.kt:86
+        // 分页/正文 AnalyzeUrl 同传 ruleData=book）→ bodyJs book 为「章节书」
+        let (port, _seen) = spawn_loopback_server("raw-body");
+        let source = BookSource {
+            book_source_url: source_url.clone(),
+            ..BookSource::default()
+        };
+        let fetcher = test_fetcher();
+        let url = format!(
+            r#"http://127.0.0.1:{port}/content,{{"bodyJs":"typeof book === 'object' && book !== null ? book.name + '|' + book.lastChapter : 'no-book'"}}"#
+        );
+        let body = block_on(fetcher.fetch_simple(&url, None, Some(&source), Some(&meta)))
+            .expect("正文请求应成功");
+        assert_eq!(
+            body, "章节书|第一章",
+            "正文 book 绑定应为章节反查到的书（lastChapter 取目录阶段登记值）"
+        );
+
+        // 测试卫生：复位 flow scope + 移除播种缓存（防污染并行用例）
+        variable_store::clear_flow_scope().expect("复位 flow scope");
+        if let Ok(mut map) = book_meta_cache().lock() {
+            map.remove(&book_url);
+            map.remove(&other_book_url);
+        }
+        if let Ok(mut map) = chapter_book_cache().lock() {
+            map.remove(&(source_url, chapter_url));
+        }
     }
 
     /// 审查修正（2026-12-27）：函数级——同时指定 `type` 与 `bodyJs` 时
@@ -11316,7 +11915,7 @@ mod tests {
             r#"http://127.0.0.1:{port}/content,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
         );
         let fetcher = test_fetcher();
-        let body = block_on(fetcher.fetch_simple(&url, None, None)).expect("正文请求应成功");
+        let body = block_on(fetcher.fetch_simple(&url, None, None, None)).expect("正文请求应成功");
         assert_eq!(
             body, "old-body",
             "指定 type 时 bodyJs 不应执行，正文应保持原样"
@@ -11334,7 +11933,7 @@ mod tests {
             r#"http://127.0.0.1:{port}/toc,{{"type":"hex","bodyJs":"result.replace('old','new')"}}"#
         );
         let fetcher = test_fetcher();
-        let body = block_on(fetcher.fetch_toc_page_optional(&url, None, None))
+        let body = block_on(fetcher.fetch_toc_page_optional(&url, None, None, None))
             .expect("目录分页请求应成功")
             .expect("2xx 应返回 Some(body)");
         assert_eq!(
@@ -11467,9 +12066,15 @@ mod tests {
             ("proxy".to_string(), "http://u:p@127.0.0.1:1".to_string()),
         ]);
         let fetcher = test_fetcher();
-        let page =
-            block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers), None, None, None))
-                .expect("webView 通道请求应成功");
+        let page = block_on(fetcher.fetch_page(
+            &analyze_url,
+            Some(&source_headers),
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("webView 通道请求应成功");
 
         // 结果不再 decode_web_response（原样 Unicode），bodyJs 不作用于 webView 分支
         assert_eq!(page.body, "<html>from-webview-old-body</html>");
@@ -11539,7 +12144,7 @@ mod tests {
         )
         .expect("解析 webView POST 选项");
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None, None))
             .expect("webView POST 请求应成功");
         assert_eq!(page.body, "post-result");
         // 未回传 final_url → 回退 POST 预检的最终 URL（请求 URL）
@@ -11574,7 +12179,7 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None, None))
             .expect_err("无订阅者必须报错");
         let msg = err.to_string();
         assert!(
@@ -11613,7 +12218,7 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+        let err = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None, None))
             .expect_err("WebView 返回 [ERROR] 必须上抛");
         let msg = err.to_string();
         assert!(
@@ -11659,9 +12264,15 @@ mod tests {
         let source_headers =
             HashMap::from([(legado_net::COOKIE_JAR_HEADER.to_string(), "1".to_string())]);
         let fetcher = test_fetcher();
-        let page =
-            block_on(fetcher.fetch_page(&analyze_url, Some(&source_headers), None, None, None))
-                .expect("WebView 通道请求应成功");
+        let page = block_on(fetcher.fetch_page(
+            &analyze_url,
+            Some(&source_headers),
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("WebView 通道请求应成功");
         assert_eq!(page.body, "<html>ok</html>");
 
         let (headers_json, hit) = receiver.join().unwrap();
@@ -11825,8 +12436,9 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None))
-            .expect("webView 请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None, None))
+                .expect("webView 请求应成功");
         assert_eq!(page.body, "r-url-js");
 
         let (evt, hit) = receiver.join().unwrap();
@@ -11868,8 +12480,9 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None))
-            .expect("webView 请求应成功");
+        let page =
+            block_on(fetcher.fetch_page(&analyze_url, None, None, Some("rule-js"), None, None))
+                .expect("webView 请求应成功");
         assert_eq!(page.body, "r-rule-js");
 
         let (evt, hit) = receiver.join().unwrap();
@@ -11915,6 +12528,7 @@ mod tests {
             None,
             Some("rule-js"),
             Some(r"https://api\.target\.test/.*"),
+            None,
         ))
         .expect("webView 嗅探请求应成功");
         assert_eq!(page.body, "https://api.target.test/data.json");
@@ -11963,7 +12577,7 @@ mod tests {
         )
         .expect("解析 webView 选项");
         let fetcher = test_fetcher();
-        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None))
+        let page = block_on(fetcher.fetch_page(&analyze_url, None, None, None, None, None))
             .expect("webView 请求应成功");
         assert_eq!(page.body, "<html>collected</html>");
 

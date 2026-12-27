@@ -59,7 +59,7 @@ pub async fn create_book(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateBookRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let book = Book {
+    let mut book = Book {
         book_url: req.book_url,
         name: req.name,
         author: req.author.unwrap_or_default(),
@@ -73,6 +73,15 @@ pub async fn create_book(
 
     let db = state.db.lock().await;
     let repo = BookRepository::new(db.connection());
+    // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动生效（契约 §2.2/§2.58，
+    // 与 FFI `add_book` 同口径）：入库前按书籍自身标签计算组掩码并入
+    // `group`（只加不摘）；规则计算/建组失败则添加失败返回错误。
+    let mask = legado_db::compute_book_group_mask(
+        db.connection(),
+        book.custom_tag.as_deref().unwrap_or(""),
+        book.kind.as_deref().unwrap_or(""),
+    )?;
+    book.group |= mask;
     repo.insert(&book)?;
 
     Ok((StatusCode::CREATED, Json(json!(book))))
@@ -93,7 +102,7 @@ pub async fn update_book(
         .disable_read_record
         .or_else(|| existing.as_ref().map(|b| b.disable_read_record))
         .unwrap_or(false);
-    let book = Book {
+    let mut book = Book {
         book_url: req.book_url.clone(),
         name: req.name,
         author: req.author.unwrap_or_default(),
@@ -104,19 +113,37 @@ pub async fn update_book(
         disable_read_record,
         ..Book::default()
     };
+    // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动生效（契约 §2.2/§2.58，
+    // 与 FFI `update_book` 同口径）：请求体不携带 customTag/kind，按库内
+    // 既有书籍的标签计算组掩码并入 `group`（只加不摘）；书不存在时跳过
+    // （update 行为维持现状）。注意：本接口整行重建（既有边界，非本轮
+    // 引入）会把 customTag/kind 等未建模列重置为默认值，掩码计算须在
+    // 重建前读取库内标签。
+    if let Some(existing) = existing.as_ref() {
+        let mask = legado_db::compute_book_group_mask(
+            db.connection(),
+            existing.custom_tag.as_deref().unwrap_or(""),
+            existing.kind.as_deref().unwrap_or(""),
+        )?;
+        book.group |= mask;
+    }
     repo.update(&book)?;
 
     Ok(Json(json!(book)))
 }
 
 /// DELETE /api/books/:id — 从书架删除书籍
+///
+/// [审查修正 | 2026-12-27] 与接口层 FFI `delete_book`/`delete_books` 同口径：
+/// 改走 `legado_db::delete_book_with_memos`，同一事务内连同删除该书
+/// `book_memos`（书籍笔记）；章节经外键级联删除，高亮/书签/阅读记录等
+/// 在我方表无外键、天然保留。
 pub async fn delete_book(
     State(state): State<Arc<AppState>>,
     Path(book_url): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let db = state.db.lock().await;
-    let repo = BookRepository::new(db.connection());
-    repo.delete(&book_url)?;
+    legado_db::delete_book_with_memos(db.connection(), &book_url)?;
     Ok(Json(json!({ "deleted": true, "book_url": book_url })))
 }
 
@@ -317,6 +344,200 @@ mod tests {
                 !saved.disable_read_record,
                 "显式携带的 false 应按入参落库（camelCase 别名亦生效）"
             );
+        }
+    }
+
+    /// [步骤 5 第二轮 A.5 | 2026-12-27] server 更新路径与 FFI `update_book`
+    /// 同口径（共享 `legado-db::compute_book_group_mask`，不另写一份）：
+    /// 请求体不携带标签，按库内既有书籍标签计算组掩码并入 `group`（只加
+    /// 不摘——指规则语义；整行重建对未建模列的既有边界不变）。
+    ///
+    /// 注：`update_one_toc` 的规则钩子（toc_update.rs）同用共享
+    /// `apply_tag_group_rules_to_book_tx`，其直接测试需网络 mock 基建
+    /// （现有用例不依赖外网），语义由 legado-db/FFI 层同函数用例覆盖。
+    #[tokio::test]
+    async fn test_update_book_applies_tag_group_rules() {
+        let state = make_test_state();
+        {
+            let db = state.db.lock().await;
+            BookRepository::new(db.connection())
+                .insert(&Book {
+                    book_url: "r2-server-rule-url".to_string(),
+                    name: "server归组书".to_string(),
+                    author: "作者".to_string(),
+                    custom_tag: Some("科幻".to_string()),
+                    ..Book::default()
+                })
+                .unwrap();
+            legado_db::TagGroupRuleRepository::new(db.connection())
+                .insert(&legado_core::models::TagGroupRule {
+                    id: 0,
+                    pattern: "科幻".to_string(),
+                    groupName: "server归组组".to_string(),
+                    order: 0,
+                })
+                .unwrap();
+        }
+
+        let app = create_router(state.clone());
+        let body = serde_json::to_string(&json!({
+            "book_url": "r2-server-rule-url",
+            "name": "server归组书-改名",
+            "author": "作者"
+        }))
+        .unwrap();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/books/r2-server-rule-url")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        {
+            let db = state.db.lock().await;
+            let saved = BookRepository::new(db.connection())
+                .find_by_url("r2-server-rule-url")
+                .unwrap()
+                .unwrap();
+            let gid: i64 = db
+                .connection()
+                .query_row(
+                    "SELECT groupId FROM book_groups WHERE groupName = 'server归组组'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(gid > 0 && gid.count_ones() == 1, "组位应为 2^n");
+            assert_eq!(
+                saved.group, gid,
+                "更新应按库内既有标签应用规则组位（整行重建边界为既有行为）"
+            );
+        }
+    }
+
+    /// [步骤 5 第二轮 A.5] server 创建路径同口径接线：请求体无标签字段，
+    /// 掩码计算走书籍自身（空）标签 → `group` 保持 0，规则存在不阻断创建
+    ///（建组副作用与 FFI/DB 层 compute 语义一致）。
+    #[tokio::test]
+    async fn test_create_book_with_rules_present_succeeds() {
+        let state = make_test_state();
+        {
+            let db = state.db.lock().await;
+            legado_db::TagGroupRuleRepository::new(db.connection())
+                .insert(&legado_core::models::TagGroupRule {
+                    id: 0,
+                    pattern: "科幻".to_string(),
+                    groupName: "server创建组".to_string(),
+                    order: 0,
+                })
+                .unwrap();
+        }
+
+        let app = create_router(state.clone());
+        let body = serde_json::to_string(&json!({
+            "book_url": "https://r2-server-create.example.com/book1",
+            "name": "server创建书",
+            "author": "测试作者"
+        }))
+        .unwrap();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/books")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        {
+            let db = state.db.lock().await;
+            let saved = BookRepository::new(db.connection())
+                .find_by_url("https://r2-server-create.example.com/book1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.group, 0, "无标签书籍不应被规则归组");
+        }
+    }
+
+    /// [审查修正 | 2026-12-27] DELETE /api/books/:id 改走
+    /// `legado_db::delete_book_with_memos`：同一事务内删除书籍行与
+    /// `book_memos`（书籍笔记）；无外键数据（高亮等）保留，与接口层
+    /// FFI `delete_book`/`delete_books` 同口径。
+    #[tokio::test]
+    async fn test_delete_book_removes_memos_preserves_others() {
+        let state = make_test_state();
+        const URL: &str = "r2-server-delete-memos-url";
+        {
+            let db = state.db.lock().await;
+            BookRepository::new(db.connection())
+                .insert(&Book {
+                    book_url: URL.to_string(),
+                    name: "删除笔记书".to_string(),
+                    author: "作者".to_string(),
+                    ..Book::default()
+                })
+                .unwrap();
+            legado_db::BookMemoRepository::new(db.connection())
+                .upsert(&legado_db::BookMemo {
+                    book_url: URL.to_string(),
+                    content: "书籍笔记".to_string(),
+                    updated_at: 1,
+                })
+                .unwrap();
+            db.connection()
+                .execute(
+                    "INSERT INTO highlights (time, bookUrl, bookName, bookAuthor, chapterIndex,
+                      chapterPos, chapterPosEnd, chapterName, bookText, style, note)
+                     VALUES (1, ?1, 'n1', 'a1', 0, 0, 5, '第1章', '文本', 'style', '')",
+                    (URL,),
+                )
+                .unwrap();
+        }
+
+        let app = create_router(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/books/r2-server-delete-memos-url")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        {
+            let db = state.db.lock().await;
+            assert!(
+                BookRepository::new(db.connection())
+                    .find_by_url(URL)
+                    .unwrap()
+                    .is_none(),
+                "书籍行应已删除"
+            );
+            assert!(
+                legado_db::BookMemoRepository::new(db.connection())
+                    .get(URL)
+                    .unwrap()
+                    .is_none(),
+                "book_memos 应随删除同事务清理"
+            );
+            let highlights: i64 = db
+                .connection()
+                .query_row("SELECT COUNT(*) FROM highlights", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(highlights, 1, "高亮应保留（无外键不级联）");
         }
     }
 }

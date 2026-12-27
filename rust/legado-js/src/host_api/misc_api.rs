@@ -68,53 +68,62 @@ pub fn get_tag(tag_name: &str) -> String {
     tag_name.to_string()
 }
 
-/// ajaxTestAll - 批量测试 URL 可达性
+/// ajaxTestAll - 批量测试 URL（书源调试入口）
 ///
-/// 对应 Kotlin: `ajaxTestAll(urlList, timeout)` -> Array<StrResponse>
-/// 简化实现：对每个 URL 执行 GET 请求，返回 JSON 数组结果
+/// 对应 Kotlin: `ajaxTestAll(urlList, timeout)` /
+/// `ajaxTestAll(urlList, timeout, skipRateLimit)` -> Array<StrResponse>
+/// （`JsExtensions.kt:219-234`，timeout 为必传位置参数、无单参用法）
+///
+/// 步骤 5 第二轮重写：由「串行裸 GET」改为与 `ajax` 完全相同的统一请求
+/// 路径（`parse_analyze_url` → `prepare_request` → 发送 → `finalize_response`
+/// ——URL 模板/`,{json}` 选项/webView/dnsIp/proxy/四级解码全部生效），批量
+/// 机制在 `network::ajax_test_all_eval`（并发骨架参照 `ajax_all_eval`：有界
+/// 并发 4、返回顺序与入参一致）。本函数为宿主入口：参数校验收口。
+/// - `timeout` 必填：缺失（null/undefined/未传）→ 明确错误（原版无单参
+///   用法，Rhino 靠两个重载的必传位置参数保证）；
+/// - `skipRateLimit`：接受但不生效（我方脚本路径无限流器，2026-12-27
+///   裁决，jsHelp 已注明）；
+/// - 返回 StrResponse 形态 JSON 数组：每项 `{url, body, callTime,
+///   statusCode}`——成功 `callTime` = 耗时 ms；失败 `callTime` = 错误码
+///   （-2..-7，对原版 JVM 异常分类的**近似映射**，见
+///   `network::ajax_test_error_code`）、`body` = 错误消息、`statusCode` = 0。
 #[cfg(feature = "quickjs")]
-pub fn ajax_test_all(urls: &str) -> String {
-    use crate::host_api::runtime_bridge::block_on;
-
-    let url_list: Vec<String> = serde_json::from_str(urls).unwrap_or_else(|_| {
-        urls.split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
-    });
-
-    let results = block_on(async {
-        let mut results = Vec::new();
-
-        for url in &url_list {
-            // 进程级共享池（2026-09-24 性能专项：不再每调用新建客户端/连接池）
-            let Ok(client) = crate::host_api::network::shared_client_for_url(url) else {
-                results.push(serde_json::json!({
-                    "url": url,
-                    "statusCode": 0,
-                    "success": false
-                }));
-                continue;
-            };
-            let status = match client.get(url, None).await {
-                Ok(resp) => resp.status,
-                Err(_) => 0,
-            };
-            results.push(serde_json::json!({
-                "url": url,
-                "statusCode": status,
-                "success": (200..400).contains(&status)
-            }));
-        }
-        results
-    });
-
-    serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string())
+pub fn ajax_test_all(
+    urls: &str,
+    timeout_ms: Option<i64>,
+    skip_rate_limit: Option<bool>,
+    eval_cb: Option<crate::host_api::network::JsEvalCallback<'_>>,
+) -> String {
+    // timeout 必填（原版 JsExtensions.kt:219-234 两个重载均为必传位置参数）
+    let Some(timeout_ms) = timeout_ms else {
+        return "[ERROR] ajaxTestAll: timeout 参数必填（对齐原版 ajaxTestAll(urlList, timeout[, skipRateLimit]) 形态，无单参用法）".to_string();
+    };
+    crate::host_api::network::ajax_test_all_eval(
+        urls,
+        timeout_ms,
+        skip_rate_limit.unwrap_or(false),
+        eval_cb,
+    )
+    .unwrap_or_else(|e| format!("[ERROR] {}", e))
 }
 
-/// ajaxTestAll 的非 quickjs fallback
+/// 非 quickjs 构建的 eval 回调类型——与 quickjs 门控的
+/// `network::JsEvalCallback` 同形（`network` 模块整体 quickjs 门控，该别名
+/// 在本构建不可用，故本地镜像；factored type 亦满足 clippy::type_complexity）
 #[cfg(not(feature = "quickjs"))]
-pub fn ajax_test_all(_urls: &str) -> String {
+type FallbackEvalCallback<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<String, String>;
+
+/// ajaxTestAll 的非 quickjs fallback
+///
+/// 签名与 quickjs 版一致（`eval_cb` 用 [`FallbackEvalCallback`] 镜像
+/// `network::JsEvalCallback`——`network` 模块整体 quickjs 门控）。
+#[cfg(not(feature = "quickjs"))]
+pub fn ajax_test_all(
+    _urls: &str,
+    _timeout_ms: Option<i64>,
+    _skip_rate_limit: Option<bool>,
+    _eval_cb: Option<FallbackEvalCallback<'_>>,
+) -> String {
     "[]".to_string()
 }
 

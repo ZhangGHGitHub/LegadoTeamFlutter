@@ -31,6 +31,8 @@
     /echo/headers?q=       HTML 页：把收到的每个请求头渲染成一条「书籍」
     /echo/json             JSON：收到的全部请求头
     /jsapi/gbk-text        GBK 字节纯文本（无任何编码声明），供脚本 java.ajax 编码识别验证
+    /jsapi/big5-text       Big5 字节纯文本（无任何编码声明），供脚本第四级探测验证
+    /jsapi/sjis-text       Shift_JIS 字节纯文本（无任何编码声明），供脚本第四级探测验证
     /jsapi/flaky-text      文本：第 1 次请求 503，之后 200，供脚本重试验证
     /jsapi/echo            JSON：收到的全部请求头（供脚本自定义头透传验证）
     /slow/<秒>             延迟指定秒数后返回 UTF-8 搜索页（0..30 秒，越界夹取）
@@ -304,6 +306,11 @@ WEBJS_BOOK_HTML = """<!DOCTYPE html>
 
 # /jsapi/gbk-text：GBK 字节纯文本，无任何编码声明（响应头无 charset、无 meta）。
 JSAPI_GBK_TEXT = "中文编码识别一致性测试文本。书源脚本内直接发起的网络请求应与主流程使用同一解码链。" * 6
+# /jsapi/big5-text：Big5 字节纯文本（繁体中文），无任何编码声明（步骤 5 第二轮：
+# 第四级统计探测 Big5 页验证）。文本刻意偏长——探测对短文本可能误判。
+JSAPI_BIG5_TEXT = "中文編碼識別一致性測試文本。書源腳本內直接發起的網絡請求應與主流程使用同一解碼鏈，第四級統計探測應能正確還原 Big5 繁體中文頁面的正文內容。" * 6
+# /jsapi/sjis-text：Shift_JIS 字节纯文本（日文），无任何编码声明（同上验证）。
+JSAPI_SJIS_TEXT = "文字エンコード識別一貫性テスト文書。書源スクリプト内の直接リクエストはメインフローと同じデコードチェーンを使うべきで、第四級統計検出は Shift_JIS 日本語ページの本文を正しく復元できるはずだ。" * 6
 
 FLAKY_FAIL_BODY = "QA-FLAKY-FAIL"
 FLAKY_OK_BODY = "QA-FLAKY-OK-重试成功"
@@ -344,6 +351,8 @@ def index_html() -> str:
         ("/echo/headers?q=", "请求头回显（每条头一个搜索结果）"),
         ("/echo/json", "请求头回显（JSON）"),
         ("/jsapi/gbk-text", "GBK 无声明纯文本（脚本编码识别验证）"),
+        ("/jsapi/big5-text", "Big5 无声明纯文本（脚本编码识别验证）"),
+        ("/jsapi/sjis-text", "Shift_JIS 无声明纯文本（脚本编码识别验证）"),
         ("/jsapi/flaky-text", "首次 503 后 200（脚本重试验证）"),
         ("/jsapi/echo", "请求头回显 JSON（脚本自定义头验证）"),
         ("/slow/6", "延迟 6 秒后返回搜索页（等待时间验证）"),
@@ -610,6 +619,12 @@ class QATestHandler(BaseHTTPRequestHandler):
         # --- 脚本 API 配套端点 ---
         if path == "/jsapi/gbk-text":
             self._send_bytes(200, JSAPI_GBK_TEXT.encode("gbk"), "text/plain")  # 无 charset 声明
+            return
+        if path == "/jsapi/big5-text":
+            self._send_bytes(200, JSAPI_BIG5_TEXT.encode("big5"), "text/plain")  # 无 charset 声明
+            return
+        if path == "/jsapi/sjis-text":
+            self._send_bytes(200, JSAPI_SJIS_TEXT.encode("cp932"), "text/plain")  # 无 charset 声明
             return
         if path == "/jsapi/flaky-text":
             key = "/jsapi/flaky-text"

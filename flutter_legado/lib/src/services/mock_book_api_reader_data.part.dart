@@ -503,6 +503,16 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
   @override
   Future<List<BookChapter>> refreshToc(String bookUrl, String sourceUrl) async {
     await _ensureBooksLoaded();
+    // [步骤 5 第二轮 | 契约 §2.9/§2.58] Rust 在目录写入数据库的同一事务内
+    // 对本书应用标签分组规则（失败则整个事务回滚、本次刷新失败）；Mock 目录
+    // 不经数据库事务，等价在「目录就绪」后对本书归组（只加组不摘手动分组、
+    // 非法规则单条跳过；书不存在 → no-op）。
+    // [审查意见 3 | 20261227] 已知差异（未模拟的分支）：Rust 侧 refresh_toc
+    // 有「空结果保护」（Task #21，legado-ffi reader.rs）——取回的目录为空且
+    // 库内已有旧目录时，直接沿用旧目录返回，不进入目录写入事务，也就不会
+    // 对本书应用标签分组规则；Mock 无网络抓取环节、不存在「取回目录为空」
+    // 的场景，故未模拟该分支（此处恒定执行归组并返回内存缓存目录）。
+    await _mockApplyTagGroupRules(bookUrl);
     return _chaptersCache[bookUrl] ?? [];
   }
 

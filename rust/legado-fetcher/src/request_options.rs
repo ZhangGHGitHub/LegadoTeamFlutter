@@ -37,52 +37,21 @@
 //! 已知边界：仅实现 `send_raw`（原始字节）路径——`web_book` 抓取链统一经
 //! `decode_web_response` 四级解码；`send_text` 路径（搜索/词典）不在批2a
 //! 接线范围（见 `docs/WEBVIEW_CHANNEL_CHECK_20261226.md` 建议接线点）。
+//!
+//! # 步骤 5 第二轮（2026-12-27）
+//!
+//! [`parse_dns_ips`] / [`DnsIpResolver`] 已下沉至 `legado_net::dns_ip`
+//! （写法参照 `legado_net::custom_hosts` 解析器），主流程（本模块）与脚本
+//! 请求路径（`legado-js` `host_api::network::client_for_plan`）共用同一份
+//! 实现；语义保持主流程现状不变（错误地址跳过、适用于所有域名、允许与
+//! 代理同时生效）。
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use legado_core::LegadoResult;
-use legado_net::{LegadoClient, LegadoRawResponse};
+use legado_net::{parse_dns_ips, DnsIpResolver, LegadoClient, LegadoRawResponse};
 use legado_parser::AnalyzeUrl;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-
-/// 解析 `dnsIp` 选项值（对齐上游 `parseIpsFromString`：逗号分隔，非法段跳过）
-///
-/// 返回空列表表示无可解析 IP → 调用方应回落系统 DNS（对齐上游
-/// `inetAddress ?: Dns.SYSTEM.lookup(hostname)`）。
-pub fn parse_dns_ips(raw: &str) -> Vec<IpAddr> {
-    raw.split(',')
-        .filter_map(|part| part.trim().parse::<IpAddr>().ok())
-        .collect()
-}
-
-/// dnsIp 专用 resolver：把任意主机名解析到固定 IP 列表（端口 0，由 hyper 按
-/// URL 实际端口替换；与 `legado_net::custom_hosts::CustomHostsResolver` 同口径）。
-pub struct DnsIpResolver {
-    ips: Vec<IpAddr>,
-}
-
-impl DnsIpResolver {
-    pub fn new(ips: Vec<IpAddr>) -> Self {
-        Self { ips }
-    }
-}
-
-impl Resolve for DnsIpResolver {
-    fn resolve(&self, _name: Name) -> Resolving {
-        let addrs: Vec<SocketAddr> = self
-            .ips
-            .iter()
-            .copied()
-            .map(|ip| SocketAddr::new(ip, 0))
-            .collect();
-        Box::pin(async move {
-            let addrs: Addrs = Box::new(addrs.into_iter());
-            Ok(addrs)
-        })
-    }
-}
 
 /// 发送并返回原始字节响应（`dnsIp` 自定义解析版本）
 ///
@@ -127,45 +96,10 @@ pub async fn send_raw_with_dns_ip(
 
 #[cfg(test)]
 mod tests {
+    // 注：`parse_dns_ips` / `DnsIpResolver` 的单元测试已随实现迁至
+    // `legado_net::dns_ip`（步骤 5 第二轮下沉）。
     use super::*;
     use std::sync::Mutex;
-
-    #[test]
-    fn parse_dns_ips_splits_and_skips_invalid() {
-        assert_eq!(
-            parse_dns_ips("1.2.3.4"),
-            vec!["1.2.3.4".parse::<IpAddr>().unwrap()]
-        );
-        assert_eq!(
-            parse_dns_ips(" 1.2.3.4 , 5.6.7.8 , bad , "),
-            vec![
-                "1.2.3.4".parse::<IpAddr>().unwrap(),
-                "5.6.7.8".parse::<IpAddr>().unwrap()
-            ]
-        );
-        assert!(parse_dns_ips("").is_empty());
-        assert!(parse_dns_ips("not-an-ip").is_empty());
-    }
-
-    #[tokio::test]
-    async fn dns_ip_resolver_maps_any_host_to_configured_ip() {
-        use futures::FutureExt;
-        let resolver = DnsIpResolver::new(vec!["127.0.0.1".parse().unwrap()]);
-        let name = "anything.invalid".parse::<reqwest::dns::Name>().unwrap();
-        let addrs = resolver.resolve(name).await.expect("resolve ok");
-        let list: Vec<SocketAddr> = addrs.collect();
-        assert_eq!(list, vec![SocketAddr::new("127.0.0.1".parse().unwrap(), 0)]);
-        // 空 IP 列表（不应走到这里，仅语义防御）
-        let empty = DnsIpResolver::new(Vec::new());
-        let name2 = "x.invalid".parse::<reqwest::dns::Name>().unwrap();
-        let out = empty
-            .resolve(name2)
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-            .collect::<Vec<_>>();
-        assert!(out.is_empty());
-    }
 
     /// 回环测试服务器（std 线程）：读请求头后延迟 `delay_ms` 再回固定正文；
     /// 记录每次请求头串（P3-8 配置继承判别用）

@@ -70,13 +70,16 @@ void main() {
     expect(bookDisplayTags(dup), ['12万字']);
   });
 
-  test('自定义标签内重复项按原顺序保留（与参考版一致，仅源分类去重）', () {
+  // [审查意见 7 | 20261227] 自定义标签自身也去重（保持原有顺序）：书架
+  // 卡片与详情页 `_buildKindLabels` / 参考版 getCustomTagList 的 distinct
+  // 同口径，同标签只显示一次。
+  test('自定义标签内重复项去重（保持原有顺序）', () {
     const dupCustom = Book(
       bookUrl: 'book://dup2',
       name: '重复2',
-      customTag: '仙侠,仙侠',
+      customTag: '仙侠,热血,仙侠',
       kind: '仙侠',
     );
-    expect(bookDisplayTags(dupCustom), ['仙侠', '仙侠']);
+    expect(bookDisplayTags(dupCustom), ['仙侠', '热血']);
   });
 }

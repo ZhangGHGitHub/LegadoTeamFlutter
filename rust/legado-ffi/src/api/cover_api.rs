@@ -6,8 +6,6 @@
 //!   `BookCover.getCoverRule` / `saveCoverRule` / `delCoverRule`
 //!   （UI：`CoverRuleConfigDialog` 单配置语义）。
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
 use legado_core::{LegadoError, LegadoResult};
@@ -22,11 +20,10 @@ const DEFAULT_COVER_RULE_JSON: &str = include_str!("../../../assets/defaultData/
 /// 主配置行名称（单配置语义，对齐 CoverRuleConfigDialog）
 const PRIMARY_COVER_RULE_NAME: &str = "legadoCoverRule";
 
-/// 单条封面规则的请求超时（秒）
-///
-/// 原版无显式超时（跟随全局 OkHttp）；此处限制单规则耗时，
-/// 避免离线场景下多规则串行拖垮查询（与 dict_api 同款保护）。
-const COVER_RULE_TIMEOUT_SECS: u64 = 15;
+// 单条封面规则的外层超时：审查建议 1（2026-12-27）起改用与字典共用的
+// `dict_api::dict_fetch_timeout`（普通分支 15s 不变；webView 分支放宽到
+// 60s 等待上限 + 5s 余量，不再被 15s 硬包裹截断），原
+// `COVER_RULE_TIMEOUT_SECS` 常量随之移除。
 
 /// coverRules 表 rule 字段 / FFI 配置 JSON（对齐原版 `BookCover.CoverRule`）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,16 +206,21 @@ fn search_one_cover_rule(rule: &CoverRule, key: &str) -> Result<Option<String>, 
     // 写侧 CookieJar 门控（批 2 收尾）：上游 BookCover.searchCover 以
     // CoverRule 作 AnalyzeUrl(source=…) → 按本配置 enabledCookieJar 补标记
     //（缺省/None 按关，与上游字段默认 false 一致）。
+    // 审查建议 1（2026-12-27）：外层超时改用与字典共用的 [`dict_fetch_timeout`]
+    // ——webView 规则（WebView 回流分支）不再被 15s 硬包裹截断（放宽到
+    // 60s 等待上限 + 5s 余量）；普通分支保持 15s，行为不变。
+    let timeout = crate::api::dict_api::dict_fetch_timeout(&analyze_url);
     let body = crate::runtime::block_on(async {
         match tokio::time::timeout(
-            Duration::from_secs(COVER_RULE_TIMEOUT_SECS),
+            timeout,
             crate::api::dict_api::fetch_body(&analyze_url, config.enabled_cookie_jar),
         )
         .await
         {
             Ok(result) => result,
             Err(_) => Err(format!(
-                "请求超时（>{COVER_RULE_TIMEOUT_SECS}s）: {}",
+                "请求超时（>{}s）: {}",
+                timeout.as_secs(),
                 analyze_url.url()
             )),
         }

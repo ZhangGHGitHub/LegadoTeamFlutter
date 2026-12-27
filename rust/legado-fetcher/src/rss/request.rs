@@ -15,15 +15,23 @@
 //!   （urlOption header 覆盖源同名 header，对齐原版 `AnalyzeUrl` 的 putAll 顺序）；
 //! - **`proxy` 是代理配置而非 HTTP 头**：上游 `AnalyzeUrl` 把源 header 中的
 //!   `proxy` 键提取到独立字段后删除（`AnalyzeUrl.kt:142-146`），发送时经
-//!   `getProxyClient(proxy)` 派生代理客户端。本模块同样把 `proxy` 交给
-//!   [`AnalyzeUrl::proxy`]，并在合并请求头后由
-//!   [`crate::web_book::strip_proxy_header`] 剔除该键（大小写不敏感），
+//!   `getProxyClient(proxy)` 派生代理客户端。步骤 5 第二轮起本模块与书源/
+//!   搜索路径同口径：经 [`crate::web_book::take_proxy_option`] 提取（URL 选项
+//!   `proxy` 优先、源 header `proxy` 键次之）并由
+//!   [`crate::web_book::strip_proxy_header`] 剔除伪头（大小写不敏感），
 //!   既保证代理生效、也保证凭据绝不出网；
-//! - **字符集**：发送走 [`crate::analyze_request::send_raw`] 取原始字节，再经
+//! - **字符集**：普通分支发送走 [`crate::web_book::send_http_raw_with_client`]
+//!   （内部汇聚 [`crate::analyze_request::send_raw`]，兼消费 dnsIp/proxy/
+//!   retry/followRedirects/`$timeout`）取原始字节，再经
 //!   [`crate::web_book::decode_web_response`] 四级解码（显式 Charset →
 //!   `Content-Type` → HTML meta → chardetng 统计探测），与书源抓取链/搜索链
 //!   同口径；改前仅认 `Content-Type` charset、缺省 lossy UTF-8，GBK 源乱码
 //!   （2026-10-26 审查 P1-3）；
+//! - **地址选项（步骤 5 第二轮）**：urlRule 尾部 `,{json}` 高级请求选项
+//!   （webView/webJs/webViewDelayTime/bodyJs/dnsIp/proxy）在
+//!   [`fetch_list`] 消费——分支次序与书源/搜索路径一致（data URI 与 `type`
+//!   优先于 webView）；列表与正文（`content.rs`）共用本函数，一处接线两处
+//!   生效；
 //! - **源级限流**：每次请求前经 [`RssRateLimit`] 取 `RssSource.concurrentRate`
 //!   许可（复用书源 [`crate::rate_limit::RateLimiterRegistry`] 的 limiter map
 //!   与固定窗口语义，对齐上游 `AnalyzeUrl` 内 `ConcurrentRateLimiter`
@@ -227,19 +235,34 @@ pub fn build_list_analyze_url(
 /// **行为登记（审查 P2-1）**：上游 `Rss.getArticlesAwait`（`Rss.kt:47-84`）
 /// 取到 `StrResponse` 后**不校验状态码**，直接把 `res.body` 交给
 /// `RssParserByRule.parseXML`；本实现保留既有的非 2xx 报错（比上游更严格，
-/// 避免把错误页当正文解析），登记为差异而非「对齐上游」。
+/// 避免把错误页当正文解析），登记为差异而非「对齐上游」。webView 分支无
+/// HTTP 状态码，取 200（搜索路径先例，上游 BackstageWebView 构造 200 响应）。
 ///
 /// **限流（审查 P1-1）**：发送前先经 `rate_limit` 取源级许可（对齐上游
 /// `AnalyzeUrl.getStrResponseAwait` 的 `concurrentRateLimiter.withLimit`）；
 /// 正文分页的每一次请求也走本函数，故同样受限。
 ///
-/// **字符集（审查 P1-3）**：`send_raw` 取字节后经
+/// **字符集（审查 P1-3）**：普通分支取字节后经
 /// [`crate::web_book::decode_web_response`] 四级解码（显式 charset →
-/// `Content-Type` → HTML meta → 统计探测），不再只认响应头 charset。
+/// `Content-Type` → HTML meta → 统计探测），不再只认响应头 charset；
+/// webView 分支结果已是解码后字符串，跳过四级解码（防二次解码乱码）。
+///
+/// **地址选项（步骤 5 第二轮）**：分支次序与书源/搜索路径一致——data URI
+/// 与 `type` 选项优先于 webView；`webView=true`（且无 `type`、非 data URI）
+/// → [`crate::web_book::webview_fetch`] WebView 回流通道（等待上限 60s，
+/// 无订阅者/`[ERROR]`/空结果/超时 → 明确错误、不静默回退，用户裁决
+/// 2026-12-26）；其余普通分支经
+/// [`crate::web_book::send_http_raw_with_client`] 发送（消费 proxy/dnsIp/
+/// retry/followRedirects/`$timeout`），解码后 [`crate::web_book::
+/// apply_body_js_option_with`] 执行 bodyJs（上游 RSS 请求传 source=rssSource，
+/// 但本函数无书源 setup 接线面 → 缺省执行器口径：key/page/baseUrl/cookie/
+/// result 绑定可用，source/infoMap 不可见，登记差异）。
 ///
 /// `proxy` 接线对齐上游 `AnalyzeUrl.getClient()` → `getProxyClient(proxy)`：
-/// 代理 URL 存在时本次请求改由 [`LegadoClient::with_proxy`] 派生的客户端发送
-/// （共享 CookieStore / 持久化后端；按请求派生、无跨请求缓存，RSS 列表
+/// 经 [`crate::web_book::take_proxy_option`] 提取（URL 选项 `proxy` 优先、
+/// 源 header `proxy` 键次之——升级改前「仅认 URL 选项」口径）并剔除伪头，
+/// 代理 URL 存在时本次请求改由 [`LegadoClient::with_proxy`] 派生的客户端
+/// 发送（共享 CookieStore / 持久化后端；按请求派生、无跨请求缓存，RSS 列表
 /// 请求频次低，成本可接受）。
 pub async fn fetch_list(
     client: &LegadoClient,
@@ -247,22 +270,52 @@ pub async fn fetch_list(
     source_headers: Option<HashMap<String, String>>,
     rate_limit: RssRateLimit<'_>,
 ) -> LegadoResult<RssListResponse> {
-    let headers = merge_request_headers(analyze_url, source_headers);
-
-    // per-request proxy：`Some` 时派生代理客户端，`None` 沿用共享客户端
-    let proxied_client;
-    let effective_client = match analyze_url.proxy() {
-        Some(proxy) => {
-            proxied_client = client.with_proxy(proxy)?;
-            &proxied_client
-        }
-        None => client,
+    let mut headers = merge_request_headers(analyze_url, source_headers);
+    // 步骤 5 第二轮（批2C 同口径）：`proxy` 是代理配置而非 HTTP 头——提取
+    // 代理配置并剔除伪头（大小写不敏感），防代理凭据随普通 HTTP 头外泄
+    let proxy = crate::web_book::take_proxy_option(analyze_url, &mut headers);
+    crate::web_book::strip_proxy_header(&mut headers);
+    // WebView 路径请求头快照（与书源/搜索路径同序）：仅显式请求头
+    let webview_headers = headers.clone();
+    let headers_opt = if headers.is_empty() {
+        None
+    } else {
+        Some(headers)
     };
 
     // [AnalyzeUrl.kt:449] 每次请求前取 concurrentRate 许可
     rate_limit.acquire().await;
 
-    let response = crate::analyze_request::send_raw(effective_client, analyze_url, headers).await?;
+    // 步骤 5 第二轮：webView 分支（data URI 与 `type` 已优先排除）
+    if analyze_url.use_web_view()
+        && analyze_url.response_type().is_none()
+        && !analyze_url.is_data_uri()
+    {
+        let fetched = crate::web_book::webview_fetch(
+            analyze_url,
+            &webview_headers,
+            headers_opt,
+            client,
+            proxy.as_deref(),
+            legado_core::webview_channel::DEFAULT_WEBVIEW_TIMEOUT,
+        )
+        .await?;
+        return Ok(RssListResponse {
+            body: fetched.body,
+            final_url: fetched.final_url,
+            // WebView 分支无 HTTP 状态码：取 200（搜索路径先例）
+            status: 200,
+        });
+    }
+
+    // 普通分支（含 data URI / `type` / 无选项）：原始字节汇聚点发送
+    let response = crate::web_book::send_http_raw_with_client(
+        client,
+        analyze_url,
+        headers_opt,
+        proxy.as_deref(),
+    )
+    .await?;
 
     if !response.is_success() {
         return Err(LegadoError::Network(format!(
@@ -278,6 +331,8 @@ pub async fn fetch_list(
         &response.headers,
         analyze_url.charset(),
     );
+    // 步骤 5 第二轮：bodyJs 响应解码后执行（`type` 非空时函数内守卫不执行）
+    let body = crate::web_book::apply_body_js_option_with(body, analyze_url, None)?;
 
     Ok(RssListResponse {
         body,
@@ -291,22 +346,19 @@ pub async fn fetch_list(
 /// urlOption header 覆盖同名键（对齐原版 `AnalyzeUrl.initUrl`：
 /// `headers.putAll(urlOption.headers)` 在源 header 之后）。
 ///
-/// 合并后统一剔除 `proxy` 键（大小写不敏感）：`AnalyzeUrl` 只删除自己持有的
-/// header 副本，原始 `source_headers` 仍带该键；不剔除就会作为普通 HTTP 头
-/// 发送（上游 `BaseSource.getHeaderMap` 返回的 map 也同样保留该键，由
-/// `AnalyzeUrl` 消费为代理配置）。
+/// `proxy` 键**不**在本函数剔除（步骤 5 第二轮改前口径升级）：调用方按搜索
+/// 路径次序先 [`crate::web_book::take_proxy_option`]（提取代理配置：URL 选项
+/// `proxy` 优先、本 map 的 `proxy` 键次之并移除）再
+/// [`crate::web_book::strip_proxy_header`]（兜底大小写变体）后发送——改前
+/// 本函数只 strip 不消费，源 header 的 `proxy` 键仅靠 `AnalyzeUrl` 构造期
+/// 提取兜底、大小写变体直接丢弃。
 fn merge_request_headers(
     analyze_url: &AnalyzeUrl,
     source_headers: Option<HashMap<String, String>>,
-) -> Option<HashMap<String, String>> {
+) -> HashMap<String, String> {
     let mut headers = source_headers.unwrap_or_default();
     headers.extend(analyze_url.headers().clone());
-    crate::web_book::strip_proxy_header(&mut headers);
-    if headers.is_empty() {
-        None
-    } else {
-        Some(headers)
-    }
+    headers
 }
 
 #[cfg(test)]
@@ -578,9 +630,11 @@ mod tests {
         assert_eq!(headers.get("X-Rss-Test").map(String::as_str), Some("v"));
     }
 
-    /// 合并语义：urlOption header 覆盖源同名 header；`proxy` 键不进入发送头
+    /// 合并语义：urlOption header 覆盖源同名 header；步骤 5 第二轮口径——
+    /// merge 不剔 `proxy` 键，由 take_proxy_option（消费 + 移除）+ strip
+    /// 兜底完成（源 header 的 proxy 键既作为代理生效、又不进入发送头）
     #[test]
-    fn merge_headers_url_option_wins_and_proxy_is_stripped() {
+    fn merge_headers_url_option_wins_and_proxy_consumed_by_take() {
         let source_headers = HashMap::from([
             ("X-Test".to_string(), "source".to_string()),
             ("proxy".to_string(), "http://u:p@h:1".to_string()),
@@ -593,11 +647,18 @@ mod tests {
             Some(source_headers.clone()),
         );
 
-        let merged = merge_request_headers(&analyze_url, Some(source_headers)).expect("应产出头");
+        let mut merged = merge_request_headers(&analyze_url, Some(source_headers));
         assert_eq!(
             merged.get("X-Test").map(String::as_str),
             Some("urlopt"),
             "urlOption header 应覆盖源 header"
+        );
+        let proxy = crate::web_book::take_proxy_option(&analyze_url, &mut merged);
+        crate::web_book::strip_proxy_header(&mut merged);
+        assert_eq!(
+            proxy.as_deref(),
+            Some("http://u:p@h:1"),
+            "源 header 的 proxy 键应被消费为代理配置"
         );
         assert!(
             !merged.keys().any(|k| k.eq_ignore_ascii_case("proxy")),
@@ -649,6 +710,497 @@ mod tests {
             request_line.starts_with("GET http://rss.invalid/feed"),
             "请求应经代理（绝对形式请求行）: {request_line}"
         );
+    }
+
+    // ─── 步骤 5 第二轮：地址选项消费（webView/webJs/webViewDelayTime/bodyJs/
+    //     dnsIp/proxy；列表与正文共用 `fetch_list`，分支次序与书源/搜索路径
+    //     一致：data URI 与 type 优先于 webView）───────────────────────────
+
+    /// WebView 通道测试串行锁（全局单例通道；与 web_book.rs `WEBVIEW_TEST_LOCK`
+    /// / search.rs `SEARCH_WEBVIEW_TEST_LOCK` 同语义）
+    ///
+    /// 持锁跨 await 的异步用例（`#[tokio::test]`）显式
+    /// `#[allow(clippy::await_holding_lock)]`：该锁是测试进程级串行而非生产
+    /// 锁，锁内 await 只等回环 WebView 回传，无同锁重入/死锁风险（先例：
+    /// legado-ffi `toc_no_rederive_tests.rs`）。
+    static RSS_WEBVIEW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 清理 WebView 通道订阅者（与 search.rs `drain_search_webview_subscribers`
+    /// 同语义：广播一次哑请求促使已断开 Sender 被剔除，再取消）
+    fn drain_rss_webview_subscribers() {
+        let mgr = legado_core::webview_channel::webview_manager();
+        let handle = mgr.request(legado_core::webview_channel::WebViewRequest {
+            key: String::new(),
+            action: "webView".into(),
+            html: String::new(),
+            url: "https://drain.test/".into(),
+            js: String::new(),
+            source_regex: String::new(),
+            override_url_regex: String::new(),
+            cache_first: false,
+            delay_time: 0,
+            is_rule: false,
+            result: String::new(),
+            source_key: String::new(),
+            cookie: String::new(),
+            created_at_ms: 0,
+        });
+        let key = handle.key().to_string();
+        mgr.cancel(&key);
+    }
+
+    /// 回环服务器（指定状态码）：接受 `expect` 次请求、回固定状态码 + 正文
+    /// （非 2xx 报错语义用）
+    fn spawn_status_server(
+        status: u16,
+        body: &'static str,
+        expect: usize,
+    ) -> (String, Arc<Mutex<Vec<Instant>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let port = listener.local_addr().expect("读取端口").port();
+        let arrivals = Arc::new(Mutex::new(Vec::new()));
+        let arrivals_thread = Arc::clone(&arrivals);
+        std::thread::spawn(move || {
+            for _ in 0..expect {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                    if head.len() > 16 * 1024 {
+                        break;
+                    }
+                }
+                arrivals_thread.lock().unwrap().push(Instant::now());
+                let reason = if (200..300).contains(&status) {
+                    "OK"
+                } else {
+                    "Error"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/rss+xml; charset=utf-8\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), arrivals)
+    }
+
+    /// base64 编码（data URI 测试夹具）
+    fn b64(s: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(s)
+    }
+
+    /// 分类地址（列表）`,{"webView":true}`：经 WebView 回流通道取体
+    /// （订阅者回传 feed → 解析成功；回环服务器零请求；bodyJs 不作用于
+    /// webView 分支；通道事件字段正确）
+    #[allow(clippy::await_holding_lock)] // 测试串行锁跨 await：见锁声明注释
+    #[tokio::test]
+    async fn fetch_list_webview_option_uses_channel_for_list_url() {
+        let _lock = RSS_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_rss_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let (url, seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        // 事件通道为全局共享广播：按本测试目标 URL 过滤、丢弃并行测试的无关事件
+        let expected_url = format!("{url}/feed");
+        let url_filter = expected_url.clone();
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == url_filter {
+                    break e;
+                }
+            };
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key, FEED_BODY, "", false,
+            );
+            (evt, hit)
+        });
+
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        // 分类地址尾部带 webView + webJs + webViewDelayTime + bodyJs 选项
+        let sort_url = format!("{url}/feed,")
+            + r#"{"webView":true,"webJs":"document.title","webViewDelayTime":800,"bodyJs":"result.replace('经代理取回','不应出现')"}"#;
+        let registry = RateLimiterRegistry::new();
+        let page = crate::rss::fetch_articles(
+            &test_client(),
+            &registry,
+            &source,
+            "",
+            &sort_url,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("webView 通道列表请求应成功");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].title, "经代理取回",
+            "WebView 回传正文应直达解析；bodyJs 不得作用于 webView 分支"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "webView 分支不得发普通 HTTP 请求（不静默回退）"
+        );
+
+        let (evt, hit) = receiver.join().unwrap();
+        assert!(hit, "submit 应命中进行中请求");
+        assert_eq!(evt.url, expected_url);
+        assert_eq!(evt.js, "document.title", "webJs 应进事件 js 字段");
+        assert_eq!(evt.delay_time, 800, "webViewDelayTime 应进 delay_time");
+
+        drain_rss_webview_subscribers();
+    }
+
+    /// 正文地址（与列表共用 `fetch_list`）`,{"webView":true}`：同样经 WebView
+    /// 回流通道（回传正文直达；状态码取 200——webView 分支无 HTTP 状态）
+    #[allow(clippy::await_holding_lock)] // 测试串行锁跨 await：见锁声明注释
+    #[tokio::test]
+    async fn fetch_list_webview_option_for_article_url() {
+        let _lock = RSS_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_rss_webview_subscribers();
+
+        let (url, seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let rx = legado_core::webview_channel::webview_manager().subscribe();
+        let expected_url = format!("{url}/article/1");
+        let url_filter = expected_url.clone();
+        let article_body = "<article>正文内容</article>".to_string();
+        let send_body = article_body.clone();
+        let receiver = std::thread::spawn(move || {
+            let evt = loop {
+                let e = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("应收到 webView 事件");
+                if e.url == url_filter {
+                    break e;
+                }
+            };
+            let hit = legado_core::webview_channel::submit_webview_result_with_meta(
+                &evt.key, &send_body, "", false,
+            );
+            (evt.url, hit)
+        });
+
+        let analyze_url = AnalyzeUrl::new(
+            &(format!("{url}/article/1,") + r#"{"webView":true}"#),
+            None,
+            None,
+            &url,
+            None,
+        );
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let resp = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect("webView 通道正文请求应成功");
+        assert_eq!(resp.body, "<article>正文内容</article>");
+        assert_eq!(resp.status, 200, "webView 分支无 HTTP 状态码，取 200");
+        assert!(seen.lock().unwrap().is_empty());
+
+        let (event_url, hit) = receiver.join().unwrap();
+        assert!(hit);
+        assert_eq!(event_url, expected_url);
+
+        drain_rss_webview_subscribers();
+    }
+
+    /// webView 无订阅者：明确错误（文案说明 webView 要求与失败原因）、不回退
+    /// 普通 HTTP（用户裁决 2026-12-26；RSS 侧错误上抛到刷新 UI 提示）
+    #[allow(clippy::await_holding_lock)] // 测试串行锁跨 await：见锁声明注释
+    #[tokio::test]
+    async fn fetch_list_webview_without_subscriber_errors() {
+        let _lock = RSS_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_rss_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        let (url, seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let analyze_url = AnalyzeUrl::new(
+            &(format!("{url}/feed,") + r#"{"webView":true}"#),
+            None,
+            None,
+            &url,
+            None,
+        );
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let err = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect_err("无订阅者必须报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("webView=true") && msg.contains("无 WebView 通道订阅者"),
+            "错误文案应说明 webView 选项要求与失败原因: {msg}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "不得静默回退普通 HTTP（回环服务器零请求）"
+        );
+
+        drain_rss_webview_subscribers();
+    }
+
+    /// data URI 与 `type` 选项优先于 webView：两者都不得进 WebView 通道
+    /// （无订阅者即证明未走通道；data URI 本地解码、type 走普通分支）
+    #[allow(clippy::await_holding_lock)] // 测试串行锁跨 await：见锁声明注释
+    #[tokio::test]
+    async fn fetch_list_type_and_data_uri_take_priority_over_webview() {
+        let _lock = RSS_WEBVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drain_rss_webview_subscribers();
+        assert!(!legado_core::webview_channel::has_subscribers());
+
+        // data URI（base64 形态携带选项）：本地解码，绝不进网络栈/WebView
+        let data_url = format!(
+            "data:text/plain;base64,{},{{\"webView\":true}}",
+            b64(FEED_BODY)
+        );
+        let analyze_url = AnalyzeUrl::new(&data_url, None, None, "", None);
+        let source = RssSource {
+            source_url: "https://data-uri-rss.test".to_string(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let resp = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect("data URI 应本地解码成功");
+        assert_eq!(resp.body, FEED_BODY, "data URI 优先于 webView");
+
+        // type 选项：走普通分支 HTTP（RSS 普通分支不做 hex 编码——登记口径，
+        // 解码后原样返回；若 webView 优先则无订阅者会报错）
+        let (url, seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let analyze_url = AnalyzeUrl::new(
+            &(format!("{url}/feed,") + r#"{"type":"hex","webView":true}"#),
+            None,
+            None,
+            &url,
+            None,
+        );
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let resp = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect("type 优先应走普通分支成功");
+        assert_eq!(resp.body, FEED_BODY);
+        assert!(
+            !seen.lock().unwrap().is_empty(),
+            "type 优先规则应到达回环服务器（普通分支）"
+        );
+
+        drain_rss_webview_subscribers();
+    }
+
+    /// dnsIp：不可解析主机名经自定义解析直连指定 IP（Host 仍为原域名）
+    #[tokio::test]
+    async fn fetch_list_dns_ip_option_consumed() {
+        // 回环「代理」服务器直接回 200 + feed：借用作 dnsIp 直连目标
+        let (proxy_base, heads) = spawn_proxy_server();
+        let proxy_port = proxy_base.rsplit(':').next().expect("端口");
+        let analyze_url = AnalyzeUrl::new(
+            &format!(r#"http://rssip-probe.invalid:{proxy_port}/feed,{{"dnsIp":"127.0.0.1"}}"#),
+            None,
+            None,
+            "",
+            None,
+        );
+        let source = RssSource {
+            source_url: format!("http://rssip-probe.invalid:{proxy_port}"),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let resp = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect("dnsIp 自定义解析应直连 127.0.0.1");
+        assert_eq!(resp.body, FEED_BODY);
+        let head = heads.lock().unwrap().first().expect("应收到请求").clone();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("host: rssip-probe.invalid:{proxy_port}")),
+            "Host 头应保持原域名: {head}"
+        );
+    }
+
+    /// proxy（URL 选项）：请求经指定代理发出（目标 `.invalid` 直连必失败）；
+    /// `proxy` 伪头不出网
+    #[tokio::test]
+    async fn fetch_list_proxy_url_option_consumed() {
+        let (proxy_url, heads) = spawn_proxy_server();
+        let analyze_url = AnalyzeUrl::new(
+            &format!(r#"http://rss-proxy-target.invalid/feed,{{"proxy":"{proxy_url}"}}"#),
+            None,
+            None,
+            "",
+            None,
+        );
+        let source = RssSource {
+            source_url: "http://rss-proxy-target.invalid/feed".to_string(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let resp = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect("应经回环代理取回 feed");
+        assert_eq!(resp.body, FEED_BODY);
+        let head = heads
+            .lock()
+            .unwrap()
+            .first()
+            .expect("代理应收到请求")
+            .clone();
+        let request_line = head.lines().next().unwrap_or_default();
+        assert!(
+            request_line.starts_with("GET http://rss-proxy-target.invalid/feed"),
+            "请求应经代理（绝对形式请求行）: {request_line}"
+        );
+        assert!(
+            !head
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("proxy:")),
+            "proxy 配置键不得作为 HTTP 头发送: {head}"
+        );
+    }
+
+    /// bodyJs：普通分支响应解码后执行（列表与正文共用；上游 RSS 不传书源
+    /// setup → 缺省执行器口径，`result` 绑定可用；解析器看到替换后正文）
+    #[cfg(feature = "quickjs")]
+    #[tokio::test]
+    async fn fetch_list_body_js_option_consumed() {
+        let (url, _seen) = spawn_feed_server(
+            "application/rss+xml; charset=utf-8",
+            FEED_BODY.as_bytes().to_vec(),
+            1,
+        );
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        // 分类地址尾部 bodyJs：标题替换后交解析器
+        let sort_url =
+            format!("{url}/feed,") + r#"{"bodyJs":"result.replace('经代理取回','替换后标题')"}"#;
+        let page = crate::rss::fetch_articles(
+            &test_client(),
+            &RateLimiterRegistry::new(),
+            &source,
+            "",
+            &sort_url,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("bodyJs 请求应成功");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].title, "替换后标题",
+            "bodyJs 应在解析前替换响应正文"
+        );
+    }
+
+    /// 普通分支非 2xx 仍报错（已登记差异口径不动：上游不校验状态码，本实现
+    /// 保留报错避免把错误页当正文解析）
+    #[tokio::test]
+    async fn fetch_list_non_2xx_still_errors() {
+        let (url, arrivals) = spawn_status_server(404, "not-found", 1);
+        let analyze_url = AnalyzeUrl::new(&format!("{url}/feed"), None, None, "", None);
+        let source = RssSource {
+            source_url: url.clone(),
+            ..RssSource::default()
+        };
+        let registry = RateLimiterRegistry::new();
+        let err = fetch_list(
+            &test_client(),
+            &analyze_url,
+            None,
+            RssRateLimit::new(&registry, &source),
+        )
+        .await
+        .expect_err("非 2xx 应报错");
+        assert!(
+            err.to_string().contains("获取 RSS 内容失败: HTTP 404"),
+            "错误文案应保持既有口径: {err}"
+        );
+        assert_eq!(arrivals.lock().unwrap().len(), 1, "缺省不重试（retry=0）");
     }
 
     /// 批15b：`<1,2,3>` 页码列表与 `{{key}}` 搜索词经 AnalyzeUrl 展开

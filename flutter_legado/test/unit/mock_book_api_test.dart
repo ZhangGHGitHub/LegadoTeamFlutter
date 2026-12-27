@@ -141,6 +141,14 @@ void main() {
       expect(epub.bookType, BookType.local);
       expect(epub.bookType & BookType.image, 0);
     });
+
+    // [步骤 5 第二轮 C | 2026-12-27] 导入副本目录注入：mock 为 no-op（进程注入
+    // 仅对真实 Rust 侧有意义），调用不应抛异常，也不得影响其他书架状态。
+    test('setImportCopyDir no-op 不抛异常且无副作用', () async {
+      await api.setImportCopyDir('/tmp/external_import');
+      final books = await api.getBooks();
+      expect(books.length, 10, reason: '注入目录不应改变书架状态');
+    });
   });
 
   group('书源操作', () {

@@ -203,7 +203,7 @@ void main() {
       expect(rules.single.groupName, 'G');
     });
 
-    test('syncAll：真语义计数 + 幂等（受控书命中）', () async {
+    test('syncAll：save 已自动归组 + 手动 sync 真语义计数与幂等', () async {
       await api.addBook(
         const Book(
           bookUrl: 'test://n1',
@@ -212,8 +212,16 @@ void main() {
           group: 0,
         ),
       );
+      // [步骤 5 第二轮 | 契约 §2.58] 保存规则即自动对全部书籍归组
       await notifier()
           .saveRule(const TagGroupRule(pattern: '甲类', groupName: '甲组'));
+      expect(
+        (await api.getBook('test://n1'))!.group,
+        isNot(0),
+        reason: 'save 已自动归组，无需手动 sync',
+      );
+      // 手动摘掉组位后，「应用归组」入口仍可检出并恢复（true 路径）
+      await api.setBookGroup('test://n1', 0);
       expect(await notifier().syncAll(), 1);
       // 幂等：二次无变化
       expect(await notifier().syncAll(), 0);
@@ -230,7 +238,8 @@ void main() {
       expect(failing.read(tagGroupRulesNotifierProvider).error, isNotNull);
     });
 
-    test('applyToBook：单书归组 true → 二次 false；失败 null', () async {
+    test('applyToBook：save 已自动归组、手动摘组后恢复 true → 二次 false；失败 null',
+        () async {
       await api.addBook(
         const Book(
           bookUrl: 'test://n2',
@@ -239,8 +248,18 @@ void main() {
           group: 0,
         ),
       );
+      // [步骤 5 第二轮 | 契约 §2.58] 保存规则即自动对全部书籍归组
       await notifier()
           .saveRule(const TagGroupRule(pattern: '乙类', groupName: '乙组'));
+      expect(
+        (await api.getBook('test://n2'))!.group,
+        isNot(0),
+        reason: 'save 已自动归组',
+      );
+      // 已归组 → 手动单书应用幂等 false
+      expect(await notifier().applyToBook('test://n2'), isFalse);
+      // 手动摘掉组位后，单书入口可恢复（true 路径）
+      await api.setBookGroup('test://n2', 0);
       expect(await notifier().applyToBook('test://n2'), isTrue);
       expect(await notifier().applyToBook('test://n2'), isFalse);
 

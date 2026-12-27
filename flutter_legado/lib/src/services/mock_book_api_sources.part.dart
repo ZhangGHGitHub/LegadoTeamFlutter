@@ -17,7 +17,13 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
   Future<Book> addBook(Book book) async {
     await _ensureBooksLoaded();
     _books.add(book);
-    return book;
+    // [步骤 5 第二轮 | 契约 §2.2/§2.58] 按标签分组规则自动归组（Rust 在写入
+    // 前计算并并入 group；只加组不摘手动分组、非法规则单条跳过、计算失败
+    // 本次添加失败——Mock 归组主体不抛错，见 _mockApplyTagGroupRules）。
+    // 返回落库实例（含规则组位），调用方直接消费最新 group。
+    await _mockApplyTagGroupRules(book.bookUrl);
+    final idx = _books.lastIndexWhere((b) => b.bookUrl == book.bookUrl);
+    return idx >= 0 ? _books[idx] : book;
   }
 
   /// 更新书籍信息（批5 对齐 Rust `bookshelf::update_book`）
@@ -29,15 +35,20 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
   /// - `disableReadRecord` 在 Dart 模型层无法区分「缺键」与显式 `false`：
   ///   入参为 `false` 而库内为 `true` 时按缺键处理保留 `true`（见文件头
   ///   已知偏差清单）。
+  ///
+  /// [步骤 5 第二轮 | 契约 §2.2/§2.58] 写入后按标签分组规则自动归组（Rust
+  /// 在写入前计算并并入 group；只加组不摘手动分组、非法规则单条跳过、计算
+  /// 失败本次保存失败——Mock 归组主体不抛错，见 `_mockApplyTagGroupRules`）。
   @override
   Future<void> updateBook(Book book) async {
     await _ensureBooksLoaded();
     final idx = _books.indexWhere((b) => b.bookUrl == book.bookUrl);
     if (idx < 0) {
       _books.add(book);
-      return;
+    } else {
+      _books[idx] = _mergeProtectedBookFields(_books[idx], book);
     }
-    _books[idx] = _mergeProtectedBookFields(_books[idx], book);
+    await _mockApplyTagGroupRules(book.bookUrl);
   }
 
   /// 整书快照写的受保护列合并（对齐 Rust `merge_protected_columns`）
@@ -139,6 +150,12 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
     };
     _books[idx] = _books[idx].copyWith(readConfig: next);
   }
+
+  /// 注入「用阅读打开」导入副本目录（契约 §2.2 `setImportCopyDir`，
+  /// 步骤 5 第二轮 C）。Mock 不接触真实磁盘文件与删除源文件流程，
+  /// 本方法为 no-op，仅保留契约形态（UI 测试不得依赖其副作用）。
+  @override
+  Future<void> setImportCopyDir(String dir) async {}
 
   @override
   Future<void> deleteBook(String bookUrl) async {

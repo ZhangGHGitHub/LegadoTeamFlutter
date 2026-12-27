@@ -9,7 +9,9 @@ import '../models/book.dart';
 /// 语义与参考版逐条对齐：
 /// - 自定义标签 `customTag`、书源分类 `kind` 均按 `,` 或换行拆分，
 ///   逐项 trim 后丢弃空串；
-/// - 书源分类与已收集标签去重（同标签只显示一次）；
+/// - 自定义标签自身去重、书源分类与已收集标签去重（同标签只显示一次，
+///   均保持原有顺序；[审查意见 7 | 20261227] 与详情页 `_buildKindLabels`
+///   / 参考版 `getCustomTagList` 的 distinct 同口径）；
 /// - 字数 `wordCount` 非空且不与已有标签重复时追加；
 /// - 空值 / 空白串不产生标签（调用方据此不渲染空行）。
 List<String> bookDisplayTags(
@@ -20,7 +22,11 @@ List<String> bookDisplayTags(
 }) {
   final tags = <String>[];
   if (showCustomTags) {
-    tags.addAll(_splitTagText(book.customTag));
+    // [审查意见 7 | 20261227] 自定义标签自身去重（保持原有顺序）：书架
+    // 卡片与详情页/参考版同口径，同标签只显示一次
+    for (final tag in _splitTagText(book.customTag)) {
+      if (!tags.contains(tag)) tags.add(tag);
+    }
   }
   if (showSourceTags) {
     for (final tag in _splitTagText(book.kind)) {

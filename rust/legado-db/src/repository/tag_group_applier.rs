@@ -18,6 +18,16 @@
 //!    `newGroupMask`；
 //! 4. **`finalGroup = book.group | newGroupMask`——只加组、不摘手动分组**；
 //! 5. 仅掩码变化的书回写（单列 UPDATE，不整书回写）。
+//!
+//! [步骤 5 第二轮 | 2026-12-27] 自动生效钩子面（契约 §2.2/§2.9/§2.58）：
+//! - [`compute_book_group_mask`]：纯掩码计算（不写书行），供 FFI
+//!   `update_book`/`add_book` 与 legado-server 保存路径**写前**并入；
+//! - [`apply_tag_group_rules_to_book_tx`] / [`apply_tag_group_rules_to_all_tx`]：
+//!   在调用方既有事务内生效的变体，供 `refresh_toc` 章节事务与规则
+//!   保存/删除事务使用（失败随事务整体回滚）。
+//!
+//! 手动入口 [`apply_tag_group_rules_to_all`] / [`apply_tag_group_rules_to_book`]
+//! （契约 §2.58 `tagGroupRuleSync`/`tagGroupRuleApplyToBook`）保持不变。
 
 use std::collections::HashMap;
 
@@ -64,6 +74,72 @@ pub fn apply_tag_group_rules_to_book(conn: &Connection, book_url: &str) -> Legad
     Ok(changed)
 }
 
+/// [步骤 5 第二轮] 事务内单书归组：在调用方既有事务内生效，失败随事务
+/// 整体回滚（本函数不开启/提交事务）。
+///
+/// 供 FFI `refresh_toc` 与 legado-server 目录刷新的章节事务使用
+/// （契约 §2.9 `refreshToc`：目录落库事务内对本书应用规则，失败回滚）。
+pub fn apply_tag_group_rules_to_book_tx(
+    tx: &rusqlite::Transaction<'_>,
+    book_url: &str,
+) -> LegadoResult<bool> {
+    Ok(apply_inner(tx, Some(book_url))? > 0)
+}
+
+/// [步骤 5 第二轮] 事务内全量归组：在调用方既有事务内生效，失败随事务
+/// 整体回滚（本函数不开启/提交事务）。
+///
+/// 供 FFI `tag_group_rule_save`/`tag_group_rule_delete` 使用（契约 §2.58：
+/// 规则保存/删除之后在同一事务内对书架全部书籍重新分组，同成功同失败）。
+pub fn apply_tag_group_rules_to_all_tx(tx: &rusqlite::Transaction<'_>) -> LegadoResult<i64> {
+    apply_inner(tx, None)
+}
+
+/// [步骤 5 第二轮] 纯掩码计算：按标签分组规则计算一本书应加入的组位，
+/// **不写书行**（调用方在写入前把结果 OR 入待写书的 `group`，只加不摘）。
+///
+/// 与 [`apply_inner`] 共用同一规则编译链（[`compile_rules`]）与匹配语义
+/// （[`match_group_mask`]）：非法正则单条 warn 跳过（不建组）；命中的规则
+/// 按需建组（组 ID 必须真实存在，`groupName` 按名复用）。空规则表或全部
+/// 非法规则返回 0（快路径，不建组）。
+///
+/// 供 FFI `update_book`/`add_book` 与 legado-server 书籍保存路径使用
+/// （契约 §2.2：写入前按规则计算分组并并入 `group`；计算或建组失败时
+/// 本次保存/添加失败，对齐参考版 `Book.save()`）。每次调用编译一次规则，
+/// 单次调用内每条非法规则至多输出一条 warn；**不做跨调用去重**——书架
+/// 「更新全部」等逐本刷新场景中每本书各自独立调用，同一条非法规则会对
+/// N 本书输出 N 条 warn（[审查修正 | 2026-12-27] 原注释「批量场景不逐书
+/// 刷屏」与实际不符）。
+pub fn compute_book_group_mask(
+    conn: &Connection,
+    custom_tag: &str,
+    kind: &str,
+) -> LegadoResult<i64> {
+    let rules = TagGroupRuleRepository::new(conn).find_all()?;
+    if rules.is_empty() {
+        return Ok(0);
+    }
+    let compiled = compile_rules(conn, &rules)?;
+    if compiled.is_empty() {
+        return Ok(0);
+    }
+    Ok(match_group_mask(&compiled, custom_tag, kind))
+}
+
+/// 单书匹配主体：显示标签任一命中规则 → 该规则组位 OR 入掩码
+/// （[`apply_inner`] 与 [`compute_book_group_mask`] 共用，保证两条路径
+/// 匹配语义恒一致）
+fn match_group_mask(compiled: &[CompiledRule], custom_tag: &str, kind: &str) -> i64 {
+    let tags = book_display_tag_list(custom_tag, kind);
+    let mut new_group_mask: i64 = 0;
+    for rule in compiled {
+        if tags.iter().any(|tag| rule.pattern.is_match(tag)) {
+            new_group_mask |= rule.group_id;
+        }
+    }
+    new_group_mask
+}
+
 /// 归组主体：`only_url` 为 None 时扫全表，Some 时只处理该书
 fn apply_inner(conn: &Connection, only_url: Option<&str>) -> LegadoResult<i64> {
     let rules = TagGroupRuleRepository::new(conn).find_all()?;
@@ -99,16 +175,11 @@ fn apply_inner(conn: &Connection, only_url: Option<&str>) -> LegadoResult<i64> {
     for row in rows {
         let (book_url, custom_tag, kind, group) =
             row.map_err(|e| LegadoError::Database(format!("书籍扫描失败: {e}")))?;
-        let tags = book_display_tag_list(
+        let new_group_mask = match_group_mask(
+            &compiled,
             custom_tag.as_deref().unwrap_or(""),
             kind.as_deref().unwrap_or(""),
         );
-        let mut new_group_mask: i64 = 0;
-        for rule in &compiled {
-            if tags.iter().any(|tag| rule.pattern.is_match(tag)) {
-                new_group_mask |= rule.group_id;
-            }
-        }
         // 标签规则只加组、不摘手动分组（对齐参考版 original comment）
         let final_group = group | new_group_mask;
         if final_group != group && book_repo.update_group(&book_url, final_group)? {
@@ -383,5 +454,87 @@ mod tests {
         assert!(apply_tag_group_rules_to_all(&conn).is_err());
         assert_eq!(book_group(&conn, "b1"), 0, "回滚后书掩码不变");
         assert!(group_named(&conn, "组").is_none(), "回滚后新建组不应残留");
+    }
+
+    // ─── 步骤 5 第二轮 A.1：compute_book_group_mask / *_tx 变体 ───────────
+
+    /// [A.1] compute_book_group_mask：纯计算——命中返回组位（建组副作用允许），
+    /// 未命中/无规则/全非法规则返回 0，且**不写书籍行**
+    #[test]
+    fn test_compute_book_group_mask_pure() {
+        let conn = setup();
+        insert_book(&conn, "b1", "科幻", "", 0);
+
+        // 无规则 → 0
+        assert_eq!(compute_book_group_mask(&conn, "科幻", "").unwrap(), 0);
+
+        insert_rule(&conn, "科幻", "组", 0);
+        let mask = compute_book_group_mask(&conn, "科幻", "").unwrap();
+        assert!(mask > 0 && mask.count_ones() == 1, "命中应返回 2^n 组位");
+        assert_eq!(group_named(&conn, "组").unwrap(), mask);
+        // 纯计算：书籍行不被写（与 apply_* 的关键差异）
+        assert_eq!(book_group(&conn, "b1"), 0, "compute 不应写书籍行");
+
+        // 未命中 → 0
+        assert_eq!(compute_book_group_mask(&conn, "历史", "").unwrap(), 0);
+        // kind 也是标签来源
+        insert_rule(&conn, "校园", "组2", 1);
+        let mask2 = compute_book_group_mask(&conn, "", "校园").unwrap();
+        assert!(mask2 > 0 && mask2.count_ones() == 1);
+
+        // 多规则命中 → OR 多位
+        let both = compute_book_group_mask(&conn, "科幻,校园", "").unwrap();
+        assert_eq!(both, mask | mask2);
+
+        // 全非法规则 → 0（warn 跳过语义在编译链，compute 不报错）
+        let conn2 = setup();
+        insert_rule(&conn2, "(", "坏组", 0);
+        assert_eq!(compute_book_group_mask(&conn2, "科幻", "").unwrap(), 0);
+        assert!(group_named(&conn2, "坏组").is_none(), "非法规则不应建组");
+    }
+
+    /// [A.1/A.3] apply_*_tx 变体：事务内应用（自身不开启/提交事务），
+    /// 提交后生效；未提交（drop）则整体回滚（书掩码与新建组均不残留）
+    #[test]
+    fn test_apply_tx_variants_commit_and_rollback() {
+        let mut conn = setup();
+        insert_book(&conn, "b1", "科幻", "", 0);
+        insert_book(&conn, "b2", "科幻", "", 0);
+        insert_rule(&conn, "科幻", "组", 0);
+
+        // 提交路径：单书 tx 变体
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(apply_tag_group_rules_to_book_tx(&tx, "b1").unwrap());
+            tx.commit().unwrap();
+        }
+        let gid = group_named(&conn, "组").unwrap();
+        assert_eq!(book_group(&conn, "b1"), gid, "提交后掩码生效");
+        assert_eq!(book_group(&conn, "b2"), 0, "单书 tx 不动其他书");
+
+        // 回滚路径：全量 tx 变体，未提交即 drop
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(apply_tag_group_rules_to_all_tx(&tx).unwrap() >= 1);
+            // 事务内可见（同一连接读到未提交写；经 Deref 借 tx）
+            assert_eq!(book_group(&tx, "b2"), gid);
+        }
+        assert_eq!(
+            book_group(&conn, "b2"),
+            0,
+            "未提交 drop → 整体回滚，书掩码不残留"
+        );
+
+        // 回滚路径：单书 tx 变体，调用方事务后续失败（以不提交模拟）
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(apply_tag_group_rules_to_book_tx(&tx, "b2").unwrap());
+            assert_eq!(book_group(&tx, "b2"), gid);
+        }
+        assert_eq!(
+            book_group(&conn, "b2"),
+            0,
+            "applier 写入随未提交事务整体回滚（A.3 失败回滚语义）"
+        );
     }
 }

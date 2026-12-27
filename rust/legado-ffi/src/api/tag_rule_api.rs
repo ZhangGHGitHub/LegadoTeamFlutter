@@ -13,8 +13,8 @@ use legado_core::models::{
 };
 use legado_core::{LegadoError, LegadoResult};
 use legado_db::{
-    apply_tag_group_rules_to_all, apply_tag_group_rules_to_book, HighlightTagRuleRepository,
-    TagGroupRuleRepository,
+    apply_tag_group_rules_to_all, apply_tag_group_rules_to_all_tx, apply_tag_group_rules_to_book,
+    HighlightTagRuleRepository, TagGroupRuleRepository,
 };
 
 use crate::db_state::with_database;
@@ -64,15 +64,45 @@ pub fn tag_group_rule_list() -> LegadoResult<Vec<TagGroupRule>> {
 }
 
 /// 保存标签分组规则，返回规则 ID（id=0 自增新增，id>0 按主键 upsert）
+///
+/// [步骤 5 第二轮 | 2026-12-27]（契约 §2.58）：保存与「全书架重新归组」
+/// 在同一事务内提交——规则落库后对全部书籍应用 [`apply_tag_group_rules_to_all_tx`]
+/// （只加不摘），任一步失败整体回滚（不会出现"规则已存但未归组"的中间态）。
+/// 非法正则在编译链中 warn 跳过，不阻断保存。
 pub fn tag_group_rule_save(rule_json: &str) -> LegadoResult<i64> {
     let rule: TagGroupRule = serde_json::from_str(rule_json)
         .map_err(|e| LegadoError::Parser(format!("解析标签分组规则 JSON 失败: {e}")))?;
-    with_database(|db| TagGroupRuleRepository::new(db.connection()).insert(&rule))
+    with_database(|db| {
+        let conn = db.connection();
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| LegadoError::Database(format!("开启分组规则保存事务失败: {e}")))?;
+        let id = TagGroupRuleRepository::new(conn).insert(&rule)?;
+        apply_tag_group_rules_to_all_tx(&tx)?;
+        tx.commit()
+            .map_err(|e| LegadoError::Database(format!("提交分组规则保存事务失败: {e}")))?;
+        Ok(id)
+    })
 }
 
 /// 按 ID 删除标签分组规则，返回是否实际删除（不级联删组/书籍归属）
+///
+/// [步骤 5 第二轮 | 2026-12-27]（契约 §2.58）：与保存对称——删除与全量
+/// 重新归组同事务提交。删除规则**不**摘除书籍既有组位（归组语义只加不摘），
+/// 重新归组只按剩余规则补加，因此删除后书籍掩码不会变化（除非其余规则
+/// 此前因故未应用过）。
 pub fn tag_group_rule_delete(id: i64) -> LegadoResult<bool> {
-    with_database(|db| TagGroupRuleRepository::new(db.connection()).delete(id))
+    with_database(|db| {
+        let conn = db.connection();
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| LegadoError::Database(format!("开启分组规则删除事务失败: {e}")))?;
+        let removed = TagGroupRuleRepository::new(conn).delete(id)?;
+        apply_tag_group_rules_to_all_tx(&tx)?;
+        tx.commit()
+            .map_err(|e| LegadoError::Database(format!("提交分组规则删除事务失败: {e}")))?;
+        Ok(removed)
+    })
 }
 
 /// 全量归组：对全部书籍应用标签分组规则（单事务），返回掩码变化书籍数
@@ -176,28 +206,68 @@ mod tests {
         highlight_tag_rule_delete(id_early).unwrap();
     }
 
-    /// 标签分组规则 CRUD + 单书归组闭环（唯一书名/组名隔离共享库）
-    #[test]
-    fn test_tag_group_rule_crud_and_apply() {
-        let _guard = crate::db_state::ensure_test_db();
-        const BOOK: &str = "book://批3归组测试书A";
-        const GROUP: &str = "批3归组测试组A";
+    /// 读取书籍当前组掩码（测试辅助）
+    fn group_of(book_url: &str) -> i64 {
+        with_database(|db| {
+            db.connection()
+                .query_row(
+                    "SELECT \"group\" FROM books WHERE bookUrl = ?1",
+                    rusqlite::params![book_url],
+                    |row| row.get(0),
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))
+        })
+        .unwrap()
+    }
 
-        // 造书（唯一 bookUrl，避免共享库碰撞）
+    /// 造测试书（唯一 bookUrl/tag，避免共享库碰撞）
+    fn insert_test_book(book_url: &str, custom_tag: &str) {
         with_database(|db| {
             db.connection()
                 .execute(
                     "INSERT OR REPLACE INTO books (bookUrl, name, customTag, kind, \"group\")
-                     VALUES (?1, '批3归组测试书A', '科幻', '校园', 0)",
-                    rusqlite::params![BOOK],
+                     VALUES (?1, ?2, ?3, '校园', 0)",
+                    rusqlite::params![book_url, book_url, custom_tag],
                 )
                 .map_err(|e| LegadoError::Database(e.to_string()))?;
             Ok(())
         })
         .unwrap();
+    }
+
+    /// 清理测试书与其组位
+    fn cleanup_test_book(book_url: &str) {
+        with_database(|db| {
+            db.connection()
+                .execute(
+                    "UPDATE books SET \"group\" = 0 WHERE bookUrl = ?1",
+                    rusqlite::params![book_url],
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))?;
+            db.connection()
+                .execute(
+                    "DELETE FROM books WHERE bookUrl = ?1",
+                    rusqlite::params![book_url],
+                )
+                .map_err(|e| LegadoError::Database(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 标签分组规则 CRUD + 保存/删除自动全量归组闭环
+    ///（唯一书名/组名隔离共享库；步骤 5 第二轮：save/delete 同事务全量归组）
+    #[test]
+    fn test_tag_group_rule_crud_and_apply() {
+        let _guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "book://批3归组测试书A2";
+        const TOKEN: &str = "批3归组token甲2";
+        const GROUP: &str = "批3归组测试组A2";
+
+        insert_test_book(BOOK, TOKEN);
 
         let id = tag_group_rule_save(&format!(
-            r#"{{"pattern": "科幻", "groupName": "{GROUP}", "order": 0}}"#
+            r#"{{"pattern": "{TOKEN}", "groupName": "{GROUP}", "order": 0}}"#
         ))
         .unwrap();
         assert!(id > 0);
@@ -206,48 +276,97 @@ mod tests {
             .iter()
             .any(|r| r.id == id && r.groupName == GROUP));
 
-        // 单书归组 → 掩码变化
-        assert!(tag_group_rule_apply_to_book(BOOK).unwrap());
-        let gid: i64 = with_database(|db| {
-            db.connection()
-                .query_row(
-                    "SELECT \"group\" FROM books WHERE bookUrl = ?1",
-                    rusqlite::params![BOOK],
-                    |row| row.get(0),
-                )
-                .map_err(|e| LegadoError::Database(e.to_string()))
-        })
-        .unwrap();
+        // [步骤 5 第二轮] 保存规则后已自动全量归组：本书掩码即刻置位
+        let gid = group_of(BOOK);
         assert!(
             gid > 0 && gid.count_ones() == 1,
-            "新组位应为 2^n，got {gid}"
+            "保存规则后应自动归组（新组位为 2^n），got {gid}"
         );
-        // 二次归组无变化
+        // 二次单书归组无变化（掩码已含）
         assert!(!tag_group_rule_apply_to_book(BOOK).unwrap());
         // 书不存在 → false
-        assert!(!tag_group_rule_apply_to_book("book://批3不存在书").unwrap());
+        assert!(!tag_group_rule_apply_to_book("book://批3不存在书2").unwrap());
 
-        // 清理：删规则 + 清组位 + 删组 + 删书
+        // [步骤 5 第二轮] 删除规则：删除成功；归组语义只加不摘 → 掩码保持
         assert!(tag_group_rule_delete(id).unwrap());
+        assert_eq!(group_of(BOOK), gid, "删除规则不应摘除既有组位");
+
+        // 清理：删规则（不存在）+ 清组位 + 删组 + 删书
+        assert!(!tag_group_rule_delete(id).unwrap());
+        cleanup_test_book(BOOK);
         with_database(|db| {
-            db.connection()
-                .execute(
-                    "UPDATE books SET \"group\" = 0 WHERE bookUrl = ?1",
-                    rusqlite::params![BOOK],
-                )
-                .map_err(|e| LegadoError::Database(e.to_string()))?;
             db.connection()
                 .execute(
                     "DELETE FROM book_groups WHERE groupName = ?1",
                     rusqlite::params![GROUP],
                 )
                 .map_err(|e| LegadoError::Database(e.to_string()))?;
-            db.connection()
-                .execute(
-                    "DELETE FROM books WHERE bookUrl = ?1",
-                    rusqlite::params![BOOK],
-                )
-                .map_err(|e| LegadoError::Database(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// [步骤 5 第二轮 A.4/A.6] 保存规则后对全部书架书籍自动归组；
+    /// 多规则叠加、非法正则不阻断保存、删除规则不摘组位
+    #[test]
+    fn test_tag_group_rule_save_auto_apply_all_books() {
+        let _guard = crate::db_state::ensure_test_db();
+        const BOOK_A: &str = "book://批3自动归组书甲3";
+        const BOOK_B: &str = "book://批3自动归组书乙3";
+        const TOKEN_A: &str = "批3自动归组token甲3";
+        const TOKEN_B: &str = "批3自动归组token乙3";
+        const GROUP_A: &str = "批3自动归组组甲3";
+        const GROUP_B: &str = "批3自动归组组乙3";
+
+        insert_test_book(BOOK_A, TOKEN_A);
+        insert_test_book(BOOK_B, TOKEN_B);
+        assert_eq!(group_of(BOOK_A), 0);
+        assert_eq!(group_of(BOOK_B), 0);
+
+        // 规则1：只命中书甲
+        let id_a = tag_group_rule_save(&format!(
+            r#"{{"pattern": "{TOKEN_A}", "groupName": "{GROUP_A}", "order": 0}}"#
+        ))
+        .unwrap();
+        let mask_a = group_of(BOOK_A);
+        assert!(mask_a > 0 && mask_a.count_ones() == 1);
+        assert_eq!(group_of(BOOK_B), 0, "未命中规则的书不应被归组");
+
+        // 规则2（非法正则）：保存成功（warn 跳过），既有归组不受影响
+        let id_bad =
+            tag_group_rule_save(r#"{"pattern": "(", "groupName": "批3坏组3", "order": 1}"#)
+                .unwrap();
+        assert_eq!(group_of(BOOK_A), mask_a);
+        assert_eq!(group_of(BOOK_B), 0);
+
+        // 规则3：命中书乙；书甲掩码叠加书乙的组位（只加不摘、可叠加）
+        let id_b = tag_group_rule_save(&format!(
+            r#"{{"pattern": "{TOKEN_B}", "groupName": "{GROUP_B}", "order": 2}}"#
+        ))
+        .unwrap();
+        let mask_b = group_of(BOOK_B);
+        assert!(mask_b > 0 && mask_b.count_ones() == 1);
+        assert_eq!(group_of(BOOK_A), mask_a, "书甲不应被规则3改动");
+
+        // 删除规则1：书甲掩码保持（只加不摘）
+        assert!(tag_group_rule_delete(id_a).unwrap());
+        assert_eq!(group_of(BOOK_A), mask_a);
+
+        // 清理
+        for rid in [id_a, id_bad, id_b] {
+            let _ = tag_group_rule_delete(rid);
+        }
+        cleanup_test_book(BOOK_A);
+        cleanup_test_book(BOOK_B);
+        with_database(|db| {
+            for g in [GROUP_A, GROUP_B, "批3坏组3"] {
+                db.connection()
+                    .execute(
+                        "DELETE FROM book_groups WHERE groupName = ?1",
+                        rusqlite::params![g],
+                    )
+                    .map_err(|e| LegadoError::Database(e.to_string()))?;
+            }
             Ok(())
         })
         .unwrap();

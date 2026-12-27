@@ -71,6 +71,17 @@ abstract class BookApi {
     String valueJson,
   );
 
+  /// 注入「用阅读打开」导入副本目录（契约 §2.2 `setImportCopyDir`，步骤 5 第二轮 C）
+  ///
+  /// [dir] 为应用支持目录（Dart `getApplicationSupportDirectory()` == 原生
+  /// filesDir）下 `external_import` 子目录——Android 侧
+  /// `MainActivity.handleCopyContentUri` 处理 VIEW intent 时的导入副本落盘
+  /// 位置。注入后该目录计入 `deleteBooks` `deleteOriginal=true` 源文件删除
+  /// 的可信根集合（其余校验不变）；未注入时无回落默认值，行为与历史一致。
+  /// 启动流程由 `RustApi.initialize` 经 `path_provider` 注入（对齐
+  /// `_initImageCacheDir` 先例），UI 一般无需直接调用。
+  Future<void> setImportCopyDir(String dir);
+
   /// 从书架删除书籍
   Future<void> deleteBook(String bookUrl);
 

@@ -35,6 +35,11 @@ percent-encoding = { version = "2", optional = true }
 
 # 新增：字符串、JSON、正则、时间、UUID 工具
 encoding_rs   = { version = "0.8", optional = true }
+# [步骤 5 第二轮 | 2026-12-27] 响应解码第四级统计探测：与主流程
+# legado-fetcher `web_book::decode_detected_or_lossy` 同语义（Big5/Shift_JIS/
+# EUC-JP/EUC-KR 等无声明编码页）。版本与 legado-fetcher 一致（workspace
+# lock 已有 chardetng 1.0.0，不引入新版本）
+chardetng     = { version = "1.0", optional = true }
 regex         = { version = "1", optional = true }
 chrono        = { version = "0.4", optional = true }
 serde_json    = { version = "1" }
@@ -99,6 +104,7 @@ quickjs = [
 
     "dep:percent-encoding",
     "dep:encoding_rs",
+    "dep:chardetng",
     "dep:regex",
     "dep:chrono",
 
