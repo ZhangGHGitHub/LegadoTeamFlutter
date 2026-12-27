@@ -40,19 +40,24 @@ class SystemBarService {
   static final ValueNotifier<bool?> readerStatusBarIconDark =
       ValueNotifier<bool?>(null);
 
-  /// 按当前主题与偏好应用系统栏样式
-  static Future<void> apply({
+  /// [DEF-536-01] 计算系统栏样式（[apply] 下发与阅读页 `AnnotatedRegion`
+  /// 声明共用同一份逻辑）。
+  ///
+  /// [iconDarkOverride]：`true` = 深色图标、`false` = 浅色图标、`null` =
+  /// 按 [appBarColor] 亮度推算（阅读页覆盖值见 [readerStatusBarIconDark]）。
+  static SystemUiOverlayStyle resolveOverlayStyle({
     required bool transparentStatusBar,
     required bool immNavigationBar,
     required Color appBarColor,
     required Color navigationBarColor,
-  }) async {
+    bool? iconDarkOverride,
+  }) {
     // 变量名沿用历史语义：appBar 为浅色 → 图标用深色
     final lightStatusBarIcons =
         ThemeData.estimateBrightnessForColor(appBarColor) == Brightness.light;
 
     // 阅读页覆盖优先（深色状态栏图标设置）
-    final iconDark = readerStatusBarIconDark.value ?? lightStatusBarIcons;
+    final iconDark = iconDarkOverride ?? lightStatusBarIcons;
 
     final statusBarColor = transparentStatusBar
         ? Colors.transparent
@@ -65,6 +70,77 @@ class SystemBarService {
     final lightNavIcons =
         ThemeData.estimateBrightnessForColor(navBarColor) == Brightness.light;
 
+    return SystemUiOverlayStyle(
+      statusBarColor: statusBarColor,
+      statusBarIconBrightness: iconDark ? Brightness.dark : Brightness.light,
+      statusBarBrightness: iconDark ? Brightness.light : Brightness.dark,
+      systemNavigationBarColor: navBarColor,
+      systemNavigationBarIconBrightness: lightNavIcons
+          ? Brightness.dark
+          : Brightness.light,
+      systemNavigationBarContrastEnforced: false,
+    );
+  }
+
+  /// 应用主题的 AppBar 底色（[SystemBarBinder] 与阅读页声明共用）
+  static Color appBarColorOf(ThemeData theme) =>
+      theme.appBarTheme.backgroundColor ?? theme.colorScheme.surface;
+
+  /// 应用主题的导航栏底色（[SystemBarBinder] 与阅读页声明共用）
+  static Color navigationBarColorOf(ThemeData theme) =>
+      theme.navigationBarTheme.backgroundColor ?? theme.colorScheme.surface;
+
+  /// [DEF-536-01] 按应用主题的 appBar / navigationBar 底色计算系统栏样式，
+  /// 与 [apply] 使用同一份计算逻辑（供页面级 `AnnotatedRegion` 声明）。
+  static SystemUiOverlayStyle resolveOverlayStyleForTheme(
+    ThemeData theme, {
+    required bool transparentStatusBar,
+    required bool immNavigationBar,
+    bool? iconDarkOverride,
+  }) {
+    return resolveOverlayStyle(
+      transparentStatusBar: transparentStatusBar,
+      immNavigationBar: immNavigationBar,
+      appBarColor: appBarColorOf(theme),
+      navigationBarColor: navigationBarColorOf(theme),
+      iconDarkOverride: iconDarkOverride,
+    );
+  }
+
+  /// 按应用主题与系统栏偏好应用系统栏样式（[SystemBarBinder] 共用入口，
+  /// 取色逻辑与阅读页声明保持一致）
+  static Future<void> applyForTheme(
+    ThemeData theme, {
+    required bool transparentStatusBar,
+    required bool immNavigationBar,
+  }) {
+    return apply(
+      transparentStatusBar: transparentStatusBar,
+      immNavigationBar: immNavigationBar,
+      appBarColor: appBarColorOf(theme),
+      navigationBarColor: navigationBarColorOf(theme),
+    );
+  }
+
+  /// 按当前主题与偏好应用系统栏样式
+  static Future<void> apply({
+    required bool transparentStatusBar,
+    required bool immNavigationBar,
+    required Color appBarColor,
+    required Color navigationBarColor,
+  }) async {
+    final overlayStyle = resolveOverlayStyle(
+      transparentStatusBar: transparentStatusBar,
+      immNavigationBar: immNavigationBar,
+      appBarColor: appBarColor,
+      navigationBarColor: navigationBarColor,
+      iconDarkOverride: readerStatusBarIconDark.value,
+    );
+    // 覆盖后的图标深浅（语义：true = 浅色状态栏 / 深色图标）
+    final iconDark = overlayStyle.statusBarIconBrightness == Brightness.dark;
+    final statusBarColor = overlayStyle.statusBarColor!;
+    final navBarColor = overlayStyle.systemNavigationBarColor!;
+
     if (platformIsAndroid()) {
       if (transparentStatusBar) {
         await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -75,17 +151,6 @@ class SystemBarService {
         );
       }
     }
-
-    final overlayStyle = SystemUiOverlayStyle(
-      statusBarColor: statusBarColor,
-      statusBarIconBrightness: iconDark ? Brightness.dark : Brightness.light,
-      statusBarBrightness: iconDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarColor: navBarColor,
-      systemNavigationBarIconBrightness: lightNavIcons
-          ? Brightness.dark
-          : Brightness.light,
-      systemNavigationBarContrastEnforced: false,
-    );
 
     SystemChrome.setSystemUIOverlayStyle(overlayStyle);
 

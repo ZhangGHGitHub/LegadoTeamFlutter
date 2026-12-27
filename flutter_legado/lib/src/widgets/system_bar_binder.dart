@@ -83,17 +83,10 @@ class _SystemBarBinderState extends ConsumerState<SystemBarBinder>
     final systemBar = ref.read(systemBarProvider);
     if (!systemBar.loaded) return;
 
-    final theme = Theme.of(context);
-    final appBarColor =
-        theme.appBarTheme.backgroundColor ?? theme.colorScheme.surface;
-    final navBarColor =
-        theme.navigationBarTheme.backgroundColor ?? theme.colorScheme.surface;
-
-    SystemBarService.apply(
+    SystemBarService.applyForTheme(
+      Theme.of(context),
       transparentStatusBar: systemBar.transparentStatusBar,
       immNavigationBar: systemBar.immNavigationBar,
-      appBarColor: appBarColor,
-      navigationBarColor: navBarColor,
     );
   }
 

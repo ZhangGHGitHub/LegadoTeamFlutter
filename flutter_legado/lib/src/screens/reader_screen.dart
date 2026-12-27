@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide Provider, ChangeNotifierProvider;
@@ -20,6 +21,7 @@ import '../providers/bookshelf/bookshelf_notifier.dart';
 import '../providers/privacy/privacy_notifier.dart';
 import '../models/reader_theme.dart';
 import '../providers/providers.dart';
+import '../providers/theme/system_bar_notifier.dart';
 import '../providers/reader/reader_notifier.dart';
 import '../providers/reader/reader_theme_notifier.dart';
 import '../routes.dart';
@@ -275,6 +277,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// [深色状态栏图标] 本页所属的 ModalRoute（didChangeDependencies 捕获）
   ModalRoute<void>? _pageRoute;
 
+  /// [DEF-536-01] 阅读页状态栏样式重建是否已排队（合并同帧多次通知）
+  bool _statusBarStyleRebuildScheduled = false;
+
   // ===== [批1b-1 审查回修 P1-2] keepLight 屏幕超时定时器 =====
 
   /// 保持亮屏超时定时器（keepLight>0 档：到点清 flag 恢复系统息屏；
@@ -341,6 +346,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     super.initState();
     // [深色状态栏图标] 监听路由栈变化（不透明页面级路由覆盖/回归判定）
     opaquePageRouteObserver.revision.addListener(_onRouteStackChanged);
+    // [DEF-536-01] 监听覆盖值变化 → 更新本页 AnnotatedRegion 声明的样式
+    SystemBarService.readerStatusBarIconDark.addListener(
+      _onReaderStatusBarOverrideChanged,
+    );
     // [批9c] 提前取私密 Notifier（dispose 时不能再读 ref）
     _privacyNotifier = ref.read(privacyNotifierProvider.notifier);
     // [TTS P3 | 2026-11-11] 同理由：dispose 兜底停止朗读只使用该引用
@@ -405,6 +414,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncVolumeKeyCapture();
     });
+  }
+
+  /// [DEF-536-01] 覆盖值变化 → 重建本页 `AnnotatedRegion` 声明。
+  ///
+  /// 覆盖值可能在其它阅读页/路由观察器的构建阶段被改写，此时推迟到本帧
+  /// 末再 setState，避免 `setState() called during build`。
+  void _onReaderStatusBarOverrideChanged() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
+      if (_statusBarStyleRebuildScheduled) return;
+      _statusBarStyleRebuildScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _statusBarStyleRebuildScheduled = false;
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
   }
 
   /// [深色状态栏图标] 设置覆盖值并登记本页为当前持有者
@@ -500,6 +527,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   @override
   void dispose() {
+    // [DEF-536-01] 先注销覆盖值监听，再走下面清除覆盖值（避免 dispose
+    // 期间触发自身 setState）
+    SystemBarService.readerStatusBarIconDark.removeListener(
+      _onReaderStatusBarOverrideChanged,
+    );
     _tapHoldTimer?.cancel();
     PlatformBridgeService.instance.keyRecording.removeListener(
       _syncVolumeKeyCapture,
@@ -1492,7 +1524,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
     });
 
-    return PopScope<Object?>(
+    // [DEF-536-01] 阅读页自己向系统声明状态栏样式：包住本页组件树，每帧
+    // 绘制时重新声明（覆盖下层 AppBar 在路由切换动画期间声明的应用统一
+    // 样式）；样式与 SystemBarService.apply 共用同一计算逻辑，覆盖值或
+    // 应用主题变化时跟随更新。
+    //
+    // 说明：SystemBarBinder 在系统栏偏好（systemBar.loaded）加载完成前
+    // 会跳过 apply，而本声明会立即按 SystemBarState 默认值生效；两者在
+    // 加载完成后经 ref.watch(systemBarProvider) 收敛为同一份样式。
+    //
+    // 维护约束：本声明只通过 SystemChrome 生效，不回写原生代码中缓存的
+    // 状态栏图标值；原生代码在应用回到前台时会用该缓存值重新设置样式。
+    // 因此样式的每一项输入变化都必须同时让 SystemBarBinder 调用 apply，
+    // 否则回到前台后状态栏图标会被改回旧值。
+    final appTheme = Theme.of(context);
+    final systemBar = ref.watch(systemBarProvider);
+    final page = PopScope<Object?>(
       // [P2-30] 退出判定统一收敛到 onPopInvokedWithResult（canPop=false 使
       // 系统返回/手势返回/ Navigator.maybePop —— 阅读顶栏「返回/回书架」
       // 按钮即此路径 —— 全部先过判定函数再 pop，对齐原版 finish() 单一
@@ -1787,6 +1834,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           },
         ),
       ),
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemBarService.resolveOverlayStyleForTheme(
+        appTheme,
+        transparentStatusBar: systemBar.transparentStatusBar,
+        immNavigationBar: systemBar.immNavigationBar,
+        iconDarkOverride: SystemBarService.readerStatusBarIconDark.value,
+      ),
+      child: page,
     );
   }
 
