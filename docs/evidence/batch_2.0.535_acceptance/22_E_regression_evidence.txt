@@ -1,0 +1,38 @@
+[E 组证据] 回归验证（2026-12-27 晚）
+
+一、基本书源搜索
+- 操作：书架顶栏搜索 → 输入「QA」→ 触发搜索。
+- 结果：搜索结果列表渲染 3 条（dump 记录于会话过程）。
+- 服务器日志（主站 18931，call_265ddd50…-stdout.log 摘录）：
+  [19:47:16] "GET /search/gbk?q=QA HTTP/1.1" 200
+  [19:47:16] "GET /search/utf8?q=QA HTTP/1.1" 200
+  （两个测试书源各命中一次搜索请求，均 200）
+
+二、书籍详情
+- 操作：点搜索结果 → 书籍详情页。
+- dump：名称 QA测试书一、作者、来源、简介、「共 2 章」、查看目录按钮、阅读按钮均正常渲染。
+- 服务器日志：[19:47:23] "GET /book/1.html HTTP/1.1" 200（详情抓取成功）。
+
+三、目录页
+- 操作：详情页 → 查看目录。
+- dump：目录页两章列表（第1章/第2章，含字数信息共 73 字）正常渲染。
+
+四、正文
+- 操作：目录 → 点第2章。
+- 阅读页显示「第2章 QA正文标记二」+ 真实正文（QA正文标记-章节2-段落1/2），进度 1/1 100.0%。
+- 正文来自缓存/抓取链路，渲染正常，无异常提示。
+- 备注：本组四项的 dump 快照为会话过程记录，未单独存文件；本文件以服务器日志摘录 + 强停再开记录固化证据。
+
+五、强停再开（无「上次运行发生崩溃」提示）
+- 时间：E 组正文验证之后（约 19:50）。
+- 命令序列：
+  adb shell am force-stop io.legado.flutter_legado
+  （等待 1.5s）adb logcat -b crash -d | grep -iE "legado|flutter"   → 无输出（crash buffer 无被测应用崩溃记录）
+  adb shell am start -n io.legado.flutter_legado/io.legado.flutter.MainActivity
+  （等待 4s）uiautomator dump
+- dump 结果：13 个语义节点，全部为书架主界面元素（搜索/更多/书架 Tab/两本书封面与书名/底部 5 Tab），
+  无任何「崩溃」「上次运行」类弹窗或提示文本。
+- topResumedActivity = io.legado.flutter_legado/io.legado.flutter.MainActivity（前台正常）。
+- 判定：强停再开后无崩溃提示，PASS。
+- 备注：本设备 logcat 主缓冲区无输出（会话早前已确认），crash buffer 查询可用作旁证；
+  最终判定以 dump 无崩溃弹窗 + 前台 Activity 正常为准。

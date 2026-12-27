@@ -1,0 +1,5 @@
+[2.0.535 安装冒烟] 2026-12-27 19:08:11
+APK 335833788 bytes; flutter build apk --debug EXIT=0 (Gradle 26.8s; grep cargo|rustc = 0)
+versionCode=536 versionName=2.0.535
+.so.meta 三架构 rustFingerprint 一致 b7562c049f84e0a4bf25d1ea96b015daad01267fa47ef704b50424c345d3ed4e（与任务书一致，未重编 Rust）
+冷启动 topResumedActivity=io.legado.flutter_legado MainActivity; crash buffer legado 记录 0

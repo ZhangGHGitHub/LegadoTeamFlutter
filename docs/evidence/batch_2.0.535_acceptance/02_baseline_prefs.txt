@@ -1,0 +1,13 @@
+[2.0.535 基线快照] 2026-12-27 19:08:31（验证前，供清理恢复对照）
+系统 Night mode: no
+flutter.app_theme_mode = dark
+flutter.reader_theme_current_id = builtin-preset-1
+flutter.themeAmoled = (absent, 默认关)
+flutter.preDownloadNum = (absent, 默认 10)
+flutter.shareLayout = false
+flutter.reader_layout_is_night = true
+flutter.reader_bg_color_index = 0
+flutter.reader_bg_use_custom = false
+flutter.reader_theme_list = []
+flutter.reader_adv_custom_text_color = 4278190080
+DB: books=0 book_sources=0 rssSources=4 cached_chapters=0 book_groups=5(-30..-26) caches=3

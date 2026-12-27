@@ -1,0 +1,43 @@
+[清理与基线复核证据] 2026-12-27 晚（2.0.535 设备验收收尾）
+
+一、应用内数据清理（run-as sqlite3，应用强停后执行）
+- DELETE books（QA测试书一、QA预加载书一）→ count=0（基线 0）
+- DELETE book_sources（QA网络-基本UTF8、QA网络-GBK-meta声明、QA批量-预加载535）→ count=0（基线 0）
+- DELETE cached_chapters（全部测试缓存行）→ count=0（基线 0）
+- DELETE search_keywords（搜索历史）→ count=0
+- DELETE searchBooks（搜索书籍缓存）→ count=0
+- 规则表核查（coverRules/dictRules/highlightRules/replace_rules/txtTocRules/
+  tag_group_rules/keyboardAssists/auto_task_rules/ruleSubs/httpTTS）全部 count=0
+  （测试书源规则存于 book_sources JSON，随源删除；未建独立规则表）
+- 保留表与基线一致：rssSources=4、book_groups=5、caches=3
+- 未清除应用数据、未卸载应用（按任务书约束）
+
+二、Flutter prefs 恢复（强停后修改 shared_prefs/FlutterSharedPreferences.xml 写回，重启验证）
+恢复/删除项（对照 02_baseline_prefs.txt）：
+- app_theme_mode: light → dark ✓（基线 dark）
+- reader_font_size: …20.0 → …28.0 ✓（基线 28；A1 应用预设1时 _applyTheme 写入 20）
+- reader_theme_list: [QA主题535 JSON] → [] ✓（基线 []；删除自建测试主题）
+- themeAmoled 键：删除 ✓（恢复基线 absent；A5 测试写入 false，语义同默认关）
+- reader_adv_custom_text_color_night 键：删除 ✓（A7 shareLayout 保存产生的夜槽键，
+  基线 absent；shareLayout=false 时该键不被读取，删除后语义与基线一致）
+- reader_layout_night_custom_text_color: 4287152495(预设3绿) → 4294967295(白)
+  （基线快照未记录该键原值；对齐当前主题预设1 夜间文字色 #FFFFFF，与日桶配对语义一致）
+- reader_layout_day_custom_text_color: 4278190080(黑) 保持不变（=预设1 日间文字色 #000000）
+- reader_layout_is_night: false → true ✓（基线 true，随深色模式语义）
+复核已保持基线值：reader_theme_current_id=builtin-preset-1、shareLayout=false、
+reader_bg_color_index=0、reader_bg_use_custom=false、reader_adv_custom_text_color=4278190080。
+备注：应用主题时写入的布局扩展键（reader_layout_day/night/share_* 的 margin/padding/
+letter_spacing 等）基线快照未记录原值，现值均为默认语义（应用读取时回落默认），予以保留。
+
+三、应用重启验证（清理后）
+- 启动 → 书架空态：「书架还空着，先去搜索书籍或从发现里添加吧！」+ 占位图标，渲染正常。
+- 深色模式生效：书架背景像素 (16,20,24)（与 A5 关纯黑后的深色值一致）。
+- 最终「全程结束强停再开」：am force-stop → am start → dump 11 节点全为书架空态 UI，
+  无「崩溃/上次运行/停止运行」类节点；crash buffer 无被测应用崩溃记录。PASS。
+- 重启后 prefs 关键值终核（上表）全部与基线一致，应用启动未覆写恢复值。
+
+四、环境清理
+- 停止主测试站 18931 与批量临时站 18933（后台进程 TaskStop）。
+- adb reverse --remove tcp:18931、tcp:18933（reverse 列表恢复空）。
+- 删除临时文件：C:/Users/admin/AppData/Local/Temp/qa_helper/ 整目录；
+  /sdcard/b1-b3.xml、c*.xml、d.xml 等设备侧 dump 文件。
