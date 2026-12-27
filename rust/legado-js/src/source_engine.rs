@@ -127,8 +127,7 @@ impl JsSourceEngine {
 
     /// 使用 QuickJS 真实引擎创建（启用 quickjs feature 时）
     #[cfg(feature = "quickjs")]
-    pub fn new_quickjs(config: JsSourceConfig) -> Result<Self, legado_core::LegadoError> {
-        let source_tag = Some(config.source_url.clone());
+    pub fn new_quickjs(config: JsSourceConfig) -> Result<Self, LegadoError> {
         let cache_key = format!("mainjs:{}:{}", config.source_url, config.main_js);
         // P2-19 后续 #10：构造期绑定本源 tag（与 `call_function` 同款 save/restore
         // 包裹，不改签名）：`init_engine` 构造期 eval jsLib/setup/mainJs 时，顶层
@@ -138,59 +137,7 @@ impl JsSourceEngine {
         // 元组顺序为 (engine, main_js_ok, js_lib_ok)（engine_cache.rs:132/160/182）
         let (pooled_engine, main_js_ok, js_lib_ok) =
             crate::host_api::current_source::with_current_source_tag(&config.source_url, || {
-                // P2-5（引擎链审查 2026-11-13）：URL 映射形态 jsLib
-                // （`{"crypto":"https://…/crypto-js.min.js"}`）不是合法 JS，
-                // 若原样交给 `engine_cache::init_engine` 会被 eval 判为语法
-                // 错误 → `js_lib_ok=false` → 本构造函数误报「jsLib 求值失败」。
-                // 上游语义（SharedJsScope.parseJsLibMap / evaluateJsLib）是逐条
-                // 拉取 URL 后 eval；与 `QuickJsExecutor`（executor.rs run_fresh
-                // 分支）同源复用 `jslib_loader`：共享客户端拉取 + 进程缓存 +
-                // 逐条失败降级台账。非映射形态保持原样（原始 JS eval 级联）。
-                //
-                // 降级约定与既有加载器一致：单条失败仅跳过该条并记台账
-                // （`record_jslib_load_failure`）——部分失败保留降级（成功条目
-                // 仍可用）。**全条失败**见下方 P2-3：不得静默构造无 jsLib 的
-                // 引擎，改为带台账原因上抛（对齐上游 evaluateJsLib 失败即抛）。
-                let resolved_js_lib = match config.js_lib.as_deref() {
-                    Some(lib)
-                        if crate::host_api::jslib_loader::parse_js_lib_url_map(lib).is_some() =>
-                    {
-                        let resolution =
-                            crate::host_api::jslib_loader::resolve_js_lib_url_map_with_status(
-                                lib,
-                                &cache_key,
-                                &crate::host_api::jslib_loader::default_js_lib_fetcher,
-                            );
-                        // P2-3（批29 审查，方案 A）：URL 映射**全条**失败时
-                        // `script == None`。旧实现把 None 交给 engine_cache →
-                        // 构造成功但不带 jsLib（`js_lib_ok == None`），W2/B1 声明的
-                        // 「jsLib 失败必须带原因上抛」不生效；失败原因只进进程内
-                        // 台账（`jslib_load_failures()` 无 FFI 出口），用户仍看到
-                        // `xxx is not defined`（点位后移、文案失真）。上游
-                        // `SharedJsScope.evaluateJsLib` 下载失败直接抛
-                        //（`下载jsLib-…失败`）——全条失败即整源失败，此处对齐；
-                        // 原因取加载器台账（逐条失败已由 loader 登记）。
-                        //
-                        // 批29 回修：`script == None` 不等于「全条失败」——
-                        // `jsLib: "{}"` 或映射条目全为空值同样得到 None，但没有
-                        // 任何拉取失败，语义等价于「未配置 jsLib」，此类源此前
-                        // 可正常构造。仅当 `degraded`（[`JsLibUrlMapResolution`]
-                        // 契约：至少一条 URL 条目拉取失败）为真且最终无可执行
-                        // 脚本时才硬失败。
-                        if resolution.degraded && resolution.script.is_none() {
-                            let reason =
-                                crate::host_api::capability_ledger::last_jslib_error(&cache_key)
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or_else(|| {
-                                        "URL 映射 jsLib 无可执行脚本（空映射或条目全为空）"
-                                            .to_string()
-                                    });
-                            return Err(LegadoError::JsEngine(format!("jsLib 加载失败: {reason}")));
-                        }
-                        resolution.script
-                    }
-                    other => other.map(str::to_string),
-                };
+                let resolved_js_lib = Self::resolve_configured_js_lib(&config, &cache_key)?;
                 crate::engine_cache::get_or_create(
                     &cache_key,
                     resolved_js_lib.as_deref(),
@@ -198,6 +145,63 @@ impl JsSourceEngine {
                     Some(&config.main_js),
                 )
             })?;
+        Self::from_pooled_parts(config, &cache_key, pooled_engine, main_js_ok, js_lib_ok)
+    }
+
+    /// [审查 B4] 创建批量正文专用的放宽求值预算 QuickJS 引擎（启用 quickjs
+    /// feature 时）
+    ///
+    /// 与 [`Self::new_quickjs`] 的差异：批量脚本一次求值处理整批章节，求值
+    /// 预算须随批内章节数放大（调用方按「每章 30s、上限 600s」计算后经
+    /// `timeout` 传入，见 `legado-fetcher` 的 `batch_eval_timeout`）；共享
+    /// 引擎预算固定为 `SandboxConfig::default`（5s），大章数批量（每批至多
+    /// 50 章）直接复用必然超时、整段回退逐章下载。
+    ///
+    /// 隔离（不影响同时运行的其他任务）：
+    /// - 独立缓存键（`mainjs-batch:{sourceUrl}:{mainJs}:{预算秒}`），不触碰
+    ///   共享条目（`mainjs:...`）——单章 getContent/搜索等读写链路继续用
+    ///   默认预算的共享引擎；
+    /// - 预算秒参与缓存键：不同章数的批量各自有稳定条目，避免预算变化
+    ///   交替重建同一条目（重建会重放 mainJs 顶层副作用）；
+    /// - 预算为**单次求值**口径（QuickJsEngine 每次 eval 前重置），非整批
+    ///   总时长；多 `<js>` 段规则每段各享同一预算。
+    #[cfg(feature = "quickjs")]
+    pub fn new_quickjs_batch(
+        config: JsSourceConfig,
+        timeout: std::time::Duration,
+    ) -> Result<Self, LegadoError> {
+        let cache_key = format!(
+            "mainjs-batch:{}:{}:{}",
+            config.source_url,
+            config.main_js,
+            timeout.as_secs()
+        );
+        // 同 new_quickjs：构造期绑定本源 tag（init_engine 构造期顶层副作用
+        // 须携带本源 cookie）
+        let (pooled_engine, main_js_ok, js_lib_ok) =
+            crate::host_api::current_source::with_current_source_tag(&config.source_url, || {
+                let resolved_js_lib = Self::resolve_configured_js_lib(&config, &cache_key)?;
+                crate::engine_cache::get_or_create_with_timeout(
+                    &cache_key,
+                    resolved_js_lib.as_deref(),
+                    None,
+                    Some(&config.main_js),
+                    Some(timeout),
+                )
+            })?;
+        Self::from_pooled_parts(config, &cache_key, pooled_engine, main_js_ok, js_lib_ok)
+    }
+
+    /// `new_quickjs` / `new_quickjs_batch` 共用的池化构造收尾
+    /// （jsLib 失败上抛 + mainJs loaded 标记 + 组装）
+    #[cfg(feature = "quickjs")]
+    fn from_pooled_parts(
+        config: JsSourceConfig,
+        cache_key: &str,
+        pooled_engine: Arc<Mutex<QuickJsEngine>>,
+        main_js_ok: Option<bool>,
+        js_lib_ok: Option<bool>,
+    ) -> Result<Self, LegadoError> {
         // W2（审查建议项 2，2026-10-06）：构造期 jsLib 求值失败 → 带原因上抛，
         // 与 e73cf37d8f 主链（executor.rs `js_lib_ok == Some(false)` 分支）同口径。
         // 上游 JS 源链同样硬失败：`JsSourceEngine.buildScope` 每次调用经
@@ -215,7 +219,7 @@ impl JsSourceEngine {
         // 注释声明的语义相反）。现按真实语义消费（jsLib 失败已在上方上抛，
         // 此处 main_js_loaded 只由 mainJs 状态决定）。
         if js_lib_ok == Some(false) {
-            let reason = crate::host_api::capability_ledger::last_jslib_error(&cache_key)
+            let reason = crate::host_api::capability_ledger::last_jslib_error(cache_key)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "原因未记录（见 capability_ledger）".to_string());
             return Err(LegadoError::JsEngine(format!("jsLib 求值失败: {reason}")));
@@ -223,6 +227,7 @@ impl JsSourceEngine {
         // 构建时 mainJs eval 失败（如顶层引用注入变量）→ 不标记 loaded，
         // 首次 invoke 走既有带 bindings 重评路径（与旧实现错误语义一致）。
         let main_js_loaded = !matches!(main_js_ok, Some(false));
+        let source_tag = Some(config.source_url.clone());
         Ok(Self {
             engine: None,
             pooled_engine: Some(pooled_engine),
@@ -232,6 +237,63 @@ impl JsSourceEngine {
             script_cache: HashMap::new(),
             main_js_loaded,
         })
+    }
+
+    /// 按配置形态解析书源 jsLib（[`Self::new_quickjs`] / [`Self::new_quickjs_batch`]
+    /// 共用；须在 `with_current_source_tag` 护栏内调用）
+    #[cfg(feature = "quickjs")]
+    fn resolve_configured_js_lib(
+        config: &JsSourceConfig,
+        cache_key: &str,
+    ) -> Result<Option<String>, LegadoError> {
+        // P2-5（引擎链审查 2026-11-13）：URL 映射形态 jsLib
+        // （`{"crypto":"https://…/crypto-js.min.js"}`）不是合法 JS，
+        // 若原样交给 `engine_cache::init_engine` 会被 eval 判为语法
+        // 错误 → `js_lib_ok=false` → 本构造函数误报「jsLib 求值失败」。
+        // 上游语义（SharedJsScope.parseJsLibMap / evaluateJsLib）是逐条
+        // 拉取 URL 后 eval；与 `QuickJsExecutor`（executor.rs run_fresh
+        // 分支）同源复用 `jslib_loader`：共享客户端拉取 + 进程缓存 +
+        // 逐条失败降级台账。非映射形态保持原样（原始 JS eval 级联）。
+        //
+        // 降级约定与既有加载器一致：单条失败仅跳过该条并记台账
+        // （`record_jslib_load_failure`）——部分失败保留降级（成功条目
+        // 仍可用）。**全条失败**见下方 P2-3：不得静默构造无 jsLib 的
+        // 引擎，改为带台账原因上抛（对齐上游 evaluateJsLib 失败即抛）。
+        match config.js_lib.as_deref() {
+            Some(lib) if crate::host_api::jslib_loader::parse_js_lib_url_map(lib).is_some() => {
+                let resolution = crate::host_api::jslib_loader::resolve_js_lib_url_map_with_status(
+                    lib,
+                    cache_key,
+                    &crate::host_api::jslib_loader::default_js_lib_fetcher,
+                );
+                // P2-3（批29 审查，方案 A）：URL 映射**全条**失败时
+                // `script == None`。旧实现把 None 交给 engine_cache →
+                // 构造成功但不带 jsLib（`js_lib_ok == None`），W2/B1 声明的
+                // 「jsLib 失败必须带原因上抛」不生效；失败原因只进进程内
+                // 台账（`jslib_load_failures()` 无 FFI 出口），用户仍看到
+                // `xxx is not defined`（点位后移、文案失真）。上游
+                // `SharedJsScope.evaluateJsLib` 下载失败直接抛
+                //（`下载jsLib-…失败`）——全条失败即整源失败，此处对齐；
+                // 原因取加载器台账（逐条失败已由 loader 登记）。
+                //
+                // 批29 回修：`script == None` 不等于「全条失败」——
+                // `jsLib: "{}"` 或映射条目全为空值同样得到 None，但没有
+                // 任何拉取失败，语义等价于「未配置 jsLib」，此类源此前
+                // 可正常构造。仅当 `degraded`（[`JsLibUrlMapResolution`]
+                // 契约：至少一条 URL 条目拉取失败）为真且最终无可执行
+                // 脚本时才硬失败。
+                if resolution.degraded && resolution.script.is_none() {
+                    let reason = crate::host_api::capability_ledger::last_jslib_error(cache_key)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            "URL 映射 jsLib 无可执行脚本（空映射或条目全为空）".to_string()
+                        });
+                    return Err(LegadoError::JsEngine(format!("jsLib 加载失败: {reason}")));
+                }
+                Ok(resolution.script)
+            }
+            other => Ok(other.map(str::to_string)),
+        }
     }
 
     /// 使用指定沙箱配置的 QuickJS 引擎创建
@@ -767,5 +829,70 @@ function search(q) {{ return q; }}"#
             .call_function("search", &[])
             .expect("首次调用应带 bindings 重评 mainJs");
         assert_eq!(out.as_deref(), Some("w2-mainjs-retry"));
+    }
+
+    /// [审查 B4] 批量专用引擎：传入预算按引擎生效（小预算中断长脚本），
+    /// 且用独立缓存键——批量条目建立后，共享引擎（同配置）仍按默认预算
+    /// 可用，不受批量小预算影响（隔离：不影响同时运行的其他任务）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn batch_engine_enforces_own_timeout_and_keeps_shared_entry_isolated() {
+        let _guard = crate::engine_cache::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::engine_cache::clear_for_tests();
+
+        // 忙等 ~400ms 脚本：超小预算（100ms）→ 中断；低于共享默认预算（5s）→ 通过
+        let config = JsSourceConfig::new(
+            "b4-batch-timeout-source".to_string(),
+            "function getContentBatch() {\n\
+             var t0 = Date.now();\n\
+             while (Date.now() - t0 < 400) {}\n\
+             return 'done';\n\
+             }"
+            .to_string(),
+        );
+
+        // 1. 共享引擎（默认预算 5s）：400ms 脚本通过
+        let mut shared = JsSourceEngine::new_quickjs(config.clone()).expect("共享引擎构造");
+        let out = shared
+            .call_function("getContentBatch", &[])
+            .expect("400ms 脚本应低于共享引擎默认预算（5s）通过");
+        assert_eq!(out.as_deref(), Some("done"));
+
+        // 2. 批量专用引擎（小预算 100ms）：超时中断——预算按引擎生效，
+        // 而非共享默认预算。中断证据用「Err + 耗时」双判定而非错误文案：
+        // call_function 走 execute_compiled_with_bindings，其错误面是
+        // rquickjs 通用文案（「Exception generated by QuickJS」，既有引擎
+        // 行为，见 js_source_book.rs call_optional_function 注释），不携带
+        // interrupted_message 可读文案（中断标志的可读文案目前仅 eval 路径
+        // 使用）。脚本自身需忙等 400ms 才可能正常返回，提前结束且返回 Err
+        // 即证明被 100ms 预算中断。
+        let mut small = JsSourceEngine::new_quickjs_batch(
+            config.clone(),
+            std::time::Duration::from_millis(100),
+        )
+        .expect("批量引擎构造（小预算）");
+        let started = std::time::Instant::now();
+        let err = small
+            .call_function("getContentBatch", &[])
+            .expect_err("400ms 脚本应在 100ms 预算下被中断");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(350),
+            "应被 100ms 预算提前中断（脚本自身时长 400ms），实际耗时: {elapsed:?}"
+        );
+        assert!(
+            matches!(err, LegadoError::JsEngine(_)),
+            "中断应上抛为 JsEngine 错误: {err:?}"
+        );
+
+        // 3. 共享引擎仍可用（独立缓存键：批量小预算条目不覆盖/重建共享
+        // 条目；若实现复用共享键，共享条目会已被 100ms 预算重建，此步
+        // 将被中断）
+        let out = shared
+            .call_function("getContentBatch", &[])
+            .expect("共享引擎不应受批量专用小预算影响");
+        assert_eq!(out.as_deref(), Some("done"));
     }
 }

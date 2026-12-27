@@ -5532,8 +5532,10 @@ async fn test_b6_token_guard_rejects_before_body_read() {
 /// 是令牌失败信封（200 + `Connection: close`）而非 body 限额的 413。
 ///
 /// 带令牌时放行到 handler：`check-batch` 空数组返回零结果（不发网络请求）；
-/// 单条 `check` 用缺 `searchUrl` 的源（`check_full` 在首个出站点前即返回
-/// `no searchUrl defined`），证明守卫不是无条件拒绝，且用例不依赖外网。
+/// 单条 `check` 用缺 `searchUrl` 的源（批2 T2-7 切换到完整规则链后，
+/// `run_source_check` 在首个出站点前即返回「搜索链接规则为空」——切换前
+/// 简化链文案为 `no searchUrl defined`），证明守卫不是无条件拒绝，且用例
+/// 不依赖外网。
 #[tokio::test]
 async fn test_source_check_routes_token_guard_rejects_before_body_read() {
     let state = make_test_state();
@@ -5603,7 +5605,7 @@ async fn test_source_check_routes_token_guard_rejects_before_body_read() {
     assert_eq!(status, StatusCode::OK, "rd={rd}");
     assert_eq!(rd["source_url"], "https://p2.example.com", "rd={rd}");
     assert_eq!(rd["search_ok"], false, "rd={rd}");
-    assert_eq!(rd["search_error"], "no searchUrl defined", "rd={rd}");
+    assert_eq!(rd["search_error"], "搜索链接规则为空", "rd={rd}");
     assert_ne!(header_str(&headers, "connection"), "close");
 }
 

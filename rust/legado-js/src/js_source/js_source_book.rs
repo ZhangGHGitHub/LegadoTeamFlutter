@@ -291,6 +291,41 @@ impl JsSourceBookOrchestrator {
         Ok(JsSourceMarshaller::marshal_content(&content))
     }
 
+    /// 批量正文：JS 书源 getContentBatch（对齐上游 `JsSourceBook.kt:143-181`
+    /// `getContentBatchAwait`）
+    ///
+    /// 将整批章节交给 JS 书源的 `getContentBatch(chapters, book)` 函数
+    /// （chapters/book 为 JSON 字符串，与 `getContent` 同参数形态；书源对
+    /// 每个处理成功的章节调用 `java.cacheContent` 经宿主保存）。
+    ///
+    /// 函数缺失时占位函数返回 null（对齐上游 `exists=false` → 全部章节
+    /// 视为未保存，调用方回退单章下载）。正常到达此处的书源已通过
+    /// `JsSourceConfig` 的 maxBatchSize/getContentBatch 配对校验，缺失
+    /// 分支仅为防御（未经校验源）。返回值不使用：章节保存全部走
+    /// `java.cacheContent` 副作用路径。
+    pub fn get_content_batch(
+        &mut self,
+        context: &std::sync::Arc<crate::host_api::batch_content::BatchContentContext>,
+        chapters_json: &str,
+        book_json: &str,
+    ) -> LegadoResult<()> {
+        if context.chapter_count() == 0 {
+            return Ok(());
+        }
+        // JS 调用前绑定批量上下文（java.cacheContent 经线程局部读取；
+        // guard Drop 保证 panic 展开也恢复，模式同 current_source）
+        let _guard =
+            crate::host_api::batch_content::enter_batch_context(std::sync::Arc::clone(context));
+        let _ = self.call_optional_function(
+            "getContentBatch",
+            &[
+                ("chapters", JsValue::String(chapters_json.to_string())),
+                ("book", JsValue::String(book_json.to_string())),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// 段评摘要：JS 书源 getReviewSummaryAwait（P2-9）
     ///
     /// 参考 Kotlin JsSourceReview.kt:23-54：
@@ -806,5 +841,224 @@ function getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page) {
             .unwrap();
         assert!(items.is_empty(), "未定义函数应回空列表而非报错");
         assert!(!orch.has_function("getReviewReplies"));
+    }
+
+    // ─── get_content_batch 测试（批量正文，对齐上游 JsSourceBook.kt:143-181
+    // `getContentBatchAwait`：chapters/book JSON 字符串绑定 + `java.cacheContent`
+    // 副作用保存；函数缺失 → 全部章节视为未保存） ───
+
+    #[cfg(feature = "quickjs")]
+    use crate::host_api::batch_content::{BatchChapter, BatchContentContext, BatchSaveSink};
+    #[cfg(feature = "quickjs")]
+    use std::sync::{Arc, Mutex};
+
+    /// 记录 sink：收集 (index, content) 并返回 true（保存成功）
+    #[cfg(feature = "quickjs")]
+    fn recording_batch_sink(log: Arc<Mutex<Vec<(i32, String)>>>) -> BatchSaveSink {
+        Arc::new(move |ch: &BatchChapter, content: &str| {
+            log.lock().unwrap().push((ch.index, content.to_string()));
+            Ok(true)
+        })
+    }
+
+    /// 批量上下文夹具：3 章（index 0..=2），第 2 章用相对 URL
+    /// （验证 base_url 绝对化候选解析）
+    #[cfg(feature = "quickjs")]
+    fn make_batch_context(log: Arc<Mutex<Vec<(i32, String)>>>) -> Arc<BatchContentContext> {
+        let chapters = vec![
+            BatchChapter {
+                index: 0,
+                url: "https://example.com/c0".to_string(),
+                title: "第一章".to_string(),
+            },
+            BatchChapter {
+                index: 1,
+                url: "/c1".to_string(),
+                title: "第二章".to_string(),
+            },
+            BatchChapter {
+                index: 2,
+                url: "https://example.com/c2".to_string(),
+                title: "第三章".to_string(),
+            },
+        ];
+        Arc::new(BatchContentContext::new(
+            chapters,
+            "https://example.com/toc".to_string(),
+            recording_batch_sink(log),
+        ))
+    }
+
+    /// chapters 绑定 JSON（BookChapter camelCase 序列化，与 fetcher
+    /// `webbook_content_batch` 入口传参同形）
+    #[cfg(feature = "quickjs")]
+    fn batch_chapters_json() -> String {
+        serde_json::to_string(&vec![
+            BookChapter {
+                index: 0,
+                url: "https://example.com/c0".to_string(),
+                title: "第一章".to_string(),
+                ..BookChapter::default()
+            },
+            BookChapter {
+                index: 1,
+                url: "/c1".to_string(),
+                title: "第二章".to_string(),
+                ..BookChapter::default()
+            },
+            BookChapter {
+                index: 2,
+                url: "https://example.com/c2".to_string(),
+                title: "第三章".to_string(),
+                ..BookChapter::default()
+            },
+        ])
+        .unwrap()
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_get_content_batch_saves_via_cache_content() {
+        let _guard = crate::engine_cache::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // 偶数 index 传章节对象、奇数传 URL 字符串（两种 resolveChapter
+        // 形态都经 java.cacheContent 保存）；book 绑定可读
+        let main_js = r#"
+function getContentBatch(chapters, book) {
+  var list = JSON.parse(chapters);
+  var b = JSON.parse(book);
+  var saved = 0;
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i];
+    if (i % 2 === 0) saved += java.cacheContent(c, '批量-' + c.title + '-' + b.name);
+    else saved += java.cacheContent(c.url, '批量-' + c.title);
+  }
+  return saved;
+}"#;
+        let config = JsSourceConfig::new(
+            "https://js-batch-save.example.com".to_string(),
+            main_js.to_string(),
+        );
+        let engine = JsSourceEngine::new_quickjs(config).expect("quickjs 引擎构造");
+        let mut orch = JsSourceBookOrchestrator::new(engine);
+
+        let log = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+        let context = make_batch_context(Arc::clone(&log));
+        let book = Book {
+            name: "测试书".to_string(),
+            ..Book::default()
+        };
+        let book_json = serde_json::to_string(&book).unwrap();
+
+        orch.get_content_batch(&context, &batch_chapters_json(), &book_json)
+            .unwrap();
+
+        assert!(
+            context.missing_chapters().is_empty(),
+            "全部章节应已保存: {:?}",
+            context.missing_chapters()
+        );
+        let saved = log.lock().unwrap();
+        assert_eq!(saved.len(), 3, "java.cacheContent 应保存 3 章: {saved:?}");
+        assert_eq!(saved[0], (0, "批量-第一章-测试书".to_string()));
+        // URL 字符串形态："/c1" 经 base_url 绝对化候选唯一命中第 2 章
+        assert_eq!(saved[1], (1, "批量-第二章".to_string()));
+        assert_eq!(saved[2], (2, "批量-第三章-测试书".to_string()));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_get_content_batch_missing_function_leaves_all_missing() {
+        let _guard = crate::engine_cache::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // mainJs 未定义 getContentBatch → 占位函数返回 null（对齐上游
+        // `exists=false` → 全部章节未保存，调用方回退单章下载），不报错
+        let config = JsSourceConfig::new(
+            "https://js-batch-missing.example.com".to_string(),
+            "function search() { return ''; }".to_string(),
+        );
+        let engine = JsSourceEngine::new_quickjs(config).expect("quickjs 引擎构造");
+        let mut orch = JsSourceBookOrchestrator::new(engine);
+        let log = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+        let context = make_batch_context(Arc::clone(&log));
+
+        orch.get_content_batch(&context, &batch_chapters_json(), "{}")
+            .unwrap();
+
+        assert_eq!(
+            context.missing_chapters().len(),
+            3,
+            "函数缺失应全部章节未保存"
+        );
+        assert!(log.lock().unwrap().is_empty(), "不应有章节被保存");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_get_content_batch_js_error_propagates_and_keeps_progress() {
+        let _guard = crate::engine_cache::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // 保存第 1 章后抛异常 → Err 上抛（调用方整段回退单章），
+        // 已保存进度保留（对齐上游 runBatch「未完成章节退回单章下载」）
+        let main_js = r#"
+function getContentBatch(chapters, book) {
+  java.cacheContent(JSON.parse(chapters)[0], '第一章正文');
+  throw new Error('boom');
+}"#;
+        let config = JsSourceConfig::new(
+            "https://js-batch-error.example.com".to_string(),
+            main_js.to_string(),
+        );
+        let engine = JsSourceEngine::new_quickjs(config).expect("quickjs 引擎构造");
+        let mut orch = JsSourceBookOrchestrator::new(engine);
+        let log = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+        let context = make_batch_context(Arc::clone(&log));
+
+        let err = orch
+            .get_content_batch(&context, &batch_chapters_json(), "{}")
+            .unwrap_err();
+        // JS `throw new Error(...)` 经 QuickJS 上抛为 Err（引擎级 Display 为
+        // 通用文案「Exception generated by QuickJS」，不含 JS 消息原文——
+        // 既有引擎行为，宿主 throw_message 类错误才带消息）；这里只断言
+        // 「异常上抛为 JsEngine 错误」语义本身
+        assert!(
+            matches!(err, LegadoError::JsEngine(_)),
+            "JS 异常应上抛为 JsEngine 错误: {err:?}"
+        );
+        assert_eq!(context.saved_count(), 1, "已保存进度应保留");
+        assert_eq!(context.missing_chapters().len(), 2, "未保存 2 章");
+        assert_eq!(log.lock().unwrap()[0], (0, "第一章正文".to_string()));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_get_content_batch_empty_context_skips_js_call() {
+        let _guard = crate::engine_cache::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // 空批次短路：不调用 JS（脚本被调用即抛错）
+        let main_js = "function getContentBatch() { throw new Error('不应被调用'); }";
+        let config = JsSourceConfig::new(
+            "https://js-batch-empty.example.com".to_string(),
+            main_js.to_string(),
+        );
+        let engine = JsSourceEngine::new_quickjs(config).expect("quickjs 引擎构造");
+        let mut orch = JsSourceBookOrchestrator::new(engine);
+        let log = Arc::new(Mutex::new(Vec::<(i32, String)>::new()));
+        let context = Arc::new(BatchContentContext::new(
+            vec![],
+            "https://example.com".to_string(),
+            recording_batch_sink(log),
+        ));
+
+        orch.get_content_batch(&context, "[]", "{}").unwrap();
+        assert_eq!(context.missing_chapters().len(), 0);
     }
 }

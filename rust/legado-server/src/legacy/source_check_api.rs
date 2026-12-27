@@ -218,7 +218,11 @@ fn parse_bool(raw: Option<String>, default: bool) -> bool {
 }
 
 /// 从 caches 表读取校验配置（缺键取原版默认值）
-async fn load_check_config(state: &Arc<AppState>) -> CheckConfig {
+///
+/// 批2 T2-7 起为 `pub(crate)`：自研 REST `/api/sources/check`、`/check-batch`
+/// 与 MCP `check_sources` 切换到完整规则链后，与本检验会话共用同一配置来源
+/// （caches `config:check*` 键），保证「同一书源三种入口结论一致」。
+pub(crate) async fn load_check_config(state: &Arc<AppState>) -> CheckConfig {
     let defaults = CheckConfig::default();
     let db = state.db.lock().await;
     let repo = CacheRepository::new(db.connection());

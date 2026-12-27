@@ -7,10 +7,12 @@
 //!    [`rss_source_debug`]、[`debug_ws`]），既有消费者按原路径继续可用。
 //! 2. **原版通道**（独立监听 `主服务端口 + 1`，原版路径）：[`original`]
 //!    实现 upstream `WebSocketServer` 的 `/bookSourceDebug`、
-//!    `/rssSourceDebug` 协议（子协议令牌鉴权、10s 认证窗口、30s 心跳、
-//!    原版关闭码），供原版 vue 调试页直连；生命周期由
+//!    `/rssSourceDebug`、`/searchBook`（批2 T2-8 挂载，[`book_search_ws`]）
+//!    协议（子协议令牌鉴权、10s 认证窗口、30s 心跳、原版关闭码），供原版
+//!    vue 调试页与图书搜索页直连；生命周期由
 //!    [`crate::server::serve_web_with_injected_paths`] 与主服务同启停。
 
+pub mod book_search_ws;
 pub mod book_source_debug;
 pub mod debug_ws;
 pub mod original;

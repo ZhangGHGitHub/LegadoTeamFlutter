@@ -5723,6 +5723,56 @@ pub fn build_js_orchestrator(
     Ok(Some(JsSourceBookOrchestrator::new(engine)))
 }
 
+/// 构建批量正文用的放宽预算 JS 书源编排器（[审查 B4]）
+///
+/// 与 [`build_js_orchestrator`] 的差异：JS 源批量分支专用——批量脚本一次
+/// 求值处理整批章节，求值预算按批内章节数放宽（[`batch_eval_timeout`]：
+/// 每章 30s、上限 600s，**单次求值**口径）；共享引擎预算固定（默认 5s），
+/// 大章数批量直接复用必然超时、整段回退逐章下载。专用引擎走独立缓存键
+/// （`legado_js::JsSourceEngine::new_quickjs_batch`），不触碰共享条目——
+/// 同时运行的其他任务（单章 getContent/搜索等读写链路）不受影响。
+/// 非 quickjs 构建与 [`build_js_orchestrator`] 同用占位引擎。
+pub fn build_js_orchestrator_batch(
+    source: &BookSource,
+    chapter_count: usize,
+) -> LegadoResult<Option<JsSourceBookOrchestrator>> {
+    let main_js = match source.main_js.as_deref() {
+        Some(js) if !js.trim().is_empty() => js.to_string(),
+        _ => return Ok(None),
+    };
+
+    let mut config = JsSourceConfig::new(source.book_source_url.clone(), main_js);
+    if let Some(lib) = &source.js_lib {
+        config = config.with_js_lib(lib.clone());
+    }
+
+    #[cfg(feature = "quickjs")]
+    let engine =
+        legado_js::JsSourceEngine::new_quickjs_batch(config, batch_eval_timeout(chapter_count))?;
+    #[cfg(not(feature = "quickjs"))]
+    let _ = chapter_count;
+    #[cfg(not(feature = "quickjs"))]
+    let engine = legado_js::JsSourceEngine::new_stub(config);
+
+    Ok(Some(JsSourceBookOrchestrator::new(engine)))
+}
+
+/// 批量脚本求值预算（[审查 B4]）：每章 30s、上限 600s 防挂死。
+///
+/// 口径说明（修正此前「总计不超过 600s」的过宽表述）：预算按**单次脚本
+/// 求值**计算——QuickJsEngine 每次 eval 前重置预算，规则含多段 `<js>` 时
+/// 每段各享同一预算，并非整批共享一份总时长。两类书源同用本预算：
+/// 规则源经独立批量引擎（[`legado_js::executor::create_batch_eval_engine`]，
+/// 不进进程级缓存）；JS 源经批量专用引擎
+/// （[`legado_js::JsSourceEngine::new_quickjs_batch`]，独立缓存键），共享
+/// 引擎默认预算（5s）不动，同时运行的其他任务不受影响。
+#[cfg(feature = "quickjs")]
+fn batch_eval_timeout(chapter_count: usize) -> std::time::Duration {
+    std::time::Duration::from_secs(30)
+        .saturating_mul(chapter_count as u32)
+        .min(std::time::Duration::from_secs(600))
+}
+
 // ─── 公开 API 函数 ─────────────────────────────────────────────────────────────
 
 /// 搜索书籍（async 入口；宿主负责 runtime 驱动）
@@ -6292,6 +6342,355 @@ pub async fn webbook_content(
     // 规则书源路径
     let engine = build_engine(deps);
     engine.get_content(&source, &chapter).await
+}
+
+// ─── 批量正文（对齐原版 getContentBatchAwait / analyzeContentBatch） ────────
+
+/// WebChapter → BookChapter（批量绑定 JSON 用；与单章路径同形态）
+fn web_chapter_to_book_chapter(web: &WebChapter) -> BookChapter {
+    BookChapter {
+        url: web.url.clone(),
+        title: web.title.clone(),
+        index: web.index,
+        is_vip: web.is_vip,
+        is_volume: web.is_volume,
+        is_pay: web.is_pay,
+        tag: web.tag.clone(),
+        variable: web.variable.clone(),
+        word_count: web.word_count.clone(),
+        ..BookChapter::default()
+    }
+}
+
+/// 批量获取章节正文（对齐原版 `WebBook.getContentBatchAwait`，
+/// `WebBook.kt:512-530`；常规源实现 `BookContent.analyzeContentBatch`，
+/// `BookContent.kt:283-332`；JS 源实现 `JsSourceBook.getContentBatchAwait`，
+/// `JsSourceBook.kt:143-181`）
+///
+/// 按源类型分派（同上游 `isJsSource` 分支）：
+/// - JS 源 → 调用 `getContentBatch(chapters, book)` 函数（chapters/book 为
+///   JSON 字符串，与 `getContent` 同参数形态）；
+/// - 常规源 → 执行 `ruleContent.contentBatch` 规则（仅 JavaScript；
+///   `<js>`/`@js:` 包裹段必须全为 JS，裸 JS 整段求值不解析内部内容），
+///   绑定面对齐上游 `AnalyzeRule.evalJS` 批量调用（`AnalyzeRule.kt:895-915`）：
+///   `chapters`/`book`/`baseUrl`/`chapter`/`title`/`result`（=chapters）。
+///
+/// 两类源都经 `java.cacheContent` 保存；本入口把宿主注入的 `save_sink`
+/// 包裹书源 `replaceRegex`（先行逐行 trim 拼接 → 替换 → 空判在 sink 侧，
+/// 对齐上游 `BatchContentContext.applyContentReplace`/`saveContent` 时序；
+/// [审查 B3] 替换基地址 = 章节地址的绝对形式，对齐上游
+/// `setBaseUrl(chapter.getAbsoluteURL())`，与单章路径一致）。
+///
+/// [审查 B4] 求值预算（**单次脚本求值**口径，非整批总时长）：两类源都按
+/// 批内章节数放宽（每章 30s、上限 600s，见 [`batch_eval_timeout`]）——
+/// 规则源经独立批量引擎（[`legado_js::executor::create_batch_eval_engine`]，
+/// 不进进程级缓存）；JS 源经批量专用引擎
+/// （[`legado_js::JsSourceEngine::new_quickjs_batch`]，独立缓存键），共享
+/// 引擎默认预算（5s）不受影响，同时运行的其他任务不受波及。
+///
+/// 每批算一次并发检查（对齐上游注释「每批算一次并发,批内书源自己发的
+/// 请求由 AnalyzeUrl 各自限流」——批内请求各自经 AnalyzeUrl/java.ajax
+/// 限流）。
+///
+/// 返回书源未保存的章节（保持原批次顺序），调用方据此回退普通单章抓取。
+/// 批量执行本身失败直接上抛 Err（调用方整批回退单章、保留已保存进度——
+/// 对齐上游 `CacheBook.runBatch` 的 catch 语义「批量下载失败,未完成章节
+/// 退回单章下载」）。不支持批量的书源行为与改动前完全一致（本入口根本
+/// 不会被调用；误调用返回 Err）。
+pub async fn webbook_content_batch(
+    deps: FetcherDeps,
+    source: &BookSource,
+    book: &Book,
+    chapters: &[WebChapter],
+    save_sink: legado_js::host_api::batch_content::BatchSaveSink,
+) -> LegadoResult<Vec<WebChapter>> {
+    if chapters.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !source.support_content_batch() {
+        return Err(LegadoError::Internal(
+            "书源未启用批量正文（contentBatch/maxBatchSize 未配置）".to_string(),
+        ));
+    }
+    // 同单章正文入口：确保全局变量桥已注册（replaceRegex 包裹与批量脚本
+    // 的 analyzer 链路依赖「JS 写、规则读」兜底）
+    ensure_global_variable_bridge();
+    deps.rate_limiter.acquire(source).await;
+
+    // baseUrl：对齐上游 setBaseUrl(tocUrl.ifBlank { bookSourceUrl })
+    let base_url = if book.toc_url.trim().is_empty() {
+        source.book_source_url.clone()
+    } else {
+        book.toc_url.clone()
+    };
+
+    // 批量章节标识 + JS 绑定 JSON（BookChapter camelCase 序列化，与单章路径同形）
+    let book_chapters: Vec<BookChapter> =
+        chapters.iter().map(web_chapter_to_book_chapter).collect();
+    let batch_chapters: Vec<legado_js::host_api::batch_content::BatchChapter> = book_chapters
+        .iter()
+        .map(|c| legado_js::host_api::batch_content::BatchChapter {
+            index: c.index,
+            url: c.url.clone(),
+            title: c.title.clone(),
+        })
+        .collect();
+
+    // save_sink + replaceRegex 包裹（对齐上游 applyContentReplace 时序：
+    // 先逐行 trim 拼接 → 替换；空判由 sink 侧返回 false，不计入已保存）
+    let effective_sink: legado_js::host_api::batch_content::BatchSaveSink = match source
+        .rule_content
+        .as_ref()
+        .and_then(|r| r.replace_regex.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(rule) => {
+            let rule = rule.to_string();
+            let source_url = source.book_source_url.clone();
+            let js_lib = source.js_lib.clone();
+            let base = base_url.clone();
+            Arc::new(
+                move |chapter: &legado_js::host_api::batch_content::BatchChapter, content: &str| {
+                    // [审查 B3] 替换规则基地址 = **章节地址的绝对形式**（对齐
+                    // 上游 BatchContentContext.applyContentReplace 的
+                    // setBaseUrl(chapter.getAbsoluteURL())），与单章路径（以章节
+                    // 地址为基）一致——此前误用书籍级地址（目录/书源 URL），
+                    // 依赖基地址的替换规则（如按相对地址发起请求）在批量时
+                    // 会得到与单章不同的结果。相对章节地址按书籍级基地址
+                    // 绝对化（同 BatchContentContext 候选索引口径）；章节地址
+                    // 为空时回退书籍级基地址。
+                    let chapter_base = {
+                        let trimmed = chapter.url.trim();
+                        if trimmed.is_empty() {
+                            base.clone()
+                        } else {
+                            let absolute = AnalyzeUrl::get_absolute_url(&base, trimmed);
+                            if absolute.is_empty() {
+                                base.clone()
+                            } else {
+                                absolute
+                            }
+                        }
+                    };
+                    let replaced = apply_content_replace_regex(
+                        content.to_string(),
+                        &rule,
+                        &chapter_base,
+                        &source_url,
+                        js_lib.as_deref(),
+                    )?;
+                    save_sink(chapter, &replaced)
+                },
+            )
+        }
+        None => save_sink,
+    };
+
+    let context = Arc::new(
+        legado_js::host_api::batch_content::BatchContentContext::new(
+            batch_chapters,
+            base_url.clone(),
+            effective_sink,
+        ),
+    );
+
+    // 执行（JS 源分支在前，同上游 isJsSource 优先）。
+    // [审查 B4] JS 源批量走专用放宽预算引擎（预算随章数放大，单次求值
+    // 口径）——不复用共享引擎（默认预算 5s，大章数批量必然超时），且
+    // 不影响同时运行的其他任务（独立缓存键）
+    let outcome =
+        if let Some(mut orchestrator) = build_js_orchestrator_batch(source, book_chapters.len())? {
+            let chapters_json = serde_json::to_string(&book_chapters)?;
+            let book_json = serde_json::to_string(book)?;
+            orchestrator.get_content_batch(&context, &chapters_json, &book_json)
+        } else {
+            #[cfg(feature = "quickjs")]
+            {
+                run_content_batch_rule(&deps, source, &context, &book_chapters, book, &base_url)
+            }
+            #[cfg(not(feature = "quickjs"))]
+            {
+                let _ = (&deps, &context, &book_chapters, book, base_url);
+                Err(LegadoError::JsEngine(
+                    "批量正文规则执行需要 QuickJS 引擎，请使用 --features quickjs 构建".to_string(),
+                ))
+            }
+        };
+    // 对齐上游 finally { batchContext.close() }：无论成败先关闭，再回缺失
+    context.close();
+    outcome?;
+    Ok(missing_web_chapters(&context, chapters))
+}
+
+/// 未保存章节映射回 WebChapter（保持原批次顺序，按 index 匹配）
+fn missing_web_chapters(
+    context: &legado_js::host_api::batch_content::BatchContentContext,
+    chapters: &[WebChapter],
+) -> Vec<WebChapter> {
+    let missing = context.missing_chapters();
+    chapters
+        .iter()
+        .filter(|c| missing.iter().any(|m| m.index == c.index))
+        .cloned()
+        .collect()
+}
+
+/// 常规源批量规则执行（对齐上游 `BookContent.analyzeContentBatch` 的规则
+/// 求值段，`BookContent.kt:303-322`）
+///
+/// 独立引擎（[`legado_js::executor::create_batch_eval_engine`]）：批量脚本
+/// 一次求值处理整批章节，预算随章节数放大（上游 Rhino 无超时，我方沙箱
+/// 必须有预算）；不进进程级引擎缓存（预算一次性）。绑定面经 prelude
+/// 注入（chapters/book/baseUrl/chapter/title/result），jsLib/setup 级联与
+/// 规则执行链路一致。
+#[cfg(feature = "quickjs")]
+fn run_content_batch_rule(
+    deps: &FetcherDeps,
+    source: &BookSource,
+    context: &Arc<legado_js::host_api::batch_content::BatchContentContext>,
+    book_chapters: &[BookChapter],
+    book: &Book,
+    base_url: &str,
+) -> LegadoResult<()> {
+    let content_batch = source
+        .rule_content
+        .as_ref()
+        .and_then(|r| r.content_batch.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    if content_batch.is_empty() {
+        return Err(LegadoError::Internal("书源未配置批量正文规则".to_string()));
+    }
+    // 拆分为 JavaScript 代码段（对齐 BookContent.kt:308-321 + JS_PATTERN）
+    let segments = split_content_batch_js(content_batch)?;
+
+    // 求值预算随批内章节数放大（**单次求值**口径，见 [`batch_eval_timeout`]）：
+    // 每章 30s、上限 600s；QuickJsEngine 每次 eval 重置预算，多段规则
+    // 每段各享同一预算
+    let timeout = batch_eval_timeout(book_chapters.len());
+    let engine = legado_js::executor::create_batch_eval_engine(
+        &source.book_source_url,
+        source.js_lib.as_deref(),
+        deps.setup_script_for(source).as_deref(),
+        timeout,
+    )
+    .map_err(LegadoError::JsEngine)?;
+
+    // 绑定面（对齐上游 AnalyzeRule.evalJS 批量调用的 bindings：
+    // chapters/book/baseUrl/chapter/title/result=chapters；java/cookie/cache
+    // 等宿主 API 引擎创建时已注册；source 上下文由 setup 脚本提供）
+    let chapters_json = serde_json::to_string(book_chapters)
+        .map_err(|e| LegadoError::Internal(format!("批量章节序列化失败: {e}")))?;
+    let book_json = serde_json::to_string(book)
+        .map_err(|e| LegadoError::Internal(format!("书籍序列化失败: {e}")))?;
+    let base_json = serde_json::to_string(base_url).unwrap_or_else(|_| "\"\"".to_string());
+    let prelude = format!(
+        "globalThis.chapters = {chapters_json};\
+         globalThis.book = {book_json};\
+         globalThis.baseUrl = {base_json};\
+         globalThis.result = globalThis.chapters;\
+         globalThis.chapter = globalThis.chapters[0];\
+         globalThis.title = globalThis.chapter.title;"
+    );
+
+    let context = Arc::clone(context);
+    let source_tag = source.book_source_url.clone();
+    legado_js::host_api::current_source::with_current_source_tag(&source_tag, || {
+        // 批量上下文 guard：eval 期间 java.cacheContent 经线程局部读取
+        // （guard Drop 保证 panic 展开也恢复，模式同 current_source）
+        let _guard = legado_js::host_api::batch_content::enter_batch_context(context);
+        for code in std::iter::once(prelude.as_str()).chain(segments.iter().map(|s| s.as_str())) {
+            legado_js::JsEngine::eval(&engine, code)
+                .map_err(|e| LegadoError::JsEngine(format!("批量正文规则执行失败: {e}")))?;
+        }
+        Ok(())
+    })
+}
+
+/// 拆分 contentBatch 规则为 JavaScript 代码段（对齐上游
+/// `BookContent.kt:308-321` + `AnalyzeRule.splitSourceRule` +
+/// `AppPattern.JS_PATTERN`（`<js>([\w\W]*?)</js>|@js:([\w\W]*)`，
+/// 大小写不敏感））：
+///
+/// 纯逻辑函数（quickjs 构建供规则执行使用；非 quickjs 构建仅测试可达，
+/// 故按 `cfg(any(quickjs, test))` 门控避免 dead_code）：
+///
+/// - 规则（trim 后）以 `<js>` 或 `@js:` 开头 → 按 JS_PATTERN 扫描切分；
+///   段间/段尾的非 JS 文本一律报错「批量正文规则只能包含 JavaScript」
+///   （上游对非 Js 模式段抛同款异常；`@webjs:` 段同属非 JS 文本，被该
+///   报错覆盖）；
+/// - 裸 JS（不以包裹开头）→ 单段原样求值（内部可含 `"<js>"` 字符串
+///   字面量，不解析——对齐上游注释 "Bare JS may itself contain a string
+///   such as '<js>'; do not parse its contents"）。
+#[cfg(any(feature = "quickjs", test))]
+fn split_content_batch_js(script: &str) -> LegadoResult<Vec<String>> {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return Err(LegadoError::Internal("书源未配置批量正文规则".to_string()));
+    }
+    // ASCII-only 小写化：索引与原串一一对应（"<js>"/"@js:"/"</js>" 均 ASCII；
+    // 非 ASCII 字符不受 to_ascii_lowercase 影响，不会错位）
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("<js>") || lower.starts_with("@js:")) {
+        // 裸 JS：单段原样
+        return Ok(vec![trimmed.to_string()]);
+    }
+    let mut segments: Vec<String> = Vec::new();
+    let mut pos = 0;
+    while let Some((start, end, inner_start, inner_end)) = find_next_js_match(&lower, pos) {
+        // 段间文本（trim 后非空 → 非 JS 段，上游 splitSourceRule 产
+        // Default 模式段 → 抛「批量正文规则只能包含 JavaScript」）
+        if !trimmed[pos..start].trim().is_empty() {
+            return Err(LegadoError::Internal(
+                "批量正文规则只能包含 JavaScript".to_string(),
+            ));
+        }
+        segments.push(trimmed[inner_start..inner_end].to_string());
+        pos = end;
+    }
+    if !trimmed[pos..].trim().is_empty() {
+        return Err(LegadoError::Internal(
+            "批量正文规则只能包含 JavaScript".to_string(),
+        ));
+    }
+    Ok(segments)
+}
+
+/// 在 `lower`（ASCII 小写化副本）中从 `from` 起找下一个 JS_PATTERN 匹配，
+/// 返回（匹配起点, 匹配终点, 内码起点, 内码终点）——内码按**原串**切片
+/// （大小写敏感内容）。
+///
+/// 对齐正则 `<js>([\w\W]*?)</js>|@js:([\w\W]*)` 的扫描语义：每个位置先试
+/// `<js>...</js>`（非贪婪，找其后最近的 `</js>`），再试 `@js:`（吞到串尾）；
+/// `<js>` 无闭合时该位置匹配失败，继续向后扫描。
+#[cfg(any(feature = "quickjs", test))]
+fn find_next_js_match(lower: &str, from: usize) -> Option<(usize, usize, usize, usize)> {
+    let mut scan = from;
+    while scan < lower.len() {
+        let open_js = lower[scan..].find("<js>").map(|i| scan + i);
+        let open_at = lower[scan..].find("@js:").map(|i| scan + i);
+        let earliest = match (open_js, open_at) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        if open_js == Some(earliest) {
+            // "<js>" 在最早位置：找其后最近的 "</js>"（非贪婪）
+            if let Some(close_rel) = lower[earliest + 4..].find("</js>") {
+                let inner_start = earliest + 4;
+                let inner_end = inner_start + close_rel;
+                return Some((earliest, inner_end + 5, inner_start, inner_end));
+            }
+            // 无闭合：该位置匹配失败，继续向后扫描
+            scan = earliest + 1;
+            continue;
+        }
+        // "@js:" 在最早位置：吞到串尾
+        return Some((earliest, lower.len(), earliest + 4, lower.len()));
+    }
+    None
 }
 
 // P2-9 ③ / P2-1：全局变量 store / 桥读取器 / flow scope 的进程级状态锁
@@ -12666,5 +13065,647 @@ mod tests {
         );
 
         drain_webview_subscribers();
+    }
+
+    // ─── 批量获取正文（对齐原版 WebBook.getContentBatchAwait /
+    // BookContent.analyzeContentBatch / JsSourceBook.getContentBatchAwait） ───
+
+    /// 批量测试章节夹具（WebChapter 无 Default，显式构造）
+    fn batch_web_chapter(index: i32, url: &str, title: &str) -> WebChapter {
+        WebChapter {
+            index,
+            title: title.to_string(),
+            url: url.to_string(),
+            is_vip: false,
+            is_volume: false,
+            is_pay: false,
+            tag: None,
+            variable: None,
+            word_count: None,
+        }
+    }
+
+    /// 记录 sink 日志：(index, content) 按保存顺序收集
+    fn batch_recording_log() -> Arc<Mutex<Vec<(i32, String)>>> {
+        Arc::new(Mutex::new(Vec::new()))
+    }
+
+    fn batch_sink(
+        log: Arc<Mutex<Vec<(i32, String)>>>,
+    ) -> legado_js::host_api::batch_content::BatchSaveSink {
+        Arc::new(
+            move |ch: &legado_js::host_api::batch_content::BatchChapter, content: &str| {
+                log.lock().unwrap().push((ch.index, content.to_string()));
+                Ok(true)
+            },
+        )
+    }
+
+    /// 支持批量的常规源夹具：contentBatch 规则 + maxBatchSize=3
+    fn batch_regular_source(content_batch: &str) -> BookSource {
+        BookSource {
+            book_source_url: "https://batch-regular.example.com".to_string(),
+            book_source_name: "批量常规源".to_string(),
+            rule_content: Some(ContentRule {
+                content_batch: Some(content_batch.to_string()),
+                max_batch_size: Some(3),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    // ── contentBatch 规则拆分（纯逻辑，两种构建档都跑） ──
+
+    #[test]
+    fn test_split_content_batch_js_bare_script_single_segment() {
+        // 裸 JS（不以 <js>/@js: 开头）→ 单段原样
+        let script = "var a = chapters;\njava.cacheContent(chapters[0], 'x');";
+        assert_eq!(
+            split_content_batch_js(script).unwrap(),
+            vec![script.to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_bare_may_contain_js_markers() {
+        // 裸 JS 内部可含 "<js>" 字符串字面量，不解析（对齐上游注释
+        // "Bare JS may itself contain a string such as '<js>'"）
+        let script = "var s = '<js>不是代码块</js>'; result = s;";
+        assert_eq!(
+            split_content_batch_js(script).unwrap(),
+            vec![script.to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_single_wrapped_block() {
+        assert_eq!(
+            split_content_batch_js("<js>var a = 1;</js>").unwrap(),
+            vec!["var a = 1;".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_multiple_blocks() {
+        let script = "<js>var a = 1;</js>\n<js>var b = 2;</js>";
+        assert_eq!(
+            split_content_batch_js(script).unwrap(),
+            vec!["var a = 1;".to_string(), "var b = 2;".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_at_js_to_end() {
+        // "@js:" 吞到串尾
+        assert_eq!(
+            split_content_batch_js("@js:var a = chapters.length;").unwrap(),
+            vec!["var a = chapters.length;".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_mixed_blocks_and_at_js() {
+        let script = "<js>var a = 1;</js>@js:var b = 2;";
+        assert_eq!(
+            split_content_batch_js(script).unwrap(),
+            vec!["var a = 1;".to_string(), "var b = 2;".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_case_insensitive_markers() {
+        // 标记大小写不敏感（JS_PATTERN CASE_INSENSITIVE），内码保持原样
+        assert_eq!(
+            split_content_batch_js("<JS>Var A = 1;</JS>").unwrap(),
+            vec!["Var A = 1;".to_string()]
+        );
+        assert_eq!(
+            split_content_batch_js("@JS:var b = 2;").unwrap(),
+            vec!["var b = 2;".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_inter_text_rejected() {
+        // 段间非 JS 文本（上游 Default 模式段 → 抛同款异常）
+        let err =
+            split_content_batch_js("<js>var a = 1;</js>普通文本<js>var b = 2;</js>").unwrap_err();
+        assert!(
+            err.to_string().contains("批量正文规则只能包含 JavaScript"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_tail_text_rejected() {
+        let err = split_content_batch_js("<js>var a = 1;</js>尾部文本").unwrap_err();
+        assert!(
+            err.to_string().contains("批量正文规则只能包含 JavaScript"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_unclosed_block_rejected() {
+        // "<js>" 无闭合：JS_PATTERN 该位置不匹配 → 整串成为非 JS 文本 → 报错
+        let err = split_content_batch_js("<js>var a = 1;").unwrap_err();
+        assert!(
+            err.to_string().contains("批量正文规则只能包含 JavaScript"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_split_content_batch_js_empty_rejected() {
+        let err = split_content_batch_js("   ").unwrap_err();
+        assert!(
+            err.to_string().contains("书源未配置批量正文规则"),
+            "{}",
+            err
+        );
+    }
+
+    // ── webbook_content_batch 入口（不支持批量的源：两种构建档都跑） ──
+
+    #[test]
+    fn test_webbook_content_batch_unsupported_source_errors() {
+        let chapters = vec![batch_web_chapter(0, "https://a.example/c0", "第一章")];
+
+        // 完全无批量配置
+        let source = BookSource {
+            book_source_url: "https://batch-none.example.com".to_string(),
+            ..Default::default()
+        };
+        let err = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(batch_recording_log()),
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("书源未启用批量正文"), "{}", err);
+
+        // maxBatchSize = 1 → 不支持（对齐 supportContentBatch >1 判定）
+        let mut source2 = batch_regular_source("var a = 1;");
+        source2.rule_content.as_mut().unwrap().max_batch_size = Some(1);
+        let err = block_on(webbook_content_batch(
+            test_deps(),
+            &source2,
+            &Book::default(),
+            &chapters,
+            batch_sink(batch_recording_log()),
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("书源未启用批量正文"), "{}", err);
+
+        // contentBatch 空白 → 常规源不支持
+        let mut source3 = batch_regular_source("var a = 1;");
+        source3.rule_content.as_mut().unwrap().content_batch = Some("  ".to_string());
+        let err = block_on(webbook_content_batch(
+            test_deps(),
+            &source3,
+            &Book::default(),
+            &chapters,
+            batch_sink(batch_recording_log()),
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("书源未启用批量正文"), "{}", err);
+    }
+
+    #[test]
+    fn test_webbook_content_batch_empty_chapters_short_circuits() {
+        // 空批次短路：不支持批量的源也直接返回空（不报错）
+        let source = BookSource::default();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &[],
+            batch_sink(batch_recording_log()),
+        ))
+        .unwrap();
+        assert!(missing.is_empty());
+    }
+
+    // ── webbook_content_batch 执行（需要 quickjs 档） ──
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_regular_source_saves_all() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // 常规源裸 JS 规则：chapters 绑定为 JS 数组（BookChapter camelCase），
+        // baseUrl = book.tocUrl；逐章经 java.cacheContent 保存
+        let source = batch_regular_source(
+            r#"var list = chapters;
+for (var i = 0; i < list.length; i++) {
+  java.cacheContent(list[i], '批量:' + list[i].title + '|' + baseUrl);
+}"#,
+        );
+        let book = Book {
+            name: "测试书".to_string(),
+            toc_url: "https://book.example.com/toc".to_string(),
+            ..Book::default()
+        };
+        let chapters = vec![
+            batch_web_chapter(0, "https://book.example.com/c0", "第一章"),
+            batch_web_chapter(1, "https://book.example.com/c1", "第二章"),
+            batch_web_chapter(2, "https://book.example.com/c2", "第三章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &book,
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "全部章节应已保存: {missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(saved.len(), 3, "应保存 3 章: {saved:?}");
+        assert_eq!(
+            saved[0],
+            (0, "批量:第一章|https://book.example.com/toc".to_string())
+        );
+        assert_eq!(
+            saved[1],
+            (1, "批量:第二章|https://book.example.com/toc".to_string())
+        );
+        assert_eq!(
+            saved[2],
+            (2, "批量:第三章|https://book.example.com/toc".to_string())
+        );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_missing_chapters_keep_order() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // 只保存偶数 index 章 → 缺失列表保持原批次顺序（调用方据此回退单章）
+        let source = batch_regular_source(
+            r#"var list = chapters;
+for (var i = 0; i < list.length; i++) {
+  if (list[i].index % 2 === 0) java.cacheContent(list[i], '批量' + list[i].index);
+}"#,
+        );
+        let chapters = vec![
+            batch_web_chapter(0, "https://book.example.com/c0", "第一章"),
+            batch_web_chapter(1, "https://book.example.com/c1", "第二章"),
+            batch_web_chapter(2, "https://book.example.com/c2", "第三章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert_eq!(missing.len(), 1, "应缺 1 章: {missing:?}");
+        assert_eq!(missing[0].index, 1, "缺失章应保持原批次顺序");
+        assert_eq!(missing[0].title, "第二章");
+        assert_eq!(missing[0].url, "https://book.example.com/c1");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_wrapped_js_segments_share_scope() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // <js> 包裹段：多段在同一引擎顺序求值（前段定义、后段使用）
+        let source = batch_regular_source(
+            "<js>var marker = '段标记';</js>\n<js>java.cacheContent(chapters[0], marker);</js>",
+        );
+        let chapters = vec![batch_web_chapter(
+            0,
+            "https://book.example.com/c0",
+            "第一章",
+        )];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(*saved, vec![(0, "段标记".to_string())]);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_js_source() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // JS 源：getContentBatch 函数（chapters/book 为 JSON 字符串，与
+        // getContent 同参数形态），经 java.cacheContent 保存
+        let mut source = BookSource {
+            book_source_url: "https://batch-js.example.com".to_string(),
+            book_source_name: "批量JS源".to_string(),
+            main_js: Some(
+                r#"function getContentBatch(chapters, book) {
+  var list = JSON.parse(chapters);
+  var b = JSON.parse(book);
+  for (var i = 0; i < list.length; i++) {
+    java.cacheContent(list[i], 'JS批量:' + list[i].title + ':' + b.name);
+  }
+}"#
+                .to_string(),
+            ),
+            ..Default::default()
+        };
+        source.rule_content = Some(ContentRule {
+            max_batch_size: Some(4),
+            ..Default::default()
+        });
+        let book = Book {
+            name: "JS批量书".to_string(),
+            ..Book::default()
+        };
+        let chapters = vec![
+            batch_web_chapter(0, "https://js.example/c0", "第一章"),
+            batch_web_chapter(1, "https://js.example/c1", "第二章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &book,
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(saved[0], (0, "JS批量:第一章:JS批量书".to_string()));
+        assert_eq!(saved[1], (1, "JS批量:第二章:JS批量书".to_string()));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_replace_regex_wraps_sink() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // replaceRegex 包裹 sink：先逐行 trim 拼接 → 替换 → 再落保存
+        // （对齐上游 applyContentReplace 时序；##模式## 纯替换规则形态）
+        let mut source = batch_regular_source(
+            r#"var list = chapters;
+for (var i = 0; i < list.length; i++) {
+  java.cacheContent(list[i], '批量:' + list[i].index);
+}"#,
+        );
+        source.rule_content.as_mut().unwrap().replace_regex = Some("##批量##X".to_string());
+        let chapters = vec![
+            batch_web_chapter(0, "https://book.example.com/c0", "第一章"),
+            batch_web_chapter(1, "https://book.example.com/c1", "第二章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(saved[0], (0, "X:0".to_string()), "replaceRegex 应生效");
+        assert_eq!(saved[1], (1, "X:1".to_string()));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_base_url_falls_back_to_source_url() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // book.tocUrl 空白 → baseUrl 回落书源地址（对齐上游
+        // setBaseUrl(tocUrl.ifBlank { bookSourceUrl })）
+        let source = batch_regular_source("java.cacheContent(chapters[0], baseUrl);");
+        let chapters = vec![batch_web_chapter(
+            0,
+            "https://batch-regular.example.com/c0",
+            "第一章",
+        )];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(), // toc_url 空
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(
+            *saved,
+            vec![(0, "https://batch-regular.example.com".to_string())]
+        );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_js_error_propagates_keeps_progress() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // 保存第 1 章后抛异常 → Err 上抛（调用方整批回退单章、保留已保存
+        // 进度——对齐上游 runBatch catch 语义）
+        let source = batch_regular_source(
+            "java.cacheContent(chapters[0], '第一章');\nthrow new Error('批量失败');",
+        );
+        let chapters = vec![
+            batch_web_chapter(0, "https://book.example.com/c0", "第一章"),
+            batch_web_chapter(1, "https://book.example.com/c1", "第二章"),
+        ];
+        let log = batch_recording_log();
+        let err = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("批量正文规则执行失败"), "{}", err);
+        // 异常前已保存的进度保留在 sink（未保存章由调用方回退单章抓取）
+        let saved = log.lock().unwrap();
+        assert_eq!(*saved, vec![(0, "第一章".to_string())]);
+    }
+
+    /// [审查 B4] 批量求值预算公式：每章 30s、上限 600s（**单次求值**口径，
+    /// 非整批总时长）；两类书源（规则源独立批量引擎 / JS 源批量专用引擎）
+    /// 同用本预算
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_eval_timeout_formula() {
+        assert_eq!(batch_eval_timeout(1).as_secs(), 30);
+        assert_eq!(batch_eval_timeout(2).as_secs(), 60);
+        assert_eq!(batch_eval_timeout(19).as_secs(), 570);
+        assert_eq!(batch_eval_timeout(20).as_secs(), 600);
+        assert_eq!(batch_eval_timeout(50).as_secs(), 600);
+        assert_eq!(batch_eval_timeout(1000).as_secs(), 600);
+    }
+
+    /// [审查 B3] 替换规则基地址 = **章节地址的绝对形式**（对齐上游
+    /// `BatchContentContext.applyContentReplace` 的
+    /// `setBaseUrl(chapter.getAbsoluteURL())`），与单章路径（以章节地址为基）
+    /// 一致：依赖基地址的替换规则（`<js>` 读 baseUrl）批量与单章得到相同
+    /// 结果。相对章节地址按书籍级基地址绝对化（对齐 getAbsoluteURL 口径）；
+    /// 旧实现误用书籍级地址（目录/书源 URL）作基地址
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_replace_regex_base_is_chapter_url() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        let mut source = batch_regular_source(
+            r#"var list = chapters;
+for (var i = 0; i < list.length; i++) {
+  java.cacheContent(list[i], 'X');
+}"#,
+        );
+        // 依赖基地址的替换规则：<js> 读 baseUrl（parser 注入 analyzer 基地址）
+        let rule = "<js>'B=' + baseUrl</js>";
+        source.rule_content.as_mut().unwrap().replace_regex = Some(rule.to_string());
+        // 书籍级地址（目录地址）——与章节地址不同，用于区分新旧实现
+        let book = Book {
+            toc_url: "https://book.example.com/toc".to_string(),
+            ..Default::default()
+        };
+        // ch0 绝对地址（目录解析后的常态形态）：批量应与单章路径一致
+        // （单章以 chapter.url 为基）；ch1 相对地址：按书籍级基地址绝对化
+        let chapters = vec![
+            batch_web_chapter(0, "https://book.example.com/c0", "第一章"),
+            batch_web_chapter(1, "/c1", "第二章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &book,
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+
+        // 期望值 = 以单章路径调用形态（章节地址为基地址）直接调用
+        // apply_content_replace_regex 的结果
+        let expected0 = apply_content_replace_regex(
+            "X".to_string(),
+            rule,
+            "https://book.example.com/c0",
+            &source.book_source_url,
+            None,
+        )
+        .unwrap();
+        let expected1 = apply_content_replace_regex(
+            "X".to_string(),
+            rule,
+            "https://book.example.com/c1",
+            &source.book_source_url,
+            None,
+        )
+        .unwrap();
+        assert_eq!(expected0, "B=https://book.example.com/c0");
+        assert_eq!(expected1, "B=https://book.example.com/c1");
+
+        let saved = log.lock().unwrap();
+        assert_eq!(
+            saved[0],
+            (0, expected0),
+            "批量替换结果应与单章路径一致（章节地址为基地址）"
+        );
+        assert_eq!(
+            saved[1],
+            (1, expected1),
+            "相对章节地址应按书籍级基地址绝对化（对齐 getAbsoluteURL）"
+        );
+        assert_ne!(
+            saved[0].1, "B=https://book.example.com/toc",
+            "旧实现误用书籍级地址（目录地址）作替换规则基地址"
+        );
+    }
+
+    /// [审查 B4] JS 源批量走放宽预算专用引擎：脚本忙等 6 秒——远超共享
+    /// 引擎默认预算（5s，旧实现复用共享引擎必然超时、整段回退逐章下载），
+    /// 低于放宽预算（2 章 × 30s = 60s）→ 批量正常完成。专用引擎独立缓存键，
+    /// 不影响共享条目（隔离性见 legado-js `source_engine` 的同主题测试）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_webbook_content_batch_js_source_relaxed_timeout_allows_long_script() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        let mut source = BookSource {
+            book_source_url: "https://batch-js-timeout.example.com".to_string(),
+            book_source_name: "批量JS源-放宽预算".to_string(),
+            main_js: Some(
+                r#"function getContentBatch(chapters, book) {
+  var list = JSON.parse(chapters);
+  // 忙等 6 秒：高于共享引擎默认预算（5s）——旧实现（共享引擎）必超时；
+  // 放宽预算（每章 30s × 2 章 = 60s，单次求值口径）应通过
+  var t0 = Date.now();
+  while (Date.now() - t0 < 6000) {}
+  for (var i = 0; i < list.length; i++) {
+    java.cacheContent(list[i], 'JS批量' + list[i].index);
+  }
+}"#
+                .to_string(),
+            ),
+            ..Default::default()
+        };
+        source.rule_content = Some(ContentRule {
+            max_batch_size: Some(2),
+            ..Default::default()
+        });
+        let chapters = vec![
+            batch_web_chapter(0, "https://batch-js-timeout.example.com/c0", "第一章"),
+            batch_web_chapter(1, "https://batch-js-timeout.example.com/c1", "第二章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(
+            *saved,
+            vec![(0, "JS批量0".to_string()), (1, "JS批量1".to_string())],
+            "6 秒脚本应在放宽预算（每章 30s）内完成，而非共享引擎默认预算下超时"
+        );
     }
 }

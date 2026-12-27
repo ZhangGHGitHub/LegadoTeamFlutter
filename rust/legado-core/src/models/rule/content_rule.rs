@@ -37,13 +37,17 @@ pub struct ContentRule {
     /// 批量正文规则，支持 JS（对齐原版 `ContentRule.contentBatch: String?`）
     ///
     /// 批28：原版用于正文批量下载（`BookContent.analyzeContentBatch`），
-    /// 本批只做字段往返保真（导入/导出/备份/编辑保存不丢），下载功能不实现。
+    /// 当时只做字段往返保真（导入/导出/备份/编辑保存不丢）；第二梯队
+    /// 第一批项 9 已实现批量执行（`legado_fetcher::web_book::
+    /// webbook_content_batch`，规则只允许 JavaScript）。
     #[serde(skip_serializing_if = "Option::is_none", rename = "contentBatch")]
     pub content_batch: Option<String>,
     /// 最大批量数量（对齐原版 `ContentRule.maxBatchSize: Int?`）
     ///
     /// 默认 `None` 表示不支持批量；原版 `BookSource.contentBatchSize()` 把
-    /// 有效值收敛到 1..=50（`MAX_CONTENT_BATCH_SIZE`），本批仅保真存储、不做行为。
+    /// 有效值收敛到 1..=50（`MAX_CONTENT_BATCH_SIZE`），判定与收敛见
+    /// `BookSource::support_content_batch` / `content_batch_size`
+    /// （第二梯队第一批项 9 已实现行为）。
     /// 批28b：兼容显式 null、JSON 数字与数字字符串（Gson 容忍 `"20"`），
     /// 避免单条源字段类型不标准击穿 `import_sources` 整批解析。
     #[serde(

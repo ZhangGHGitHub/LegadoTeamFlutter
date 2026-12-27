@@ -7187,4 +7187,13 @@ class AppStrings {
   static String groupAddFailed(String error) => _locale == 'zh'
       ? '添加分组失败：$error'
       : 'Failed to add the group: $error';
+
+  // ----- [P2-6 目录分卷折叠 | 2026-12-27] 卷管理菜单文案（键名与文案对齐
+  // 参考版 values-zh-rCN strings.xml：volume_management「卷管理」、
+  // expand_volume「展开所有卷」、coll_volume「折叠所有卷」；卷行折叠箭头的
+  // a11y 描述复用既有 expandLabel「展开」/collapseLabel「收起」，对齐参考版
+  // CollapsibleHeader contentDescription expand/collapse） -----
+  static String get volumeManagement => _get('卷管理', 'Volume Management');
+  static String get expandAllVolumes => _get('展开所有卷', 'Expand All Volumes');
+  static String get collapseAllVolumes => _get('折叠所有卷', 'Collapse All Volumes');
 }

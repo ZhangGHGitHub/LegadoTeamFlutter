@@ -312,10 +312,11 @@ void main() {
     await tester.pumpWidget(wrap(TocScreen(book: makeBook(dur: 2))));
     await settleInitial(tester);
 
-    // 卷标题行走 _buildVolumeRow（Container），无任何状态图标
+    // 卷标题行走 _buildVolumeRow（[P2-6] 起为可点击折叠的 ListTile），
+    // 无任何状态图标（仅折叠箭头 expand_more）
     final volumeRow = find.ancestor(
       of: find.text('第一卷'),
-      matching: find.byType(Container),
+      matching: find.byType(ListTile),
     );
     expect(
       find.descendant(of: volumeRow, matching: find.byIcon(Icons.check_circle)),

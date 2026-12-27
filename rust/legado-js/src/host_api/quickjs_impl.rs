@@ -35,7 +35,7 @@ use crate::host_api::coerce::{
 use legado_core::LegadoError;
 
 use crate::host_api::{
-    archive_utils, asymmetric_crypto, cache_store, capability_ledger, chinese_utils,
+    archive_utils, asymmetric_crypto, batch_content, cache_store, capability_ledger, chinese_utils,
     concurrency_api, config_api, cookie_store, crypto_api, encoding, file_utils, font_api,
     fs_policy::FsPolicy, html_format, html_parse, json_utils, message_digest, misc_api, network,
     platform, regex_utils, register::mount_dual, string_utils, symmetric_crypto, time_utils,
@@ -240,6 +240,12 @@ pub fn register_all_apis<'js>(
     .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
     java.set("reportUnknownSymbol", report_unknown_symbol)
         .map_err(|e| LegadoError::JsEngine(e.to_string()))?;
+
+    // 批量正文 java.cacheContent（对齐上游 JsExtensions.cacheContent）：
+    // 仅挂 java 命名空间（上游调用形态 `java.cacheContent(...)`，Rhino
+    // JsExtensions 方法不挂裸全局）；仅在批量正文上下文绑定期间可用，
+    // 批量外调用抛错。须在 set("java", java) 移动 java 之前挂载。
+    batch_content::register_cache_content_api(ctx, &java)?;
 
     // 将 java 命名空间对象注册到全局
     globals

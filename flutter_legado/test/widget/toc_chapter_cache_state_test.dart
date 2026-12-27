@@ -250,10 +250,11 @@ void main() {
       ),
       findsNothing,
     );
-    // 卷标题行（Container，非章节行 ListTile）无状态图标（原版 ivChecked.gone）
+    // 卷标题行（[P2-6] 起为可点击折叠的 ListTile，尾部仅折叠箭头）
+    // 无状态图标（原版 ivChecked.gone）
     final volumeRow = find.ancestor(
       of: find.text('第一卷'),
-      matching: find.byType(Container),
+      matching: find.byType(ListTile),
     );
     expect(
       find.descendant(

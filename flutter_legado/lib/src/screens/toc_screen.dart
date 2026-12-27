@@ -118,6 +118,19 @@ class _TocScreenState extends ConsumerState<TocScreen>
   /// 当前搜索关键词（防抖后生效，三 Tab 共用，对齐原版 viewModel.searchKey）
   String _searchKey = '';
 
+  /// [P2-6] 目录分卷折叠状态（对齐参考版 TocViewModel.kt:272-273
+  /// `_collapsedVolumes`）：被折叠卷的章节 index 集合，**纯内存态、不持久化**
+  /// ——离开目录页/重启应用即失（参考版 ViewModel 随 Activity 销毁、切换书籍
+  /// 时清空 :665-668；我方目录页每书一实例，语义等价）。卷标题行始终可见，
+  /// 折叠卷内章节经 [_filterCollapsedVolumes] 隐藏；搜索态不应用折叠过滤
+  /// （参考版 filterData :590）。
+  ///
+  /// 注：`readConfig.tocExpanded` 键（原版每书默认展开设置，Book.kt:503）
+  /// 维持「必须保留的未建模键」现状不被消费——Rust 类型化 ReadConfig 未建模
+  /// 该键，DB→Dart 解析即丢弃（book_repository.rs:1097-1098），Dart 侧无从
+  /// 读取；参考版同样不消费该键（默认全展开），本实现与参考版一致。
+  Set<int> _collapsedVolumes = <int>{};
+
   /// 加载字数开关（本地持久化，对齐原版 AppConfig.tocCountWords）
   bool _loadWordCount = true;
 
@@ -635,6 +648,15 @@ class _TocScreenState extends ConsumerState<TocScreen>
       entries = entries
           .where((e) => e.value.title.toLowerCase().contains(query))
           .toList();
+    } else {
+      // [P2-6] 分卷折叠过滤（对齐参考版 filterData TocViewModel.kt:590：
+      // 搜索态不折叠、仅常态应用 filterCollapsedToc）。过滤在**反转之前**、
+      // 按数据顺序进行：倒序显示时隐藏的是**被折叠卷自己的章节**——我方目录
+      // 为扁平结构、反转是纯列表反转（卷行与其章节可能分离），须按数据顺序
+      // 过滤才能把章节正确归属到其所在的卷。参考版则先反转、再在反转后的
+      // 列表上过滤，倒序场景下隐藏的是展示序中跟随卷行之后的章节，即
+      // **另一卷的章节**（参考版自身缺陷），我方有意不照搬。
+      entries = _filterCollapsedVolumes(entries);
     }
     // ① 数据反转（ReadConfig.reverseToc）
     if (_book.readConfig?.reverseToc ?? false) {
@@ -645,6 +667,52 @@ class _TocScreenState extends ConsumerState<TocScreen>
       entries = entries.reversed.toList();
     }
     return entries;
+  }
+
+  /// [P2-6] 分卷折叠过滤：移植参考版 `TocHierarchy.filterCollapsedToc`
+  /// 场景①（扁平分卷目录，TocHierarchy.kt:18-32）——卷标题行始终可见并
+  /// 更新折叠状态；被折叠卷之后、下一卷标题行之前的非卷章节隐藏。
+  /// 我方无 `tocLevel`（多层级折叠为参考版独有扩展、且需 Rust 模型变更，
+  /// 不在本次范围），目录恒为扁平结构 → 恒走场景①。
+  ///
+  /// 与参考版的差异：参考版对当前阅读章所在卷无强制展开保护（原版有，
+  /// TocListState.kt:75-85 currentPath），按任务口径以参考版为准、不加保护
+  /// ——折叠当前章所在卷后该章行随卷隐藏（「定位至当前阅读」因此无目标时
+  /// 静默不滚动，对齐参考版 TocScreen.kt:302-312 indexOfFirst==-1 行为）。
+  List<MapEntry<int, BookChapter>> _filterCollapsedVolumes(
+    List<MapEntry<int, BookChapter>> entries,
+  ) {
+    if (_collapsedVolumes.isEmpty) return entries;
+    final result = <MapEntry<int, BookChapter>>[];
+    var collapsed = false;
+    for (final entry in entries) {
+      final chapter = entry.value;
+      if (chapter.isVolume) {
+        // 卷标题行始终显示，并更新折叠状态
+        result.add(entry);
+        collapsed = _collapsedVolumes.contains(chapter.index);
+      } else if (!collapsed) {
+        // 非卷章节仅未被折叠时显示
+        result.add(entry);
+      }
+    }
+    return result;
+  }
+
+  /// [P2-6] 全部卷的章节 index 集合（对齐参考版 collapseAllVolumes
+  /// TocViewModel.kt:773-779：取全量章节中 isVolume 项的 index 集合）
+  Set<int> get _volumeIndices =>
+      _chapters.where((c) => c.isVolume).map((c) => c.index).toSet();
+
+  /// [P2-6] 切换单卷折叠/展开（对齐参考版 toggleVolume TocViewModel.kt:763-767：
+  /// 已折叠则展开、否则折叠；卷行整行可点，TocScreen.kt:773-792
+  /// CollapsibleHeader 卡片 onClick=onToggle）
+  void _toggleVolume(int volumeIndex) {
+    setState(() {
+      final next = Set<int>.of(_collapsedVolumes);
+      if (!next.remove(volumeIndex)) next.add(volumeIndex);
+      _collapsedVolumes = next;
+    });
   }
 
   /// 滚动定位到指定章节 index（按展示列表位置 * 行高估算偏移）
@@ -860,6 +928,16 @@ class _TocScreenState extends ConsumerState<TocScreen>
         );
         // [批31b P3-5] 同 reverseToc：切换后重新定位当前章
         _scheduleScrollToCurrentChapter();
+        break;
+      case 'expandAllVolumes':
+        // [P2-6] 展开所有卷（对齐参考版 TocViewModel.expandAllVolumes
+        // :769-771：清空折叠集合；内存态不落库，参考版无每书持久化）
+        setState(() => _collapsedVolumes = <int>{});
+        break;
+      case 'collapseAllVolumes':
+        // [P2-6] 折叠所有卷（对齐参考版 TocViewModel.collapseAllVolumes
+        // :773-779：取全量章节 isVolume 项 index 集合）
+        setState(() => _collapsedVolumes = _volumeIndices);
         break;
       case 'useReplace':
         // 接 ReadConfig.useReplaceRule 字段经 BookApi 更新（对齐原版 menu_use_replace）
@@ -1146,6 +1224,26 @@ class _TocScreenState extends ConsumerState<TocScreen>
             tooltip: _searching ? AppStrings.closeSearch : AppStrings.search,
             onPressed: _toggleSearch,
           ),
+          // [P2-6] 卷管理入口（对齐参考版 TocScreen.kt:558-609：仅目录 Tab
+          // 且存在卷时显示，下拉菜单「展开所有卷/折叠所有卷」，图标
+          // FormatListBulleted）。参考版菜单第三段「快速跳转各卷」属导航
+          // 能力、与折叠无关，不在本次范围。
+          if (_tabController.index == 0 && _chapters.any((c) => c.isVolume))
+            PopupMenuButton<String>(
+              tooltip: AppStrings.volumeManagement,
+              icon: const Icon(Symbols.format_list_bulleted_rounded),
+              onSelected: _handleMenu,
+              itemBuilder: (_) => [
+                PopupMenuItem<String>(
+                  value: 'expandAllVolumes',
+                  child: Text(AppStrings.expandAllVolumes),
+                ),
+                PopupMenuItem<String>(
+                  value: 'collapseAllVolumes',
+                  child: Text(AppStrings.collapseAllVolumes),
+                ),
+              ],
+            ),
           PopupMenuButton<String>(
             tooltip: AppStrings.moreActions,
             onSelected: _handleMenu,
@@ -1378,19 +1476,41 @@ class _TocScreenState extends ConsumerState<TocScreen>
     );
   }
 
-  /// 卷行：不可点、加粗 + 背景区分（对齐原版 item_chapter_group 样式语义）
+  /// 卷行：加粗 + 背景区分（保留原版 item_chapter_group 样式语义）；
+  /// [P2-6] 整行可点击切换折叠/展开 + 尾部箭头指示——对齐参考版
+  /// TocScreen.kt:773-792（CollapsibleHeader 卡片整体 onClick=onToggle，
+  /// CollapsibleHeader.kt:42-49）+ CollapsibleHeader.kt:87-103（ExpandMore
+  /// 箭头：折叠=0°/展开=180° 旋转动画、tint=primary、contentDescription=
+  /// 展开/折叠）；原版同为整行可点 + 行尾箭头（ChapterListAdapter.kt:250-259、
+  /// 298-304）。参考版不对当前阅读章所在卷做强制展开保护（原版有，
+  /// TocListState.kt:75-85），按参考版实现不加保护。
   Widget _buildVolumeRow(BuildContext context, BookChapter chapter) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      color: cs.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      alignment: Alignment.centerLeft,
-      child: Text(
+    final collapsed = _collapsedVolumes.contains(chapter.index);
+    return ListTile(
+      dense: true,
+      tileColor: cs.surfaceContainerHighest,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+      title: Text(
         chapter.title,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontWeight: FontWeight.w700, color: cs.onSurface),
       ),
+      trailing: AnimatedRotation(
+        turns: collapsed ? 0 : 0.5,
+        duration: const Duration(milliseconds: 200),
+        child: Icon(
+          Icons.expand_more,
+          size: 24,
+          color: cs.primary,
+          // 参考版 contentDescription：折叠态→「展开」/展开态→「折叠」
+          semanticLabel: collapsed
+              ? AppStrings.expandLabel
+              : AppStrings.collapseLabel,
+        ),
+      ),
+      onTap: () => _toggleVolume(chapter.index),
     );
   }
 

@@ -167,11 +167,51 @@ pub struct BookSource {
 }
 
 impl BookSource {
+    /// 批量正文每批章节数上限（对齐原版 `BookSource.kt:303`
+    /// `const val MAX_CONTENT_BATCH_SIZE = 50`）
+    pub const MAX_CONTENT_BATCH_SIZE: i32 = 50;
+
     /// 判断是否为 JS 书源（mainJs 非空）
     ///
     /// 参考 Kotlin `BookSource.kt:238`: `fun isJsSource(): Boolean = !mainJs.isNullOrBlank()`
     pub fn is_js_source(&self) -> bool {
         self.main_js.as_ref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// 是否支持批量下载正文（对齐原版 `BookSource.kt:244-248` `supportContentBatch()`）
+    ///
+    /// 常规源需要配置批量规则（`ruleContent.contentBatch` 非空）和大于 1 的
+    /// 最大批量数量（`ruleContent.maxBatchSize`）；JS 源的批量规则是
+    /// `getContentBatch` 函数（由 `JsSourceConfig` 校验配对并回填
+    /// `ruleContent.maxBatchSize`），只看 `maxBatchSize`。
+    pub fn support_content_batch(&self) -> bool {
+        let rule = match &self.rule_content {
+            Some(rule) => rule,
+            None => return false,
+        };
+        if rule.max_batch_size.unwrap_or(0) <= 1 {
+            return false;
+        }
+        self.is_js_source()
+            || rule
+                .content_batch
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// 每批下载的章节数，未配置或不支持批量时返回 1
+    ///
+    /// 对齐原版 `BookSource.kt:254-258` `contentBatchSize()`：有效值收敛到
+    /// `1..=MAX_CONTENT_BATCH_SIZE`。
+    pub fn content_batch_size(&self) -> i32 {
+        if !self.support_content_batch() {
+            return 1;
+        }
+        self.rule_content
+            .as_ref()
+            .and_then(|r| r.max_batch_size)
+            .unwrap_or(1)
+            .clamp(1, Self::MAX_CONTENT_BATCH_SIZE)
     }
 
     /// 检验内容指纹：忽略排序/时间/列表开关等「不影响规则」的字段
@@ -501,5 +541,78 @@ mod tests {
             restored.check_content(),
             "JSON 往返后指纹必须一致（startBookSourceCheck 的版本校验依赖）"
         );
+    }
+
+    // ─── 批量正文判定（对齐原版 BookSource.supportContentBatch/contentBatchSize） ───
+
+    fn batch_source(content_batch: Option<&str>, max_batch_size: Option<i32>) -> BookSource {
+        BookSource {
+            rule_content: Some(ContentRule {
+                content_batch: content_batch.map(str::to_string),
+                max_batch_size,
+                ..ContentRule::default()
+            }),
+            ..BookSource::default()
+        }
+    }
+
+    #[test]
+    fn test_support_content_batch_regular_source() {
+        // 常规源：批量规则非空 + maxBatchSize > 1 → 支持
+        let source = batch_source(Some("chapters.forEach(...)"), Some(20));
+        assert!(source.support_content_batch());
+        assert_eq!(source.content_batch_size(), 20);
+
+        // 批量规则为空/空白 → 不支持（常规源必须有 contentBatch）
+        let no_rule = batch_source(None, Some(20));
+        assert!(!no_rule.support_content_batch());
+        assert_eq!(no_rule.content_batch_size(), 1);
+        let blank_rule = batch_source(Some("   "), Some(20));
+        assert!(!blank_rule.support_content_batch());
+
+        // maxBatchSize 缺省 / ≤1 → 不支持
+        let no_size = batch_source(Some("js"), None);
+        assert!(!no_size.support_content_batch());
+        let size_one = batch_source(Some("js"), Some(1));
+        assert!(!size_one.support_content_batch());
+        let size_zero = batch_source(Some("js"), Some(0));
+        assert!(!size_zero.support_content_batch());
+
+        // ruleContent 整体缺失 → 不支持（对齐原版 `ruleContent ?: return false`）
+        let no_rule_content = BookSource::default();
+        assert!(!no_rule_content.support_content_batch());
+        assert_eq!(no_rule_content.content_batch_size(), 1);
+    }
+
+    #[test]
+    fn test_support_content_batch_js_source() {
+        // JS 源：批量规则是 getContentBatch 函数，只看 maxBatchSize
+        let mut source = batch_source(None, Some(10));
+        source.main_js = Some("function getContentBatch(chapters) {}".to_string());
+        assert!(source.is_js_source());
+        assert!(source.support_content_batch());
+        assert_eq!(source.content_batch_size(), 10);
+
+        // JS 源但 maxBatchSize 缺省/≤1 → 不支持
+        let no_size = {
+            let mut s = batch_source(None, None);
+            s.main_js = Some("function search() {}".to_string());
+            s
+        };
+        assert!(!no_size.support_content_batch());
+        assert_eq!(no_size.content_batch_size(), 1);
+    }
+
+    #[test]
+    fn test_content_batch_size_clamped_to_max() {
+        // 上限收敛：maxBatchSize 超过 50 → 收敛到 MAX_CONTENT_BATCH_SIZE
+        let source = batch_source(Some("js"), Some(999));
+        assert_eq!(
+            source.content_batch_size(),
+            BookSource::MAX_CONTENT_BATCH_SIZE
+        );
+        // 恰为上限 → 原值
+        let exact = batch_source(Some("js"), Some(50));
+        assert_eq!(exact.content_batch_size(), 50);
     }
 }

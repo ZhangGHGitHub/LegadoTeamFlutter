@@ -134,7 +134,8 @@
 //! - `≡检测到重定向(<code>)`：只拿得到最终 URL。
 //!
 //! 发现页调试（书源 `::`）同样无 Rust 发现规则引擎，显式说明后结束。
-//! `/searchBook` 原版路径本批未挂载（我方 `/ws/search` 保留）。
+//! `/searchBook` 原版路径已于批2 T2-8 挂载（[`super::book_search_ws`]，
+//! 协议见该模块文档）；我方自研 `/ws/search` 保留不动。
 //! 另：原版书源校验（`Debug.isChecking`）期间拒绝新调试（`tryAcquireCallback`
 //! 返回 false）；Rust server 无该状态机，单槽仅覆盖 WS 调试连接本身。
 //! JS 书源搜索结果若带 `tocUrl`，原版会跳过详情页；Rust `WebSearchResult`
@@ -168,23 +169,28 @@ use crate::handlers::web_book::server_deps;
 use crate::legacy::source_api::{load_js_source_api_config, JsSourceApiConfig};
 use crate::state::AppState;
 
+use super::book_search_ws;
+
 // ─── 原版常量 ───────────────────────────────────────────────────────────────
 
 /// 原版 `JS_SOURCE_WEBSOCKET_PROTOCOL`（`BookSourceController.kt:25`）
-const LEGADO_WS_PROTOCOL: &str = "legado";
+pub(crate) const LEGADO_WS_PROTOCOL: &str = "legado";
 /// 原版 `JS_SOURCE_WEBSOCKET_PROTOCOL_PREFIX`（`BookSourceController.kt:26`）
 const LEGADO_WS_TOKEN_PREFIX: &str = "legado.token.";
-/// 原版 `AUTH_TIMEOUT_MILLIS = 10_000L`（`BookSourceDebugWebSocket.kt:177`）
-const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-/// 原版心跳间隔 `delay(30_000)`（`BookSourceDebugWebSocket.kt:46`）
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// 原版 `AUTH_TIMEOUT_MILLIS = 10_000L`（`BookSourceDebugWebSocket.kt:177`；
+/// `/searchBook` 同值 `BookSearchWebSocket.kt:139`）
+pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// 原版心跳间隔 `delay(30_000)`（`BookSourceDebugWebSocket.kt:46`；
+/// `/searchBook` 同值 `BookSearchWebSocket.kt:49-59`）
+pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// 原版关闭原因
 const CLOSE_REASON_FINISH: &str = "调试结束";
 const CLOSE_REASON_AUTH_TIMEOUT: &str = "认证超时";
-const CLOSE_REASON_BAD_AUTH: &str = "认证数据格式错误";
+pub(crate) const CLOSE_REASON_BAD_AUTH: &str = "认证数据格式错误";
 const CLOSE_REASON_DEBUG_FAILED: &str = "调试失败";
-/// 原版 `R.string.cannot_empty` 中文值（`values-zh/strings.xml:738`）
-const MSG_CANNOT_EMPTY: &str = "输入不能为空";
+/// 原版 `R.string.cannot_empty` 中文值（`values-zh/strings.xml:738`；
+/// `/searchBook` 空 key 分支同款文案，`BookSearchWebSocket.kt:83`）
+pub(crate) const MSG_CANNOT_EMPTY: &str = "输入不能为空";
 /// 调试通道占用（`BookSourceDebugWebSocket.kt:104`）
 pub(crate) const MSG_DEBUG_BUSY: &str = "调试通道占用中，请稍后重试";
 /// 原版 RSS 调试 WS 丢弃的状态码（响应体行，`RssSourceDebugWebSocket.kt:24`）
@@ -197,9 +203,9 @@ pub(crate) const MSG_DEBUG_BUSY: &str = "调试通道占用中，请稍后重试
 const RSS_NOT_PRINT_STATES: [i32; 4] = [10, 20, 30, 40];
 
 /// WebSocket 关闭码（对齐 `NanoWSD.WebSocketFrame.CloseCode`）
-const CLOSE_NORMAL: u16 = 1000;
-const CLOSE_POLICY_VIOLATION: u16 = 1008;
-const CLOSE_INTERNAL_ERROR: u16 = 1011;
+pub(crate) const CLOSE_NORMAL: u16 = 1000;
+pub(crate) const CLOSE_POLICY_VIOLATION: u16 = 1008;
+pub(crate) const CLOSE_INTERNAL_ERROR: u16 = 1011;
 
 // ─── 调试全局单槽（对齐 Debug.callback 单例语义）────────────────────────────
 
@@ -292,7 +298,7 @@ fn js_source_websocket_protocol(token: Option<&str>) -> Option<String> {
 ///
 /// - `required=false`：首项为 `legado` 即通过；
 /// - `required=true`：必须恰为两项，首项 `legado`，次项与期望令牌常量时间相等。
-fn validate_websocket_protocol(headers: &HeaderMap, config: &JsSourceApiConfig) -> bool {
+pub(crate) fn validate_websocket_protocol(headers: &HeaderMap, config: &JsSourceApiConfig) -> bool {
     let Some(raw) = websocket_protocol_header(headers) else {
         return false;
     };
@@ -310,7 +316,12 @@ fn validate_websocket_protocol(headers: &HeaderMap, config: &JsSourceApiConfig) 
 }
 
 /// 鉴权失败响应（`WebSocketServer.kt:19-28`）
-fn forbidden_response() -> Response {
+///
+/// 注意：原版 `WebSocketServer.serve` 对 `WEBSOCKET_ROUTES` **全部三条路径**
+/// （含 `/searchBook`）统一做子协议令牌校验，本函数同样适用于
+/// `/searchBook`（批2 T2-8 挂载时复核确认；调研报告 8.3「该路径无 token
+/// 校验」的说法与 `WebSocketServer.kt:19-28` 不符，已按原版代码实现）。
+pub(crate) fn forbidden_response() -> Response {
     (
         StatusCode::FORBIDDEN,
         [
@@ -328,7 +339,7 @@ fn forbidden_response() -> Response {
 
 /// 是否 WebSocket 升级请求（对齐 NanoHTTPD `isWebsocketRequested` 的
 /// `Connection: Upgrade` + `Upgrade: websocket` 判定）
-fn is_websocket_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_websocket_request(headers: &HeaderMap) -> bool {
     let connection_ok = headers
         .get_all(header::CONNECTION)
         .iter()
@@ -349,8 +360,9 @@ fn is_websocket_request(headers: &HeaderMap) -> bool {
 
 /// 原版 WebSocket 监听路由（挂在 `port+1` 的独立 listener 上）
 ///
-/// 仅包含原版两条调试路径；未知路径按原版返回 404
-/// `WebSocket route not found`（非 WS 请求返回空 404，对齐 NanoHTTPD 默认）。
+/// 包含原版三条路径（`WebSocketServer.kt:33-55`：`/bookSourceDebug`、
+/// `/rssSourceDebug`、`/searchBook`——批2 T2-8 挂载）；未知路径按原版返回
+/// 404 `WebSocket route not found`（非 WS 请求返回空 404，对齐 NanoHTTPD 默认）。
 pub fn legacy_ws_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
@@ -360,6 +372,10 @@ pub fn legacy_ws_routes(state: Arc<AppState>) -> Router {
         .route(
             "/rssSourceDebug",
             get(rss_source_debug_ws).with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/searchBook",
+            get(book_search_ws::search_book_ws).with_state(Arc::clone(&state)),
         )
         .fallback(ws_port_fallback)
         .with_state(state)
@@ -433,7 +449,7 @@ async fn upgrade_debug(request: Request, state: Arc<AppState>, kind: DebugKind) 
 // ─── 首包（认证数据）────────────────────────────────────────────────────────
 
 /// 首包解析结果
-enum FirstMessage {
+pub(crate) enum FirstMessage {
     /// JSON 对象：tag/key（缺省或 null 为 None）
     Parsed {
         tag: Option<String>,
@@ -455,8 +471,9 @@ fn lenient_string(map: &serde_json::Map<String, Value>, field: &str) -> Result<O
     }
 }
 
-/// 解析首包（`BookSourceDebugWebSocket.kt:79-90`）
-fn parse_first_message(text: &str) -> FirstMessage {
+/// 解析首包（`BookSourceDebugWebSocket.kt:79-90`；`/searchBook` 首包同款
+/// Gson `Map<String,String>` 宽松语义，`BookSearchWebSocket.kt:69-105`）
+pub(crate) fn parse_first_message(text: &str) -> FirstMessage {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => {
             match (lenient_string(&map, "tag"), lenient_string(&map, "key")) {
@@ -471,7 +488,8 @@ fn parse_first_message(text: &str) -> FirstMessage {
 /// 在 10s 认证窗口内读取首条文本消息
 ///
 /// 返回 `None` 表示连接已关闭/读错误/超时（超时与格式错误已在此处回写关闭帧）。
-async fn read_first_message(socket: &mut WebSocket) -> Option<String> {
+/// `/searchBook` 复用同一窗口语义（`BookSearchWebSocket.kt:36-47`）。
+pub(crate) async fn read_first_message(socket: &mut WebSocket) -> Option<String> {
     let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
     loop {
         match tokio::time::timeout_at(deadline, socket.recv()).await {
@@ -1502,12 +1520,12 @@ async fn resolve_rss_sort_urls(
 // ─── 底层收发 ───────────────────────────────────────────────────────────────
 
 /// 发送一条文本消息
-async fn send_text(socket: &mut WebSocket, text: &str) -> Result<(), axum::Error> {
+pub(crate) async fn send_text(socket: &mut WebSocket, text: &str) -> Result<(), axum::Error> {
     socket.send(Message::Text(text.to_string().into())).await
 }
 
 /// 发送关闭帧（忽略发送失败：对端可能已断开）
-async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
+pub(crate) async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code,
@@ -1517,7 +1535,7 @@ async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
 }
 
 /// 先发一条消息，再以指定关闭码结束（对齐 `send(...)` 后 `close(...)`）
-async fn send_then_close(socket: &mut WebSocket, text: &str, code: u16, reason: &str) {
+pub(crate) async fn send_then_close(socket: &mut WebSocket, text: &str, code: u16, reason: &str) {
     let _ = send_text(socket, text).await;
     close_with(socket, code, reason).await;
 }

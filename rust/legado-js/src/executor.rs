@@ -80,6 +80,26 @@ pub(crate) fn create_engine_with_js_lib(
         .map(|(engine, _degraded)| engine)
 }
 
+/// 批量正文规则求值的独立引擎（供 `legado-fetcher` 批量入口使用）
+///
+/// 与 [`QuickJsExecutor`] 执行路径的差异：批量脚本一次 eval 处理整批
+/// 章节，求值预算须随批内章节数放大（调用方计算后经 `timeout` 传入；
+/// 上游 Rhino 无超时，我方沙箱必须有预算），且**不进进程级引擎缓存**
+/// （预算一次性，不影响缓存引擎与共享引擎的默认预算）。jsLib/setup
+/// 级联与 [`create_engine_with_js_lib`] 一致。
+///
+/// 预算口径（[审查 B4] 表述修正）：`timeout` 按**单次脚本求值**计算——
+/// QuickJsEngine 每次 eval 前重置预算，规则含多段 `<js>` 时每段各享同一
+/// 预算，并非整批共享一份总时长。
+pub fn create_batch_eval_engine(
+    source_tag: &str,
+    js_lib: Option<&str>,
+    setup_script: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<crate::QuickJsEngine, String> {
+    create_engine_with_js_lib(source_tag, js_lib, None, setup_script, Some(timeout))
+}
+
 /// 同 [`create_engine_with_js_lib`]，额外回报 jsLib 是否降级加载
 ///
 /// 返回 `(引擎, degraded)`；`degraded=true` 表示 URL 映射形态的 jsLib

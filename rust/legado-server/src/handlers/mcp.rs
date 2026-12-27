@@ -256,7 +256,7 @@ pub fn list_tools() -> Vec<McpTool> {
         },
         McpTool {
             name: "check_sources".to_string(),
-            description: "批量校验书源有效性并返回结果汇总（对齐 Kotlin check_source 工具）。单批最多 50 个。".to_string(),
+            description: "批量校验书源有效性并返回结果汇总（对齐 Kotlin check_source 工具）。单批最多 50 个；单次调用总时间上限 5 分钟，超过上限的书源标记「未校验」并说明原因，已完成结果正常返回，可分批重试。".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -1224,14 +1224,29 @@ async fn call_get_debug_progress(
     }
 }
 
+/// 单次 `check_sources` 调用的总时间上限（审查建议 2）
+///
+/// 逐源串行校验、单源缺省超时 180s、单批最多 50 个——无总上限时最坏情况
+/// 可达数小时，调用方早已超时。超过总上限后：在检书源被中断并标记
+/// 「未校验」，尚未派发的书源同样标记，已完成结果正常返回。
+const CHECK_SOURCES_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// 批量校验书源（#456，对齐 Kotlin check_source）
 ///
-/// 按 bookSourceUrl 批量触发书源校验（复用 legado-net source_checker），
-/// 返回校验结果汇总；单批最多 50 个。
+/// 按 bookSourceUrl 批量触发书源校验，返回校验结果汇总；单批最多 50 个，
+/// 单次调用总时间上限 5 分钟（[`CHECK_SOURCES_TOTAL_TIMEOUT`]，超限的
+/// 书源标记「未校验」并说明原因）。
+///
+/// 批2 T2-7：校验实现已从简化链（`legado_net::source_checker`）切换到与
+/// 主流程（legacy 检验会话 / FFI / 自研 REST `/api/sources/check`）相同的
+/// 完整规则链（`legado_fetcher::source_check::run_source_check`），校验配置
+/// 同源（`load_check_config`：caches `config:check*` 键）。自动化脚本得到的
+/// 结论与 App 内校验一致（审核 SUG-13）。
 /// 差距说明：Kotlin 端校验完成后写回分组/错误备注/响应时间并推送进度通知；
-/// Rust 简化版仅返回汇总结果，不写回 DB、不推送通知。
+/// Rust 侧仅返回汇总结果，不写回 DB、不推送通知。并发模型保持切换前的
+/// 逐源串行（避免并发对书源站点的压力；结果按输入顺序汇总）。
 async fn call_check_sources(
-    state: &AppState,
+    state: &Arc<AppState>,
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, JsonRpcError> {
     // 解析并去重 urls（对齐 Kotlin 参数处理）
@@ -1273,62 +1288,121 @@ async fn call_check_sources(
         found
     };
 
-    // 构建校验器（复用 source_checker；失败时以错误结果兜底）
-    let client =
-        legado_net::client::LegadoClient::new(legado_net::client::LegadoClientConfig::default())
-            .map_err(|e| rpc_err(format!("创建网络客户端失败: {e}")))?;
-    let config = legado_net::source_checker::CheckerConfig {
-        keyword: keyword.unwrap_or_else(|| "我的".to_string()),
-        ..legado_net::source_checker::CheckerConfig::default()
-    };
-    let checker =
-        legado_net::source_checker::SourceChecker::with_config(std::sync::Arc::new(client), config);
+    // 批2 T2-7：完整规则链（与 legacy 检验会话 / 自研 REST 同一实现与配置来源）
+    let mut config = crate::legacy::source_check_api::load_check_config(state).await;
+    crate::handlers::source_check::apply_keyword(&mut config, keyword.as_deref());
+    let check_config = crate::handlers::source_check::to_source_check_config(&config);
+    let deps = crate::handlers::web_book::server_deps(state)
+        .map_err(|e| rpc_err(format!("抓取依赖初始化失败: {e}")))?;
 
-    // 逐个校验（串行，避免并发对书源站点的压力；结果按输入顺序汇总）
+    // 逐个校验（串行，避免并发对书源站点的压力；结果按输入顺序汇总），
+    // 总时间上限 [`CHECK_SOURCES_TOTAL_TIMEOUT`]（见 [`run_serial_source_checks`]）
+    let total_budget = CHECK_SOURCES_TOTAL_TIMEOUT;
+    let (lines, passed, unchecked, budget_exhausted) =
+        run_serial_source_checks(&deps, &sources, &check_config, total_budget).await;
+
+    let mut summary = format!(
+        "校验完成：共 {} 个，通过 {}，失败 {}{}\n\n{}",
+        sources.len(),
+        passed,
+        sources.len() - passed - unchecked,
+        if unchecked > 0 {
+            format!("，未校验 {unchecked}")
+        } else {
+            String::new()
+        },
+        lines.join("\n")
+    );
+    if budget_exhausted {
+        summary.push_str(&format!(
+            "\n\n提示：本次调用已超过总时间上限 {} 秒，未校验的书源可分批重试。",
+            total_budget.as_secs()
+        ));
+    }
+    Ok(mcp_text(truncate_text(&summary, MCP_TEXT_LIMIT)))
+}
+
+/// 串行批量校验执行（[`call_check_sources`] 的核心循环，抽出便于测试）。
+///
+/// 每源以剩余总预算包裹 `run_source_check`：预算耗尽时在检书源被中断
+/// （在途工作随 timeout 丢弃取消）、其余书源不再派发，均标记「未校验」
+/// 并说明原因；已完成结果正常返回。生产路径传
+/// [`CHECK_SOURCES_TOTAL_TIMEOUT`]；测试可注入小预算验证「未校验」路径。
+///
+/// 返回（结果行、通过数、未校验数、是否超出总时限）。
+async fn run_serial_source_checks(
+    deps: &legado_fetcher::deps::FetcherDeps,
+    sources: &[legado_core::models::BookSource],
+    check_config: &legado_fetcher::source_check::SourceCheckConfig,
+    total_budget: std::time::Duration,
+) -> (Vec<String>, usize, usize, bool) {
+    let budget_seconds = total_budget.as_secs();
+    let started_total = std::time::Instant::now();
     let mut lines = Vec::with_capacity(sources.len());
     let mut passed = 0usize;
-    for source in &sources {
-        let result = checker.check_full(source).await;
-        let ok = result.search_ok && result.toc_ok && result.content_ok;
+    let mut unchecked = 0usize;
+    let mut budget_exhausted = false;
+    for (idx, source) in sources.iter().enumerate() {
+        let remaining = total_budget.saturating_sub(started_total.elapsed());
+        if budget_exhausted || remaining.is_zero() {
+            budget_exhausted = true;
+            unchecked += 1;
+            lines.push(format!(
+                "[{}/{}] — {} {} 未校验（超过单次调用总时间上限 {budget_seconds} 秒）",
+                idx + 1,
+                sources.len(),
+                source.book_source_name,
+                source.book_source_url
+            ));
+            continue;
+        }
+        let started = std::time::Instant::now();
+        // 书源自身超时已在 run_source_check 内处理；此处仅受剩余总预算约束
+        let outcome = match tokio::time::timeout(remaining, async {
+            legado_fetcher::source_check::run_source_check(deps, source, check_config, None).await
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                // 总预算在本源校验途中耗尽：本源标记未校验（校验被中断），
+                // 后续书源同样不再派发
+                unchecked += 1;
+                lines.push(format!(
+                    "[{}/{}] — {} {} 未校验（超过单次调用总时间上限 {budget_seconds} 秒，校验被中断）",
+                    idx + 1,
+                    sources.len(),
+                    source.book_source_name,
+                    source.book_source_url
+                ));
+                budget_exhausted = true;
+                continue;
+            }
+        };
+        let elapsed_ms = started.elapsed().as_millis() as i64;
+        let ok = outcome.all_ok();
         if ok {
             passed += 1;
         }
         let mark = if ok { "✓" } else { "✗" };
         let mut line = format!(
             "[{}/{}] {} {} {} 耗时 {}ms",
-            lines.len() + 1,
+            idx + 1,
             sources.len(),
             mark,
             source.book_source_name,
             source.book_source_url,
-            result.total_time_ms
+            elapsed_ms
         );
         if !ok {
-            let errors: Vec<String> = [
-                result.search_error.as_deref(),
-                result.toc_error.as_deref(),
-                result.content_error.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|e| !e.is_empty() && *e != "skipped")
-            .map(|e| e.to_string())
-            .collect();
+            let errors = crate::handlers::source_check::collect_outcome_errors(&outcome);
             if !errors.is_empty() {
                 line.push_str(&format!(" | {}", errors.join("; ")));
             }
         }
         lines.push(line);
     }
-
-    let summary = format!(
-        "校验完成：共 {} 个，通过 {}，失败 {}\n\n{}",
-        sources.len(),
-        passed,
-        sources.len() - passed,
-        lines.join("\n")
-    );
-    Ok(mcp_text(truncate_text(&summary, MCP_TEXT_LIMIT)))
+    (lines, passed, unchecked, budget_exhausted)
 }
 
 /// 内置帮助文档（#454）
@@ -1887,6 +1961,206 @@ mod tests {
         .await;
         assert!(resp.0.error.is_some());
         assert!(resp.0.error.unwrap().message.contains("未找到书源"));
+    }
+
+    /// 批2 T2-7：`check_sources` 已切换到完整规则链——规则命中的 mock 源判
+    /// ✓，`bookList` 规则不命中的源判 ✗ 并携带「搜索失效」（旧简化链会对
+    /// 后者假阳通过）。校验配置经 caches `config:check*` 键隔离到搜索步骤。
+    #[tokio::test]
+    async fn test_check_sources_runs_full_rule_chain() {
+        use axum::response::Html;
+        use axum::routing::get;
+        use legado_core::models::rule::SearchRule;
+        use legado_db::repository::cache_repository::CacheRepository;
+        use legado_db::repository::Repository;
+
+        // mock 源站：任意路径返回同一搜索页（含规则命中的书籍条目）
+        let app = axum::Router::new().fallback(get(|| async {
+            Html(
+                r#"<html><body><div class="book"><a class="name" href="/book/1">测试书</a><span class="author">作者甲</span></div></body></html>"#
+                    .to_string(),
+            )
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        let state = make_test_state();
+        {
+            let db = state.db.lock().await;
+            let cache = CacheRepository::new(db.connection());
+            for (key, value) in [
+                ("config:checkSearch", "true"),
+                ("config:checkDiscovery", "false"),
+                ("config:checkInfo", "false"),
+                ("config:checkCategory", "false"),
+                ("config:checkContent", "false"),
+                ("config:checkDomain", "false"),
+                ("config:checkSourceTimeout", "10000"),
+            ] {
+                cache.put(key, value, 0).unwrap();
+            }
+            let repo = legado_db::BookSourceRepository::new(db.connection());
+            let mut good = legado_core::models::BookSource {
+                book_source_url: format!("{base}/good"),
+                book_source_name: "T2-7 好源".to_string(),
+                search_url: Some(format!("{base}/search?q={{key}}")),
+                ..Default::default()
+            };
+            good.rule_search = Some(SearchRule {
+                book_list: Some("@css:.book".to_string()),
+                name: Some("@css:.name@text".to_string()),
+                author: Some("@css:.author@text".to_string()),
+                book_url: Some("@css:.name@href".to_string()),
+                ..Default::default()
+            });
+            let mut bad = legado_core::models::BookSource {
+                book_source_url: format!("{base}/bad"),
+                book_source_name: "T2-7 坏源".to_string(),
+                search_url: Some(format!("{base}/search?q={{key}}")),
+                ..Default::default()
+            };
+            bad.rule_search = Some(SearchRule {
+                book_list: Some("@css:.missing".to_string()),
+                ..Default::default()
+            });
+            repo.insert(&good).unwrap();
+            repo.insert(&bad).unwrap();
+        }
+
+        let resp = call_tool(
+            State(state),
+            Json(make_call_req(
+                "check_sources",
+                serde_json::json!({
+                    "urls": [format!("{base}/good"), format!("{base}/bad")],
+                }),
+            )),
+        )
+        .await;
+        assert!(resp.0.error.is_none(), "实际: {:?}", resp.0.error);
+        let text = serde_json::to_string(&resp.0.result.unwrap()).unwrap();
+        assert!(text.contains("通过 1，失败 1"), "实际: {text}");
+        assert!(text.contains("✓ T2-7 好源"), "实际: {text}");
+        assert!(text.contains("✗ T2-7 坏源"), "实际: {text}");
+        assert!(text.contains("搜索失效"), "实际: {text}");
+    }
+
+    /// 审查建议 2：总时间上限生效——已完成书源有结果，在检书源被中断、
+    /// 未派发书源均标记「未校验」并说明原因
+    #[tokio::test]
+    async fn test_check_sources_total_timeout_marks_unchecked() {
+        use axum::response::Html;
+        use axum::routing::get;
+        use legado_core::models::rule::SearchRule;
+        use legado_db::repository::cache_repository::CacheRepository;
+
+        // mock 源站：/slow 延迟 30s 才响应（远超注入预算），其余路径立即返回
+        let app = axum::Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Html("<html><body></body></html>".to_string())
+                }),
+            )
+            .fallback(get(|| async {
+                Html(
+                    r#"<html><body><div class="book"><a class="name" href="/book/1">测试书</a><span class="author">作者甲</span></div></body></html>"#
+                        .to_string(),
+                )
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        let state = make_test_state();
+        {
+            let db = state.db.lock().await;
+            let cache = CacheRepository::new(db.connection());
+            for (key, value) in [
+                ("config:checkSearch", "true"),
+                ("config:checkDiscovery", "false"),
+                ("config:checkInfo", "false"),
+                ("config:checkCategory", "false"),
+                ("config:checkContent", "false"),
+                ("config:checkDomain", "false"),
+                // 单源超时远大于注入预算 → 中断必然来自外层总预算
+                ("config:checkSourceTimeout", "60000"),
+            ] {
+                cache.put(key, value, 0).unwrap();
+            }
+        }
+
+        let rule = || SearchRule {
+            book_list: Some("@css:.book".to_string()),
+            name: Some("@css:.name@text".to_string()),
+            author: Some("@css:.author@text".to_string()),
+            book_url: Some("@css:.name@href".to_string()),
+            ..Default::default()
+        };
+        let sources = vec![
+            legado_core::models::BookSource {
+                book_source_url: format!("{base}/fast1"),
+                book_source_name: "快源甲".to_string(),
+                search_url: Some(format!("{base}/search?q={{key}}")),
+                rule_search: Some(rule()),
+                ..Default::default()
+            },
+            legado_core::models::BookSource {
+                book_source_url: format!("{base}/slow"),
+                book_source_name: "慢源".to_string(),
+                search_url: Some(format!("{base}/slow?q={{key}}")),
+                rule_search: Some(rule()),
+                ..Default::default()
+            },
+            legado_core::models::BookSource {
+                book_source_url: format!("{base}/fast2"),
+                book_source_name: "快源乙".to_string(),
+                search_url: Some(format!("{base}/search?q={{key}}")),
+                rule_search: Some(rule()),
+                ..Default::default()
+            },
+        ];
+
+        let deps = crate::handlers::web_book::server_deps(&state).unwrap();
+        let mut config = crate::legacy::source_check_api::load_check_config(&state).await;
+        crate::handlers::source_check::apply_keyword(&mut config, None);
+        let check_config = crate::handlers::source_check::to_source_check_config(&config);
+
+        // 注入 2s 预算：快源甲应在预算内完成；慢源在预算耗尽时被中断；
+        // 快源乙不再派发
+        let (lines, passed, unchecked, exhausted) = run_serial_source_checks(
+            &deps,
+            &sources,
+            &check_config,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+
+        assert!(exhausted, "总时限应标记为已超出");
+        assert_eq!(passed, 1, "实际: {lines:?}");
+        assert_eq!(unchecked, 2, "实际: {lines:?}");
+        assert!(lines[0].contains("✓ 快源甲"), "实际: {lines:?}");
+        assert!(
+            lines[1].contains("未校验") && lines[1].contains("校验被中断"),
+            "实际: {lines:?}"
+        );
+        assert!(
+            lines[1].contains(&format!("{base}/slow")),
+            "被中断书源应写明地址，实际: {lines:?}"
+        );
+        assert!(
+            lines[2].contains("未校验") && !lines[2].contains("中断"),
+            "实际: {lines:?}"
+        );
+        assert!(lines[2].contains("快源乙"), "实际: {lines:?}");
     }
 
     #[tokio::test]

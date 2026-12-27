@@ -15,10 +15,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
+use legado_core::models::{BookChapter, BookSource};
+use legado_core::web_book::WebChapter;
 use legado_core::{LegadoError, LegadoResult};
 use legado_db::repository::book_chapter_repository::BookChapterRepository;
 use legado_db::repository::cache_repository::CacheRepository;
-use legado_db::BookRepository;
+use legado_db::{BookRepository, BookSourceRepository, CacheBookRepository};
+use legado_js::host_api::batch_content::{BatchChapter, BatchSaveSink};
 use serde::{Deserialize, Serialize};
 
 use crate::db_state::with_database;
@@ -166,6 +169,28 @@ struct TaskInner {
     /// worker 循环 panic 标志（P3-5）：任一 worker 逃逸单章隔离后置位，
     /// 终态不判 completed，置 failed 供用户重试
     worker_panicked: AtomicBool,
+    /// [批量正文] 书源批量信息惰性状态：首个需要的 worker 查库一次回填；
+    /// `Unsupported`（本地书/无书源/不支持批量）后不再查询
+    batch_info: Mutex<BatchInfoState>,
+}
+
+/// [批量正文] 书源批量信息的任务内惰性状态
+enum BatchInfoState {
+    /// 尚未查询
+    Unchecked,
+    /// 本书不适用批量（本地书/书籍或书源缺失/未配置批量）——不再查询，
+    /// 全部章节走原单章路径
+    Unsupported,
+    /// 适用批量（书源 + 每批章节数 ≥2）
+    Ready(Arc<BookBatchInfo>),
+}
+
+/// [批量正文] 任务缓存的书源批量信息
+struct BookBatchInfo {
+    /// 书源（批量规则/限流配置来源）
+    source: BookSource,
+    /// 每批章节数（`content_batch_size()`，≥2）
+    batch_size: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -398,6 +423,7 @@ fn task_from_persisted(row: PersistedTask) -> Arc<TaskInner> {
         window_lock: Mutex::new(()),
         window_cv: Condvar::new(),
         worker_panicked: AtomicBool::new(false),
+        batch_info: Mutex::new(BatchInfoState::Unchecked),
     })
 }
 
@@ -516,6 +542,7 @@ pub fn cache_download_start(
         window_lock: Mutex::new(()),
         window_cv: Condvar::new(),
         worker_panicked: AtomicBool::new(false),
+        batch_info: Mutex::new(BatchInfoState::Unchecked),
     });
 
     TASKS
@@ -712,54 +739,366 @@ fn download_worker_loop(task_id: u64, task: &Arc<TaskInner>) {
             continue;
         }
 
+        // [批量正文] 书源支持批量时尝试扩展为批量段（对齐原版
+        // CacheBook.download 的 supportContentBatch 批量分支）；不支持/
+        // 无法扩展时 run=[刚认领章]，走原单章路径（行为零变化）
+        let run = try_expand_batch_run(task, &book_url, index).unwrap_or_else(|| vec![index]);
         // 取到该章开始下载即清除其失败标记（对齐参考版
         // `CacheBookModel.kt:571-573` nextDownloadCandidate 的 clearFailure，
-        // 「任务启动清空/重试移除」）；若本次再失败，下方失败分支重新记入
-        clear_failed_for_book(&book_url, index);
-        task.in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(index);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            #[cfg(test)]
-            if TEST_PANIC_CHAPTER.load(Ordering::SeqCst) == index {
-                panic!("测试注入：下载 worker panic");
+        // 「任务启动清空/重试移除」）；若本次再失败，处理时失败分支重新记入
+        for idx in &run {
+            clear_failed_for_book(&book_url, *idx);
+        }
+        if run.len() >= 2 {
+            // 批量抓取（best-effort：panic/错误隔离、保留已保存进度；
+            // 段内章节随后逐章走单章路径——批量已保存章缓存命中即刻
+            // 完成，未保存章真实抓取）
+            run_batch_fetch(task_id, task, &book_url, &run);
+        }
+        let run_len = run.len();
+        for idx in run {
+            // [审查 B1] 多章批量段逐章处理前检查取消：批量脚本执行期间
+            // （预算随章数放大，可达分钟级）用户可能取消，取消后不得继续
+            // 处理段内后续章节。单章段保持原语义（已认领章必处理完毕，
+            // 取消仅在认领时检查）——不支持批量的书源行为零变化。被跳过
+            // 的章不入 in_flight、不计数，完成前缀不会越过它们，
+            // run_download 终态判定因 !all_attempted 走 cancelled。
+            if run_len >= 2 && task.cancel.load(Ordering::SeqCst) {
+                break;
             }
-            download_one(&book_url, index)
-        }));
-        task.in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&index);
+            process_claimed_index(task_id, task, &book_url, idx);
+        }
+    }
+}
 
-        let succeeded = match result {
-            Ok(Ok(())) => true,
-            Ok(Err(_)) => false,
-            Err(_) => {
-                log::error!("批量下载章节 {index} 时 worker panic（已隔离，计为失败）");
-                false
-            }
-        };
+/// 处理一个已认领章节：在途标记 → catch_unwind 单章抓取 → 计数/失败集合/
+/// 完成前缀/快照（自原 `download_worker_loop` 循环体提取，语义不变）。
+///
+/// [批量正文] 批量抓取已保存的章节经此路径缓存命中即刻完成，未保存的
+/// 章节走真实抓取（回退单章）。
+fn process_claimed_index(task_id: u64, task: &Arc<TaskInner>, book_url: &str, index: i32) {
+    task.in_flight
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(index);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if TEST_PANIC_CHAPTER.load(Ordering::SeqCst) == index {
+            panic!("测试注入：下载 worker panic");
+        }
+        download_one(book_url, index)
+    }));
+    task.in_flight
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&index);
 
-        // 计数/失败集合/完成前缀/快照同一临界区，保证快照自洽
-        let _state_guard = task
-            .state_lock
+    let succeeded = match result {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            log::error!("批量下载章节 {index} 时 worker panic（已隔离，计为失败）");
+            false
+        }
+    };
+
+    // 计数/失败集合/完成前缀/快照同一临界区，保证快照自洽
+    let _state_guard = task
+        .state_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if succeeded {
+        task.completed.fetch_add(1, Ordering::SeqCst);
+        // 成功分支从集合移除（对齐参考版 markSuccess
+        // `CacheDownloadStateStore.kt:35-46`；取章时已清，此处二次兜底）
+        clear_failed(task, index);
+    } else {
+        task.failed.fetch_add(1, Ordering::SeqCst);
+        // 失败分支除计数外同步记入失败集合（契约 §2.43.8）：
+        // 目录页 ERROR 态数据来源（对齐参考版 markFailed
+        // `CacheDownloadStateStore.kt:48-57`）
+        mark_failed(task, index);
+    }
+    record_finished_locked(task, index);
+    persist_snapshot_locked(task_id, task);
+}
+
+// ─── [批量正文] 缓存下载批量接入 ─────────────────────────────────────────
+//
+// 对齐原版 `CacheBook.download` 批量分支（`CacheBook.kt:303-321`）与
+// `CacheBook.runBatch`（`CacheBook.kt:389-430`）：书源支持批量
+// （`supportContentBatch()`）且窗口允许时，把相邻已认领章扩展为一段，
+// 整段经 `legado_fetcher::web_book::webbook_content_batch` 批量抓取
+// （书源经 `java.cacheContent` 直接落章节缓存）；随后段内章节逐章走
+// 原单章路径——批量已保存章缓存命中即刻完成，未保存章回退真实抓取
+// （原版「未完成章节退回单章下载」语义）。
+//
+// [审查 B1] 取消及时性：批量执行开始前检查取消（`attempt_batch_fetch`）；
+// 保存回调检查取消并报错使脚本尽快中止；批量段（≥2 章）逐章处理循环
+// 每章前检查取消。已取消而未处理的章不入 in_flight、不计数，终态判定
+// 走 cancelled（与既有取消语义一致）。
+
+/// 非阻塞认领一个章节 index（批量段扩展用；窗口语义与 [`claim_next`]
+/// 一致，但窗口满/越界立即返回 None 不等待）
+fn try_claim_one(task: &TaskInner) -> Option<i32> {
+    if task.cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    // P0-1 同 claim_next：游标不得落后于连续前缀
+    let prefix_now = task.finished_prefix.load(Ordering::SeqCst);
+    task.next_dispatch.fetch_max(prefix_now, Ordering::SeqCst);
+    let mut claim = task.next_dispatch.load(Ordering::SeqCst);
+    loop {
+        if claim > task.end_chapter {
+            return None;
+        }
+        let prefix = task.finished_prefix.load(Ordering::SeqCst);
+        if claim >= prefix.saturating_add(DOWNLOAD_WINDOW) {
+            return None; // 窗口满 → 不扩展，已认领章按单章处理
+        }
+        match task.next_dispatch.compare_exchange(
+            claim,
+            claim + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return Some(claim),
+            Err(actual) => claim = actual,
+        }
+    }
+}
+
+/// 尝试把已认领章扩展为批量段
+///
+/// 书源支持批量且窗口允许时，以非阻塞 CAS 认领相邻章凑成一段（至多
+/// `content_batch_size()` 章）。返回 None = 本地书/不支持批量/书源信息
+/// 查询失败——调用方按单章路径处理（行为零变化）。
+///
+/// 与原版差异（登记）：原版从等待集合取可批量章（可跳卷章/已缓存章，
+/// 章可不相邻，`CacheBook.kt:303-321`）；我方认领机制为游标式，取相邻
+/// 已认领章构成连续段，段内卷章/已缓存章在批量抓取时过滤
+/// （[`attempt_batch_fetch`]），认领简单有序、窗口/前缀语义不变。
+fn try_expand_batch_run(task: &Arc<TaskInner>, book_url: &str, first: i32) -> Option<Vec<i32>> {
+    if crate::api::reader::is_local_book(book_url) {
+        return None;
+    }
+    let info = batch_info_for(task, book_url)?;
+    let batch_size = info.batch_size as usize;
+    let mut run = vec![first];
+    while run.len() < batch_size {
+        match try_claim_one(task) {
+            Some(next) => run.push(next),
+            None => break,
+        }
+    }
+    Some(run)
+}
+
+/// 惰性读取（并回填）本书的书源批量信息
+///
+/// 首次调用查库（书籍 → origin 书源 → `support_content_batch()` +
+/// `content_batch_size()`）；查询在锁外进行（并发重复查询幂等），结果
+/// 写回任务状态。本地书在调用方已短路；书籍/书源缺失或不支持批量 →
+/// `Unsupported`（后续不再查询）。
+fn batch_info_for(task: &Arc<TaskInner>, book_url: &str) -> Option<Arc<BookBatchInfo>> {
+    {
+        let guard = task
+            .batch_info
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if succeeded {
-            task.completed.fetch_add(1, Ordering::SeqCst);
-            // 成功分支从集合移除（对齐参考版 markSuccess
-            // `CacheDownloadStateStore.kt:35-46`；取章时已清，此处二次兜底）
-            clear_failed(task, index);
-        } else {
-            task.failed.fetch_add(1, Ordering::SeqCst);
-            // 失败分支除计数外同步记入失败集合（契约 §2.43.8）：
-            // 目录页 ERROR 态数据来源（对齐参考版 markFailed
-            // `CacheDownloadStateStore.kt:48-57`）
-            mark_failed(task, index);
+        match &*guard {
+            BatchInfoState::Ready(info) => return Some(Arc::clone(info)),
+            BatchInfoState::Unsupported => return None,
+            BatchInfoState::Unchecked => {}
         }
-        record_finished_locked(task, index);
-        persist_snapshot_locked(task_id, task);
+    }
+    // 首次查询：书籍 → origin 书源 → 批量支持判定（DB 查询在锁外进行，
+    // 并发重复查询幂等；查询失败按不支持处理——单章路径自行报错）
+    let info = (|| -> Option<Arc<BookBatchInfo>> {
+        let book = with_database(|db| BookRepository::new(db.connection()).find_by_url(book_url))
+            .ok()
+            .flatten()?;
+        if book.origin.trim().is_empty() {
+            return None;
+        }
+        let source = with_database(|db| {
+            BookSourceRepository::new(db.connection()).find_by_url(&book.origin)
+        })
+        .ok()
+        .flatten()?;
+        if !source.support_content_batch() {
+            return None;
+        }
+        let batch_size = source.content_batch_size();
+        if batch_size < 2 {
+            return None;
+        }
+        Some(Arc::new(BookBatchInfo { source, batch_size }))
+    })();
+    let next = match info {
+        Some(ref i) => BatchInfoState::Ready(Arc::clone(i)),
+        None => BatchInfoState::Unsupported,
+    };
+    *task
+        .batch_info
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+    info
+}
+
+/// 执行一段的批量抓取（panic 隔离：任一异常降级整段回退单章，不置
+/// `worker_panicked`——对齐原版 `runBatch` catch 语义「批量下载失败,
+/// 未完成章节退回单章下载」，已保存章节进度保留）
+fn run_batch_fetch(task_id: u64, task: &Arc<TaskInner>, book_url: &str, run: &[i32]) {
+    // 整段标记在途（§2.43.7 数据源：批量期间段内章节均为在途）
+    {
+        let mut in_flight = task
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for idx in run {
+            in_flight.insert(*idx);
+        }
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        attempt_batch_fetch(task, task_id, book_url, run);
+    }));
+    {
+        let mut in_flight = task
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for idx in run {
+            in_flight.remove(idx);
+        }
+    }
+    if result.is_err() {
+        log::error!("批量正文抓取 worker panic（已隔离；本段章节回退单章抓取）");
+    }
+}
+
+/// [批量正文] 尝试一段的批量抓取（best-effort：任何失败仅告警并返回，
+/// 段内章节由调用方逐章回退单章路径）
+fn attempt_batch_fetch(task: &Arc<TaskInner>, task_id: u64, book_url: &str, run: &[i32]) {
+    // [审查 B1] 批量执行开始前检查取消：批量脚本预算随章数放大（可达
+    // 分钟级），一旦开始执行，取消只能等脚本自然结束或经保存回调中止——
+    // 已取消的任务不得再发起批量脚本。
+    if task.cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(info) = batch_info_for(task, book_url) else {
+        return;
+    };
+    // 书籍行（缺失/查询失败 → 不批量；单章路径自行报错）
+    let book = match with_database(|db| BookRepository::new(db.connection()).find_by_url(book_url))
+    {
+        Ok(Some(book)) => book,
+        Ok(None) => return,
+        Err(e) => {
+            log::warn!("批量正文抓取：书籍查询失败，本段章节回退单章抓取: {e}");
+            return;
+        }
+    };
+    // 本段章节行（缺失章跳过；单章路径自行处理其报错）
+    let chapters: Vec<BookChapter> = match with_database(|db| {
+        let repo = BookChapterRepository::new(db.connection());
+        let mut out = Vec::new();
+        for idx in run {
+            if let Ok(Some(ch)) = repo.find_by_book_url_and_index(book_url, *idx) {
+                out.push(ch);
+            }
+        }
+        Ok(out)
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("批量正文抓取：章节查询失败，本段章节回退单章抓取: {e}");
+            return;
+        }
+    };
+    // 缓存内容非空的章不参与批量（对齐原版 !hasContent：避免重复网络
+    // 请求；按 (book_url, chapter_url) 口径，与单章路径缓存命中一致）
+    let cached_urls: HashSet<String> = with_database(|db| {
+        let repo = CacheBookRepository::new(db.connection());
+        Ok(repo
+            .get_by_book(book_url)?
+            .into_iter()
+            .filter(|c| !c.content.trim().is_empty())
+            .map(|c| c.chapter_url)
+            .collect())
+    })
+    .unwrap_or_default();
+    // 可批量章过滤（对齐原版等待过滤 !isVolume && !hasContent）；被跳过
+    // 的章仍走单章路径处理，行为与不支持批量的书源一致
+    let eligible: Vec<BookChapter> = chapters
+        .into_iter()
+        .filter(|ch| !ch.is_volume)
+        .filter(|ch| !cached_urls.contains(&ch.url))
+        .collect();
+    if eligible.len() < 2 {
+        // 不足 2 章不执行批量（对齐原版批量分支 `size >= 2` 判定）
+        return;
+    }
+    let web_chapters: Vec<WebChapter> = eligible
+        .iter()
+        .map(|ch| WebChapter {
+            index: ch.index,
+            title: ch.title.clone(),
+            url: ch.url.clone(),
+            is_vip: ch.is_vip,
+            is_volume: ch.is_volume,
+            is_pay: ch.is_pay,
+            tag: ch.tag.clone(),
+            // 变量注入同单章路径（T4：book ⊕ chapter，章节同名键优先）
+            variable: crate::api::web_book::merge_variables_json(
+                book.variable.as_deref(),
+                ch.variable.as_deref(),
+            ),
+            word_count: ch.word_count.clone(),
+        })
+        .collect();
+    // 保存回调：写章节缓存（空内容返回 false 不计已保存——cache_api 空判）。
+    // [审查 B1] 回调内检查任务取消：取消后返回错误，批量脚本经
+    // `java.cacheContent` 异常尽快中止（不必等脚本自然跑完；脚本不再调用
+    // cacheContent 时由调用侧逐章循环的取消检查兜底）。
+    let sink_book_url = book_url.to_string();
+    let cancel_task = Arc::clone(task);
+    let sink: BatchSaveSink = Arc::new(move |chapter: &BatchChapter, content: &str| {
+        if cancel_task.cancel.load(Ordering::SeqCst) {
+            return Err(LegadoError::Internal(
+                "下载任务已取消，批量正文保存中止".to_string(),
+            ));
+        }
+        crate::api::cache_api::save_chapter_content(
+            &sink_book_url,
+            chapter.index,
+            &chapter.title,
+            content,
+            &chapter.url,
+        )
+    });
+    let deps = match crate::api::web_book::ffi_deps() {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("批量正文抓取依赖注入失败，本段章节回退单章抓取: {e}");
+            return;
+        }
+    };
+    match crate::runtime::block_on(legado_fetcher::web_book::webbook_content_batch(
+        deps,
+        &info.source,
+        &book,
+        &web_chapters,
+        sink,
+    )) {
+        Ok(missing) => log::info!(
+            "批量正文抓取（任务 {task_id}）：本段 {} 章，可批量 {} 章，已保存 {} 章，未保存 {} 章",
+            run.len(),
+            web_chapters.len(),
+            web_chapters.len().saturating_sub(missing.len()),
+            missing.len()
+        ),
+        Err(e) => log::warn!("批量正文抓取失败（任务 {task_id}），未完成章节退回单章下载: {e}"),
     }
 }
 
@@ -1699,6 +2038,7 @@ mod tests {
             window_lock: Mutex::new(()),
             window_cv: Condvar::new(),
             worker_panicked: AtomicBool::new(false),
+            batch_info: Mutex::new(BatchInfoState::Unchecked),
         });
         persist_snapshot(task_id, &task);
         let json =
@@ -1815,18 +2155,33 @@ mod tests {
 
     /// 写入在线书 + 章节目录（章节 URL = 回环服务器 `/ch/{index}`）
     fn setup_online_book(port: u16, chapter_count: i32) -> (String, String) {
+        setup_online_book_with_source(
+            port,
+            chapter_count,
+            serde_json::json!({"content": "class.content@text"}),
+            None,
+        )
+    }
+
+    /// 自定义书源 ruleContent/mainJs 的在线书 + 章节目录（批量正文测试夹具）
+    fn setup_online_book_with_source(
+        port: u16,
+        chapter_count: i32,
+        rule_content: serde_json::Value,
+        main_js: Option<&str>,
+    ) -> (String, String) {
         use legado_core::models::BookChapter;
 
         let source_url = format!("http://127.0.0.1:{port}/src");
-        crate::api::source::add_source(
-            &serde_json::json!({
-                "bookSourceUrl": source_url,
-                "bookSourceName": "下载并发源",
-                "ruleContent": {"content": "class.content@text"},
-            })
-            .to_string(),
-        )
-        .expect("书源写入");
+        let mut source_json = serde_json::json!({
+            "bookSourceUrl": source_url,
+            "bookSourceName": "下载并发源",
+            "ruleContent": rule_content,
+        });
+        if let Some(js) = main_js {
+            source_json["mainJs"] = serde_json::Value::String(js.to_string());
+        }
+        crate::api::source::add_source(&source_json.to_string()).expect("书源写入");
         let book_url = format!("http://127.0.0.1:{port}/book");
         crate::api::bookshelf::add_book(
             &serde_json::json!({
@@ -2682,6 +3037,539 @@ mod tests {
             server.hits.lock().unwrap().is_empty(),
             "worker 在认领前 panic，不应发起 HTTP"
         );
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    // ─── [批量正文] 缓存下载批量接入端到端 ─────────────────────────────
+    //
+    // 回环服务器 + threadCount=1（单 worker，批量段扩展确定性）；批量脚本
+    // 经 java.cacheContent 落章节缓存（内容带「批量」标记），未保存章回退
+    // 单章网络抓取（内容「正文{index}」），以缓存内容与服务端命中计数
+    // 双口径断言分段/映射/回退行为。
+
+    /// 批量源 ruleContent 夹具：正文规则 + contentBatch + maxBatchSize
+    fn batch_rule_content(content_batch: &str, max_batch_size: i32) -> serde_json::Value {
+        serde_json::json!({
+            "content": "class.content@text",
+            "contentBatch": content_batch,
+            "maxBatchSize": max_batch_size,
+        })
+    }
+
+    /// 逐章保存偶数 index 的批量脚本（奇数章留给单章回退）
+    #[cfg(feature = "quickjs")]
+    const BATCH_EVEN_SCRIPT: &str = "var list = chapters;\n\
+for (var i = 0; i < list.length; i++) {\n\
+  if (list[i].index % 2 === 0) java.cacheContent(list[i], '批量' + list[i].index);\n\
+}";
+
+    /// 逐章保存全部章节的批量脚本
+    const BATCH_ALL_SCRIPT: &str = "var list = chapters;\n\
+for (var i = 0; i < list.length; i++) {\n\
+  java.cacheContent(list[i], '批量' + list[i].index);\n\
+}";
+
+    /// 非整除边界：5 章、批量 2 → 段 [0,1],[2,3],[4]；前两段批量保存
+    /// （零网络请求），末段单章回退网络抓取；结果按 index 一一映射
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_chunking_non_multiple_boundary() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            5,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 4).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 5);
+        assert_eq!(progress.failed, 0);
+
+        // 批量保存章：内容为批量脚本产物（未发网络请求）
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("批量{index}"),
+                "章节 {index} 应为批量脚本内容（index 映射正确）: {cached}"
+            );
+        }
+        // 末章（单章段）回退网络抓取
+        let cached4 = crate::api::cache_api::get_chapter_cache(&book_url, 4).unwrap();
+        assert!(
+            cached4.contains("正文4"),
+            "章节 4 应为单章网络抓取内容: {cached4}"
+        );
+
+        let hits = server.hits.lock().unwrap().clone();
+        for index in 0..4 {
+            assert!(
+                !hits.contains_key(&index),
+                "批量已保存章 {index} 不应发网络请求: {hits:?}"
+            );
+        }
+        assert_eq!(
+            hits.get(&4),
+            Some(&1),
+            "章节 4 应恰好网络抓取一次: {hits:?}"
+        );
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 整除边界：4 章、批量 2 → 段 [0,1],[2,3] 全部批量保存，零网络请求
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_exact_multiple_no_network() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            4,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 4);
+        assert_eq!(progress.failed, 0);
+
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("批量{index}"),
+                "章节 {index} 应为批量脚本内容: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits.is_empty(), "全部批量保存不应发网络请求: {hits:?}");
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 单章边界：1 章书 + 批量源 → 段长 1 不执行批量，走原单章路径
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_single_chapter_uses_normal_path() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            1,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 0).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 1);
+
+        let cached = crate::api::cache_api::get_chapter_cache(&book_url, 0).unwrap();
+        assert!(cached.contains("正文0"), "单章应走原单章网络路径: {cached}");
+        let hits = server.hits.lock().unwrap().clone();
+        assert_eq!(hits.get(&0), Some(&1), "单章应恰好网络抓取一次: {hits:?}");
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 缺失章回退：批量脚本只保存偶数章 → 奇数章回退单章网络抓取
+    /// （「未完成章节退回单章下载」语义）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_partial_missing_falls_back_to_network() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            4,
+            batch_rule_content(BATCH_EVEN_SCRIPT, 2),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 4);
+        assert_eq!(progress.failed, 0);
+
+        for index in [0, 2] {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("批量{index}"),
+                "偶数章 {index} 应为批量脚本内容: {cached}"
+            );
+        }
+        for index in [1, 3] {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert!(
+                cached.contains(&format!("正文{index}")),
+                "奇数章 {index} 应回退网络抓取: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        assert_eq!(hits.get(&1), Some(&1), "缺失章 1 应网络抓取一次: {hits:?}");
+        assert_eq!(hits.get(&3), Some(&1), "缺失章 3 应网络抓取一次: {hits:?}");
+        assert!(
+            !hits.contains_key(&0) && !hits.contains_key(&2),
+            "已保存章不应发网络请求: {hits:?}"
+        );
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 批量脚本异常：保存第 1 章后抛错 → 整段回退单章，已保存进度保留
+    /// （对齐上游 runBatch「批量下载失败,未完成章节退回单章下载」）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_script_error_falls_back_keeping_progress() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            2,
+            batch_rule_content(
+                "java.cacheContent(chapters[0], '批量0');\nthrow new Error('批量失败');",
+                2,
+            ),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 1).unwrap();
+        let progress = wait_terminal(task_id);
+        // 批量失败不置任务失败：两章均经单章路径收尾
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 2);
+        assert_eq!(progress.failed, 0);
+
+        let cached0 = crate::api::cache_api::get_chapter_cache(&book_url, 0).unwrap();
+        assert_eq!(
+            cached0, "批量0",
+            "异常前已保存进度应保留（缓存命中即完成）: {cached0}"
+        );
+        let cached1 = crate::api::cache_api::get_chapter_cache(&book_url, 1).unwrap();
+        assert!(
+            cached1.contains("正文1"),
+            "未保存章应回退网络抓取: {cached1}"
+        );
+        let hits = server.hits.lock().unwrap().clone();
+        assert_eq!(
+            hits.get(&1),
+            Some(&1),
+            "未保存章应恰好网络抓取一次: {hits:?}"
+        );
+        assert!(!hits.contains_key(&0), "已保存章不应发网络请求: {hits:?}");
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// JS 源批量：mainJs getContentBatch 函数 + ruleContent.maxBatchSize
+    /// （chapters/book JSON 字符串绑定），全部章节经 java.cacheContent 保存
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_js_source() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let main_js = "function getContentBatch(chapters, book) {\n\
+var list = JSON.parse(chapters);\n\
+for (var i = 0; i < list.length; i++) {\n\
+  java.cacheContent(list[i], 'JS批量' + list[i].index);\n\
+}\n\
+}";
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            4,
+            serde_json::json!({"content": "class.content@text", "maxBatchSize": 2}),
+            Some(main_js),
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 4);
+        assert_eq!(progress.failed, 0);
+
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("JS批量{index}"),
+                "章节 {index} 应为 JS 源批量脚本内容: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits.is_empty(), "JS 源批量保存不应发网络请求: {hits:?}");
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 不支持批量的书源行为零变化：无 contentBatch/maxBatchSize → 全部
+    /// 章节走原单章网络路径（每章恰好一次）
+    #[test]
+    fn test_batch_download_non_batch_source_unchanged() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book(server.port, 4);
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 4);
+        assert_eq!(progress.failed, 0);
+
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert!(
+                cached.contains(&format!("正文{index}")),
+                "章节 {index} 应为网络抓取内容: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        for index in 0..4 {
+            assert_eq!(
+                hits.get(&index),
+                Some(&1),
+                "章节 {index} 应恰好下载一次: {hits:?}"
+            );
+        }
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// 非 quickjs 构建降级：批量规则执行不可用 → webbook_content_batch
+    /// 报错 → 整段回退单章抓取（行为与不支持批量的书源一致）
+    #[cfg(not(feature = "quickjs"))]
+    #[test]
+    fn test_batch_download_without_quickjs_falls_back_to_normal() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            4,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 4);
+        assert_eq!(progress.failed, 0);
+
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert!(
+                cached.contains(&format!("正文{index}")),
+                "非 quickjs 构建应整段回退单章网络抓取: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        for index in 0..4 {
+            assert_eq!(
+                hits.get(&index),
+                Some(&1),
+                "章节 {index} 应恰好下载一次: {hits:?}"
+            );
+        }
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// [审查 B1] 批量脚本执行期间取消：保存回调感知取消使脚本尽快中止、
+    /// 段内逐章处理停止；未处理章不停留在「下载中」（不入在途集合、
+    /// 终态后在途为空），终态 cancelled；取消前已保存进度保留
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_cancel_during_script_stops_promptly() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        let server = start_chapter_server(5);
+        // 批量脚本：保存章 0 后忙等 3 秒（给主线程检出并取消的时间窗），
+        // 再保存其余章。若保存回调不检查取消，脚本会把全部章存完
+        // （章 1 起入缓存）；修复后取消落在忙等窗口内，章 1 保存即抛错
+        // 中止脚本，随后逐章循环也因取消停止。
+        let script = "var list = chapters;\n\
+java.cacheContent(list[0], '批量0');\n\
+var t0 = Date.now();\n\
+while (Date.now() - t0 < 3000) {}\n\
+for (var i = 1; i < list.length; i++) {\n\
+  java.cacheContent(list[i], '批量' + list[i].index);\n\
+}";
+        let (book_url, source_url) =
+            setup_online_book_with_source(server.port, 4, batch_rule_content(script, 2), None);
+
+        let task_id = cache_download_start(&book_url, 0, 3).unwrap();
+        // 等章 0 经批量脚本落缓存（脚本已进入忙等窗口）
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let cached0 = crate::api::cache_api::get_chapter_cache(&book_url, 0).unwrap();
+            if cached0 == "批量0" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "章 0 未在 10s 内被批量脚本保存"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // 批量执行期间段内章节均为在途（§2.43.7 口径：run_batch_fetch
+        // 整段标记在途）
+        let in_flight_during = cache_download_running_chapters(&book_url).unwrap();
+        assert!(
+            in_flight_during.contains(&0) && in_flight_during.contains(&1),
+            "批量执行期间段内章 0/1 应在途: {in_flight_during:?}"
+        );
+        assert!(cache_download_cancel(task_id).unwrap());
+
+        // 等终态（忙等剩余时间 + 中止收尾，15s 内必须完成）
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let progress = loop {
+            let p = cache_download_progress(task_id).unwrap();
+            if p.status != "running" {
+                break p;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "取消后任务未在 15s 内进入终态: {p:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        };
+        assert_eq!(
+            progress.status, "cancelled",
+            "取消后任务应进入 cancelled 终态: {progress:?}"
+        );
+        assert_eq!(
+            progress.completed + progress.failed,
+            0,
+            "取消后段内逐章处理应停止（无章进入处理计数）: {progress:?}"
+        );
+
+        // 取消前已保存进度保留；章 1-3 未被保存/处理（脚本中止 + 循环
+        // 停止 + 未认领）
+        let cached0 = crate::api::cache_api::get_chapter_cache(&book_url, 0).unwrap();
+        assert_eq!(cached0, "批量0", "取消前已保存进度应保留: {cached0}");
+        for index in 1..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert!(
+                cached.is_empty(),
+                "取消后章 {index} 不应被保存或处理: {cached}"
+            );
+        }
+        // 零网络请求：批量脚本纯 JS，取消后剩余章也不回退单章抓取
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits.is_empty(), "取消后不应有章节发起网络请求: {hits:?}");
+        // 终态后无在途章（未处理章不停留在「下载中」）
+        assert!(
+            cache_download_running_chapters(&book_url)
+                .unwrap()
+                .is_empty(),
+            "终态后不应再有在途章"
+        );
+
+        cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// [审查 B1] 批量执行前取消检查：已取消任务的 `attempt_batch_fetch`
+    /// 不发起批量脚本（可批量书源 + 章节已入库——若检查缺失，脚本会把
+    /// 章 0/1 存入缓存）
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_attempt_skipped_when_cancelled_before_run() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+
+        let server = start_chapter_server(5);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            2,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+
+        let task = Arc::new(TaskInner {
+            book_url: book_url.clone(),
+            start_chapter: 0,
+            end_chapter: 1,
+            total: 2,
+            completed: AtomicI32::new(0),
+            failed: AtomicI32::new(0),
+            next_dispatch: AtomicI32::new(2),
+            finished_prefix: AtomicI32::new(0),
+            cancel: AtomicBool::new(true), // 已取消
+            status: Mutex::new("cancelled".to_string()),
+            failed_chapters: Mutex::new(HashSet::new()),
+            finished_ahead: Mutex::new(HashSet::new()),
+            in_flight: Mutex::new(HashSet::new()),
+            state_lock: Mutex::new(()),
+            window_lock: Mutex::new(()),
+            window_cv: Condvar::new(),
+            worker_panicked: AtomicBool::new(false),
+            batch_info: Mutex::new(BatchInfoState::Unchecked),
+        });
+        attempt_batch_fetch(&task, u64::MAX, &book_url, &[0, 1]);
+
+        for index in 0..2 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert!(
+                cached.is_empty(),
+                "取消后不应执行批量（章 {index} 被保存）: {cached}"
+            );
+        }
 
         cleanup_online_book(&book_url, &source_url);
     }

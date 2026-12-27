@@ -119,7 +119,8 @@ const PROBE_EXPR: &str = r#"(function(){
     login: st(typeof login),
     loginAction: st(typeof loginAction),
     getReviewSummary: st(typeof getReviewSummary),
-    getReviewDetail: st(typeof getReviewDetail)
+    getReviewDetail: st(typeof getReviewDetail),
+    getContentBatch: st(typeof getContentBatch)
   });
 })()"#;
 
@@ -168,6 +169,12 @@ fn extract_quickjs(text: &str) -> LegadoResult<BookSource> {
     let obj = value
         .as_object_mut()
         .ok_or_else(|| LegadoError::JsEngine(format!("{} 配置对象不是合法对象", config_name)))?;
+
+    // 3.5 读取 config.maxBatchSize（对齐 Kotlin readMaxBatchSize，
+    // JsSourceConfig.kt:196-208；须在剥离键之前读取——maxBatchSize 是
+    // config 级键，不属于 BookSource 字段，批量数量在配对校验后单独回填
+    // 到 ruleContent）
+    let max_batch_size = read_max_batch_size(obj, &config_name)?;
 
     // 4. 剥离规则键（mainJs 由本流程回填，规则体不进入 BookSource 字段）
     for key in STRIPPED_KEYS {
@@ -287,9 +294,58 @@ fn extract_quickjs(text: &str) -> LegadoResult<BookSource> {
         ));
     }
 
+    // 批量正文配对（对齐 Kotlin JsSourceConfig.kt:182-189）：
+    // - 声明 maxBatchSize → 必须存在 getContentBatch 函数，且批量数量单独
+    //   回填 ruleContent（ruleContent 已被剥离；JS 源批量正文用函数而非
+    //   规则字符串，contentBatch 保持 None）
+    // - 声明 getContentBatch 函数 → 必须存在 config.maxBatchSize
+    // 注：上游 else 分支只认 `is Function`（声明为值的同名变量不报错），
+    // 此处用探测三态的 "fn" 对齐。
+    if let Some(size) = max_batch_size {
+        if probe_of("getContentBatch") != "fn" {
+            return Err(LegadoError::JsEngine(
+                "JS源声明了 maxBatchSize,缺少配对的 getContentBatch 函数".to_string(),
+            ));
+        }
+        source.rule_content = Some(legado_core::models::rule::ContentRule {
+            max_batch_size: Some(size),
+            ..Default::default()
+        });
+    } else if probe_of("getContentBatch") == "fn" {
+        return Err(LegadoError::JsEngine(
+            "JS源声明了 getContentBatch,缺少配对的 config.maxBatchSize".to_string(),
+        ));
+    }
+
     // 9. mainJs 回填完整脚本
     source.main_js = Some(text.to_string());
     Ok(source)
+}
+
+/// 读取 config.maxBatchSize：批量正文每批的章节数，缺省表示不启用批量
+/// （对齐 Kotlin `readMaxBatchSize`，JsSourceConfig.kt:196-208）
+///
+/// 必须是 JSON 整数（字符串/布尔/小数均报错「必须是整数」，对齐
+/// `isNumber + intValueExact`）；`<= 1` 报错「不启用批量时删除该字段」；
+/// 有效值收敛上限 [`BookSource::MAX_CONTENT_BATCH_SIZE`]（50，对齐
+/// `coerceAtMost`）。
+fn read_max_batch_size(
+    obj: &serde_json::Map<String, Value>,
+    config_name: &str,
+) -> LegadoResult<Option<i32>> {
+    let Some(element) = obj.get("maxBatchSize") else {
+        return Ok(None);
+    };
+    let size = element
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| LegadoError::JsEngine(format!("{config_name}.maxBatchSize 必须是整数")))?;
+    if size <= 1 {
+        return Err(LegadoError::JsEngine(format!(
+            "{config_name}.maxBatchSize 必须大于1,不启用批量时删除该字段"
+        )));
+    }
+    Ok(Some(size.min(BookSource::MAX_CONTENT_BATCH_SIZE)))
 }
 
 /// 归一化 exploreUrl（对齐 Kotlin normalizeExploreUrl）
@@ -1120,5 +1176,118 @@ mod tests {
             src.login_ui.as_ref().is_none_or(|s| s.trim().is_empty()),
             "空 loginUi 应被移除"
         );
+    }
+
+    // ── extract：maxBatchSize / getContentBatch 批量正文配对 ──
+    // （对齐 Kotlin JsSourceConfig.kt:182-208 readMaxBatchSize + 配对校验）
+
+    /// 批量配对测试夹具：拼完整 JS 源脚本（三个必备函数 + 可选
+    /// getContentBatch），`config_entry` 注入 config 附加键值
+    #[cfg(feature = "quickjs")]
+    fn batch_pair_source(config_entry: &str, with_batch_fn: bool) -> String {
+        let batch_fn = if with_batch_fn {
+            "\nfunction getContentBatch(chapters, book) { return chapters; }"
+        } else {
+            ""
+        };
+        format!(
+            "var config = {{ bookSourceUrl: 'u', bookSourceName: 'n'{config_entry} }};\n\
+             function search(k) {{ return k; }}\n\
+             function getChapters() {{ return []; }}\n\
+             function getContent() {{ return ''; }}{batch_fn}"
+        )
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_max_batch_size_pairs_with_get_content_batch() {
+        let text = batch_pair_source(", maxBatchSize: 5", true);
+        let src = extract(&text).expect("配对完整应提取成功");
+        let rule = src.rule_content.expect("应回填 ruleContent");
+        assert_eq!(rule.max_batch_size, Some(5));
+        // JS 源批量规则是 getContentBatch 函数，contentBatch 保持空
+        assert!(
+            rule.content_batch
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty(),
+            "contentBatch 应为空: {:?}",
+            rule.content_batch
+        );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_max_batch_size_without_function_fails() {
+        let text = batch_pair_source(", maxBatchSize: 5", false);
+        let err = extract(&text).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("JS源声明了 maxBatchSize,缺少配对的 getContentBatch 函数"),
+            "{}",
+            err
+        );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_get_content_batch_without_max_batch_size_fails() {
+        let text = batch_pair_source("", true);
+        let err = extract(&text).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("JS源声明了 getContentBatch,缺少配对的 config.maxBatchSize"),
+            "{}",
+            err
+        );
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_max_batch_size_must_be_integer() {
+        // 字符串/小数/布尔/null 均非整数（对齐 readMaxBatchSize isNumber 校验）
+        for bad in ["'5'", "1.5", "true", "null"] {
+            let text = batch_pair_source(&format!(", maxBatchSize: {bad}"), true);
+            let err = extract(&text).unwrap_err();
+            assert!(
+                err.to_string().contains("config.maxBatchSize 必须是整数"),
+                "maxBatchSize={bad}: {}",
+                err
+            );
+        }
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_max_batch_size_must_be_greater_than_one() {
+        for bad in ["1", "0", "-3"] {
+            let text = batch_pair_source(&format!(", maxBatchSize: {bad}"), true);
+            let err = extract(&text).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("config.maxBatchSize 必须大于1,不启用批量时删除该字段"),
+                "maxBatchSize={bad}: {}",
+                err
+            );
+        }
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_max_batch_size_clamped_to_50() {
+        // 超过 MAX_CONTENT_BATCH_SIZE(50) 收敛到上限（对齐 Kotlin coerceAtMost）
+        let text = batch_pair_source(", maxBatchSize: 999", true);
+        let src = extract(&text).expect("提取应成功");
+        assert_eq!(src.rule_content.unwrap().max_batch_size, Some(50));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn extract_without_batch_fields_keeps_rule_content_none() {
+        // 无 maxBatchSize 且无 getContentBatch → 不回填 ruleContent（现状不变）
+        let text = batch_pair_source("", false);
+        let src = extract(&text).expect("提取应成功");
+        assert!(src.rule_content.is_none(), "无批量声明不应回填 ruleContent");
     }
 }

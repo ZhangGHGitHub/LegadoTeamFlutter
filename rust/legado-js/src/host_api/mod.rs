@@ -7,6 +7,10 @@
 pub mod archive_utils;
 #[cfg(feature = "quickjs")]
 pub mod asymmetric_crypto;
+/// 批量正文上下文与 `java.cacheContent` 宿主桥（对齐上游
+/// `BatchContentContext.kt`；上下文/线程局部绑定无 feature 门控，
+/// QuickJS 桥部分随 quickjs feature 门控）
+pub mod batch_content;
 pub mod cache_store;
 /// 能力受限台账：未知 Java 符号 + jsLib 加载失败登记（队列④，无 feature 门控）
 pub mod capability_ledger;
