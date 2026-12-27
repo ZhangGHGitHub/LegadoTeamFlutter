@@ -40,6 +40,57 @@ class SystemBarService {
   static final ValueNotifier<bool?> readerStatusBarIconDark =
       ValueNotifier<bool?>(null);
 
+  /// [DEF-537-01] 正在接管系统栏显示模式的阅读页集合。
+  ///
+  /// 阅读页通过 `SystemUiMode.manual` + `overlays` 隐藏状态栏/导航栏；
+  /// 接管期间 [apply] 只同步样式（图标深浅/颜色/原生通道），不调用
+  /// `setEnabledSystemUIMode`，避免 edgeToEdge / 全 overlays 把阅读页的
+  /// 隐藏状态覆盖掉。使用持有者集合而非单个布尔值：支持阅读页之上再打开
+  /// 阅读页/替换阅读页，每个阅读页 State 在 initState 接管、dispose 释放
+  /// 自身，全部退出后才恢复由全局 apply 管理系统栏显示模式；阅读页被
+  /// 不透明整页覆盖时暂停接管，返回阅读页时恢复接管。
+  static final Set<Object> _readerSystemUiModeOwners = <Object>{};
+
+  /// [DEF-537-01] 阅读页系统栏显示模式接管状态变化通知（true=接管中）。
+  ///
+  /// 接管开始/结束（含阅读页被整页覆盖暂停接管、返回阅读页恢复接管）
+  /// 时通知 [SystemBarBinder] 重新运行全局同步：接管中全局 apply 只更新
+  /// 样式，接管结束后由 apply 按应用设置（透明状态栏等）恢复显示模式。
+  static final ValueNotifier<bool> readerSystemUiModeTakeover =
+      ValueNotifier<bool>(false);
+
+  /// [DEF-537-01] 当前是否有阅读页正在管理系统栏显示模式
+  static bool get readerManagesSystemUiMode =>
+      _readerSystemUiModeOwners.isNotEmpty;
+
+  static void _syncReaderSystemUiModeTakeover() {
+    final managed = _readerSystemUiModeOwners.isNotEmpty;
+    if (readerSystemUiModeTakeover.value != managed) {
+      readerSystemUiModeTakeover.value = managed;
+    }
+  }
+
+  /// [DEF-537-01] 阅读页进入/重新显示：接管系统栏显示模式。
+  ///
+  /// 返回本次是否新加入了持有者集合：`true` = 本页此前未接管（首次进入
+  /// 或从被不透明整页覆盖的暂停接管恢复）；`false` = 本页已在接管中
+  /// （例如浮层路由开关触发的路由栈变化）。
+  static bool acquireReaderSystemUiMode(Object owner) {
+    final added = _readerSystemUiModeOwners.add(owner);
+    if (added) {
+      _syncReaderSystemUiModeTakeover();
+    }
+    return added;
+  }
+
+  /// [DEF-537-01] 阅读页退出：按 owner 释放系统栏显示模式接管（dispose
+  /// 顶部调用，确保组件树移除等异常路径也可靠清除）
+  static void releaseReaderSystemUiMode(Object owner) {
+    if (_readerSystemUiModeOwners.remove(owner)) {
+      _syncReaderSystemUiModeTakeover();
+    }
+  }
+
   /// [DEF-536-01] 计算系统栏样式（[apply] 下发与阅读页 `AnnotatedRegion`
   /// 声明共用同一份逻辑）。
   ///
@@ -141,7 +192,11 @@ class SystemBarService {
     final statusBarColor = overlayStyle.statusBarColor!;
     final navBarColor = overlayStyle.systemNavigationBarColor!;
 
-    if (platformIsAndroid()) {
+    // [DEF-537-01] 阅读页活动期间由阅读页自己管理系统栏显示模式
+    // （_applySystemChrome 用 manual + overlays 隐藏状态栏/导航栏），
+    // 全局同步只更新样式，不得调用 setEnabledSystemUIMode 改回
+    // edgeToEdge / 全 overlays，否则会把阅读页的隐藏设置冲掉。
+    if (platformIsAndroid() && !readerManagesSystemUiMode) {
       if (transparentStatusBar) {
         await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       } else {

@@ -344,6 +344,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   @override
   void initState() {
     super.initState();
+    // [DEF-537-01] 声明由本页接管系统栏显示模式（隐藏状态栏/导航栏），
+    // 避免 SystemBarBinder 重应用样式时把 manual 模式改回 edgeToEdge
+    SystemBarService.acquireReaderSystemUiMode(this);
     // [深色状态栏图标] 监听路由栈变化（不透明页面级路由覆盖/回归判定）
     opaquePageRouteObserver.revision.addListener(_onRouteStackChanged);
     // [DEF-536-01] 监听覆盖值变化 → 更新本页 AnnotatedRegion 声明的样式
@@ -455,11 +458,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void _onOpaqueRouteCovered() {
     _coveredByOtherRoute = true;
     _clearReaderStatusBarOverrideIfOwned();
+    // [DEF-537-01] 本页被整页覆盖期间暂停系统栏显示模式接管（对齐原版
+    // 目录页独立 Activity 不隐藏系统栏）：接管释放通知让全局同步按应用
+    // 设置恢复系统栏显示模式
+    SystemBarService.releaseReaderSystemUiMode(this);
   }
 
   /// [深色状态栏图标] 上层不透明页面级路由退出：按当前主题恢复本页覆盖
   void _onOpaqueRouteRevealed() {
     _coveredByOtherRoute = false;
+    // [DEF-537-01] 只有本页此前处于暂停接管（被不透明整页覆盖）而本次
+    // 重新加入接管集合时，才重新应用本页隐藏设置（对齐原版
+    // ReadBookActivity.onResume → upSystemUiVisibility）；浮层路由开关
+    // 不会释放接管，不重新下发方向/重置 keepLight 计时。配置尚未加载
+    // 完成时跳过，待 _loadAdvancedConfig 完成后按加载结果应用（其内部
+    // _applySystemChrome 会被覆盖守卫拦截直到重新显示）。
+    if (SystemBarService.acquireReaderSystemUiMode(this)) {
+      final cfg = ref.read(readerAdvConfigProvider);
+      if (cfg != null) {
+        _applySystemChrome(cfg);
+      }
+    }
     _syncReaderStatusBarIcon();
   }
 
@@ -527,6 +546,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   @override
   void dispose() {
+    // [DEF-537-01] 先释放系统栏显示模式接管（置前保证后续清理抛错也会
+    // 释放），退出后全局 apply 可重新按偏好设置显示模式
+    SystemBarService.releaseReaderSystemUiMode(this);
     // [DEF-536-01] 先注销覆盖值监听，再走下面清除覆盖值（避免 dispose
     // 期间触发自身 setState）
     SystemBarService.readerStatusBarIconDark.removeListener(
@@ -562,7 +584,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // [UI-fix v2.0.3 | 2026-08-08] 退出阅读器恢复系统 UI 与方向
     // （hideStatusBar/hideNavigationBar/screenOrientation 仅阅读页内生效，
     // 对标原版 ReadBookActivity 退出时 upSystemUiMode 还原）— Qoder
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    // [DEF-537-01] 不再在此写死 edgeToEdge：上方 releaseReaderSystemUiMode
+    // 已触发 SystemBarBinder 重新同步，由 apply 按应用设置（透明状态栏等）
+    // 恢复显示模式；若仍有其它阅读页接管（嵌套阅读页）则保留其模式。
     SystemChrome.setPreferredOrientations(const []);
     // [深色状态栏图标] 仅当覆盖值仍由本页持有（当前值是自己设置的那个）
     // 才清回 null：嵌套阅读页/替换阅读页时不得清掉其它仍在显示的阅读页
@@ -710,10 +734,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final overlays = <SystemUiOverlay>[];
     if (!cfg.hideStatusBar || showMenu) overlays.add(SystemUiOverlay.top);
     if (!cfg.hideNavigationBar) overlays.add(SystemUiOverlay.bottom);
-    SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.manual,
-      overlays: overlays,
-    );
+    // [DEF-537-01] 本页被其它整页路由覆盖期间不修改系统栏显示模式
+    // （例如菜单显隐触发本方法），避免把上层页面的显示模式隐藏掉
+    final coveredByOpaquePage =
+        _coveredByOtherRoute || _hasOpaquePageAbove;
+    if (!coveredByOpaquePage) {
+      SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.manual,
+        overlays: overlays,
+      );
+    }
     SystemChrome.setPreferredOrientations(
       _orientationsFor(cfg.screenOrientation),
     );

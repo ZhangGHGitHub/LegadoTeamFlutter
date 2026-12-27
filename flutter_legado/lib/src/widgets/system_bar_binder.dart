@@ -30,12 +30,20 @@ class _SystemBarBinderState extends ConsumerState<SystemBarBinder>
     // [深色状态栏图标] 阅读页临时覆盖（主题 darkStatusIcon*）变化时
     // 重应用全局样式；阅读页退出置回 null 即恢复全局推算值
     SystemBarService.readerStatusBarIconDark.addListener(_onOverrideChanged);
+    // [DEF-537-01] 阅读页系统栏显示模式接管状态变化（开始/结束/暂停/
+    // 恢复）时重应用：接管中只同步样式，非接管时按应用设置恢复显示模式
+    SystemBarService.readerSystemUiModeTakeover.addListener(
+      _onTakeoverChanged,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
   }
 
   @override
   void dispose() {
     SystemBarService.readerStatusBarIconDark.removeListener(_onOverrideChanged);
+    SystemBarService.readerSystemUiModeTakeover.removeListener(
+      _onTakeoverChanged,
+    );
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -56,6 +64,11 @@ class _SystemBarBinderState extends ConsumerState<SystemBarBinder>
   /// 推迟到本帧末、组件树稳定后再重应用；若本组件已随旧树卸载，帧末
   /// 回调里 mounted=false 直接跳过。
   void _onOverrideChanged() {
+    _requestApply();
+  }
+
+  /// [DEF-537-01] 阅读页系统栏显示模式接管状态变化入口
+  void _onTakeoverChanged() {
     _requestApply();
   }
 

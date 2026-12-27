@@ -149,4 +149,46 @@ void main() {
       );
     });
   });
+
+  group('阅读页系统栏显示模式接管（DEF-537-01）', () {
+    test('两个持有者先后接管：释放一个仍接管，释放另一个后结束', () {
+      final ownerA = Object();
+      final ownerB = Object();
+      addTearDown(() {
+        SystemBarService.releaseReaderSystemUiMode(ownerA);
+        SystemBarService.releaseReaderSystemUiMode(ownerB);
+      });
+
+      expect(
+        SystemBarService.acquireReaderSystemUiMode(ownerA),
+        isTrue,
+        reason: '首次接管加入集合返回 true',
+      );
+      expect(SystemBarService.readerManagesSystemUiMode, isTrue);
+      expect(
+        SystemBarService.acquireReaderSystemUiMode(ownerA),
+        isFalse,
+        reason: '同一持有者重复接管不新加入集合返回 false',
+      );
+      expect(
+        SystemBarService.acquireReaderSystemUiMode(ownerB),
+        isTrue,
+        reason: '第二个持有者接管新加入集合返回 true',
+      );
+      expect(SystemBarService.readerManagesSystemUiMode, isTrue);
+
+      SystemBarService.releaseReaderSystemUiMode(ownerA);
+      expect(
+        SystemBarService.readerManagesSystemUiMode,
+        isTrue,
+        reason: '仍有一个持有者接管时保持接管状态',
+      );
+      SystemBarService.releaseReaderSystemUiMode(ownerB);
+      expect(
+        SystemBarService.readerManagesSystemUiMode,
+        isFalse,
+        reason: '全部持有者释放后结束接管',
+      );
+    });
+  });
 }
