@@ -113,8 +113,10 @@ void main() {
       await tester.pumpWidget(wrap(const BookGroupScreen()));
       await tester.pumpAndSettle();
 
-      // 点击 FAB 打开新建对话框
-      await tester.tap(find.byType(FloatingActionButton));
+      // [2.0.529 验收七-2 修复 | 20261227] 新建分组入口自右下角 FAB 移到
+      // 顶栏最右（IconButton，tooltip=新建分组，FAB 遮挡底部导航问题），
+      // 定位改用入口 key；对话框行为不变。
+      await tester.tap(find.byKey(const ValueKey('group-add-entry')));
       await tester.pumpAndSettle();
       expect(find.text('新建分组'), findsOneWidget);
 

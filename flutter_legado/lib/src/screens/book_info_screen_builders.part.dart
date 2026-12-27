@@ -1268,26 +1268,48 @@ extension _BookInfoBuilders on _BookInfoScreenState {
                   // [LAYOUT_PLAN P4] 外层 Hero 接管过渡，flightShuttle 走全局
                   // coverFlightShuttleBuilder（内层 heroTag 置空防嵌套），
                   // tag 统一 book-cover:
-                  child: Hero(
-                    tag: 'book-cover:${book.bookUrl}',
-                    flightShuttleBuilder: coverFlightShuttleBuilder,
-                    child: BookCover(
-                      coverUrl: book.customCoverUrl ?? book.coverUrl,
-                      bookName: book.name,
-                      bookAuthor: book.author,
-                      // [U2 | 台账 0917] 110×160dp 圆角 3（原版
-                      // activity_book_info.xml iv_cover 精确值 + ref PIL
-                      // 实测 112×156dp；2.0.276 的 120×260 偏大，回缩）
-                      width: 110,
-                      height: 160,
-                      borderRadius: 3,
-                      sourceOrigin: book.origin,
-                      // [批39] 跟随「限制封面比例」：关闭时按原图比例
-                      // 自适应高度（参考版 BookInfoScreen 同口径）
-                      adaptAspectRatio: true,
-                      adaptiveMinHeight: 110,
-                      adaptiveMaxHeight: 250,
-                    ),
+                  // [Hero 冲突修复 | 20261227] 双护栏（2.0.529 验收七-1 同型
+                  // 崩溃的机制性预防）：
+                  // 1. tag 优先取来源卡片登记的 sharedCoverTag（发现页用
+                  //    book-cover:explore: 命名空间，与书架/搜索隔离），缺省
+                  //    回落 book-cover:<bookUrl>，既有入口行为不变；
+                  // 2. 详情页驻留列表-详情右栏（nested Navigator）时不挂
+                  //    Hero：左列表卡与右栏详情同属 home 路由子树，同 tag
+                  //    必触发同路由重复断言（heroes.dart:289；右栏隐藏期间
+                  //    栈保留、元素仍参与 root 过渡扫描）；且右栏形态下列
+                  //    表与详情并排展示，封面过渡本就无意义。
+                  child: Builder(
+                    builder: (heroContext) {
+                      final cover = BookCover(
+                        coverUrl: book.customCoverUrl ?? book.coverUrl,
+                        bookName: book.name,
+                        bookAuthor: book.author,
+                        // [U2 | 台账 0917] 110×160dp 圆角 3（原版
+                        // activity_book_info.xml iv_cover 精确值 + ref PIL
+                        // 实测 112×156dp；2.0.276 的 120×260 偏大，回缩）
+                        width: 110,
+                        height: 160,
+                        borderRadius: 3,
+                        sourceOrigin: book.origin,
+                        // [批39] 跟随「限制封面比例」：关闭时按原图比例
+                        // 自适应高度（参考版 BookInfoScreen 同口径）
+                        adaptAspectRatio: true,
+                        adaptiveMinHeight: 110,
+                        adaptiveMaxHeight: 250,
+                      );
+                      final paneScope =
+                          MainDetailPaneScope.maybeOf(heroContext);
+                      final inDetailPane = paneScope != null &&
+                          paneScope.controller.navigatorKey?.currentState ==
+                              Navigator.of(heroContext);
+                      if (inDetailPane) return cover;
+                      return Hero(
+                        tag: widget.sharedCoverTag ??
+                            'book-cover:${book.bookUrl}',
+                        flightShuttleBuilder: coverFlightShuttleBuilder,
+                        child: cover,
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(width: 17),

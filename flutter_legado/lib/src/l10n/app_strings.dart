@@ -5622,9 +5622,12 @@ class AppStrings {
   static String get groupSortByBookCount => _get('按书籍数量', 'By book count');
   static String get groupLoading => _get('加载分组...', 'Loading groups...');
   static String get groupEmpty => _get('还没有分组', 'No groups yet');
+  // [2.0.529 验收七-2 修复 | 20261227] 新建分组入口从右下角 FAB 移到顶栏最右
+  // （对齐参考版 GroupManageSheet 头部 endAction），空态文案同步改指引，
+  // 避免用户按旧文案去点右下角而落到主导航区域。
   static String get groupEmptyHint => _get(
-      '点击右下角按钮创建第一个分组',
-      'Tap the button in the bottom right to create your first group');
+      '点击右上角按钮创建第一个分组',
+      'Tap the top-right button to create your first group');
   static String groupBookCount(int count) =>
       _locale == 'zh' ? '$count 本书' : '$count book(s)';
   static String get groupShowOnShelf => _get('在书架显示', 'Shown on bookshelf');

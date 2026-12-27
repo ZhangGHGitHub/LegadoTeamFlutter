@@ -25,6 +25,18 @@ import '../widgets/custom_refresh_indicator.dart';
 import '../widgets/navigation/main_detail_pane_scope.dart';
 import '../widgets/skeleton.dart';
 
+/// [Hero 冲突修复 | 20261227] 发现页书籍封面 Hero tag（唯一真源）。
+///
+/// 发现标签页与书架标签页同属 home 路由（PageView keep-alive 使访问过的
+/// 标签页常驻同一路由子树），同一本书可同时出现在两个列表——裸
+/// `book-cover:<bookUrl>` 会在同一路由子树内产生重复 tag Hero，任何涉及
+/// home 路由的过渡都会触发 Flutter 断言（heroes.dart:289，与 2.0.529 实机
+/// 验收七-1 崩溃同型）。发现页标签加 `explore:` 命名空间与书架/搜索隔离；
+/// 「列表 → 详情」封面过渡由 [_ExploreBookListState._showBookInfo] 把本
+/// tag 经 [BookInfoArgs.sharedCoverTag] 传给详情页封面 Hero 保持配对。
+String exploreBookCoverHeroTag(String bookUrl) =>
+    'book-cover:explore:$bookUrl';
+
 /// 登录引导错误视图（书源需登录时展示，提供「去登录」主按钮与重试）
 ///
 /// apple-ui-designer：系统灰阶卡片、明确的主次按钮层级、克制的错误文案。
@@ -687,10 +699,16 @@ class _ExploreBookListState extends ConsumerState<ExploreBookList> {
     );
     // [设置批2b-2c] 列表-详情：宽屏进右栏（左书单保持），窄屏/off root
     // 全屏；左列表选择书 A→B 替换旧右栏栈（replace）。
+    // [Hero 冲突修复 | 20261227] 经 BookInfoArgs.sharedCoverTag 把发现页
+    // 命名空间 tag 传给详情页封面 Hero，保持「列表 → 详情」过渡配对
+    // （见 [exploreBookCoverHeroTag]）。
     pushMainDetailNamed(
       context,
       AppRoutes.bookInfo,
-      arguments: bookObj,
+      arguments: BookInfoArgs(
+        book: bookObj,
+        sharedCoverTag: exploreBookCoverHeroTag(book.bookUrl),
+      ),
       replace: true,
       source: MainTab.explore,
     );
@@ -785,7 +803,15 @@ class _BookItem extends ConsumerWidget {
                 adaptiveMinHeight: compact ? 36 : 45,
                 adaptiveMaxHeight: compact ? 84 : 105,
                 // [LAYOUT_MOTION_AUDIT M1] 发现结果封面补 Hero（进详情过渡）
-                heroTag: 'book-cover:${book.bookUrl}',
+                // [Hero 冲突修复 | 20261227] 发现页标签命名空间化：发现标签页
+                // 与书架标签页同属 home 路由（PageView keep-alive，访问过的
+                // 标签页常驻同一子树），同一本书可同时出现在两个列表——裸
+                // `book-cover:<bookUrl>` 会在同一路由子树内产生重复 tag Hero，
+                // 任何涉及 home 路由的过渡都会触发断言（heroes.dart:289）。
+                // 加 `explore:` 命名空间与书架/搜索隔离；进详情过渡由
+                // _showBookInfo 把本 tag 经 BookInfoArgs.sharedCoverTag 传给
+                // 详情页封面 Hero 保持配对。
+                heroTag: exploreBookCoverHeroTag(book.bookUrl),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -926,7 +952,9 @@ class _BookGridItem extends StatelessWidget {
                 width: constraints.maxWidth,
                 height: constraints.maxHeight,
                 sourceOrigin: book.origin,
-                heroTag: 'book-cover:${book.bookUrl}',
+                // [Hero 冲突修复 | 20261227] 命名空间化，见
+                // [exploreBookCoverHeroTag] 文档注释
+                heroTag: exploreBookCoverHeroTag(book.bookUrl),
               ),
             ),
           ),

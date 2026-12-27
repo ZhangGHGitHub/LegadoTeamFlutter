@@ -420,6 +420,12 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
   /// 下一次批量操作会带上幽灵 url）。记录删除失败置 `state.error` 后向上
   /// 抛出，由调用方提示（不静默假装成功）。
   ///
+  /// [CI 修复 2026-12-27] 删除完成后选中集合只保留「仍然看得见并且仍然
+  /// 在书架上」的已选书：除移出已删除的书外，还移出当前不可见的已选书
+  /// （可见口径与 [visibleGroupBooks] 一致——过滤态下屏外的私密未授权书
+  /// 等）。否则会出现「已选 N 本」计数大于 0、用户却看不到任何选中书的
+  /// 不一致状态（bookshelf_filter_test「过滤态全选排除私密未授权书」守护）。
+  ///
   /// [审查 P1 误删防护] 只删除「当前可见 ∩ 已选」：过滤态下屏上不可见的
   /// 选中项（私密未授权书/其他分组残留）一律不进入删除请求。
   Future<DeleteBooksResult> deleteSelectedBooks({
@@ -444,6 +450,18 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
             .toSet(),
       );
       await _loadBooks();
+      // [CI 修复 2026-12-27] 重拉后按最新可见性收敛选中集合：只保留
+      // 「仍然看得见并且仍然在书架上」的已选书——除已删除的书外，当前
+      // 不可见的已选书（过滤态屏外的私密未授权书等）一并移出，避免
+      // 「已选 N 本」大于 0 却看不到任何选中书的不一致状态。
+      final visibleUrls = {
+        for (final b in visibleGroupBooks()) b.bookUrl,
+      };
+      state = state.copyWith(
+        selectedUrls: state.selectedUrls
+            .where((u) => visibleUrls.contains(u))
+            .toSet(),
+      );
       return result;
     } catch (e) {
       state = state.copyWith(error: _mapError(e));

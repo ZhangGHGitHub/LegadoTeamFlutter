@@ -468,6 +468,23 @@ extension _SearchBuilders on _SearchScreenState {
     // 大小写）。展示层在已分桶结果之上做排除过滤，空词表 = 不过滤（原样返回）。
     final results = _filterSearchResults(state.results);
 
+    // [Hero 冲突修复 | 20261227] 多源同 bookUrl 去重（2.0.529 实机验收七-1，
+    // 崩溃 10:56:28）：搜索结果去重键 =「书名|作者|书源」三段（不含 bookUrl，
+    // 见 search_notifier.dart `_seenKeys`），不同书源可返回 bookUrl 相同的多条
+    // 结果（实机：测试站多个 QA 书源搜索页都返回 href=/book/1.html，经 Rust
+    // resolve_url 解析为同一绝对 URL）。结果封面 heroTag 只用 bookUrl，同屏
+    // 构建 ≥2 条同 bookUrl 项时搜索路由子树内即存在多个同 tag Hero，任何涉及
+    // 搜索页的路由过渡（点结果进详情/详情返回搜索页/搜索页返回书架）都会触发
+    // HeroController 同 tag 断言（heroes.dart:289）。修复语义（对齐任务裁决
+    // 「重复时只让一张卡片参与过渡」）：每个 bookUrl 仅首条结果的封面携带
+    // Hero（保留进详情过渡动画），后续重复项封面不带 Hero（条目渲染/点击行为
+    // 不变；点击打开的仍是同一 bookUrl，详情页 Hero 与首条 tag 仍配对）。
+    // 回归测试：test/widget/search_result_hero_duplicate_test.dart。
+    final firstHeroIndexByUrl = <String, int>{};
+    for (var i = 0; i < results.length; i++) {
+      firstHeroIndexByUrl.putIfAbsent(results[i].book.bookUrl, () => i);
+    }
+
     // [批次B G-B-05] 书架实时数据（对标原版 appDb.bookDao.flowAll 响应式流）：
     // 在此 watch，进入搜索页即加载书架；增删/刷新时输入帮助层「书架」节与
     // 结果项绿点实时重绘
@@ -587,7 +604,15 @@ extension _SearchBuilders on _SearchScreenState {
               separatorBuilder: (_, _) => const Divider(height: 1, indent: 88),
               itemBuilder: (context, index) {
                 final result = results[index];
-                return _buildResultItem(context, result, shelfKeys);
+                // [Hero 冲突修复 | 20261227] 同 bookUrl 仅首条参与过渡
+                // （firstHeroIndexByUrl 见 _buildBody 头部注释）
+                return _buildResultItem(
+                  context,
+                  result,
+                  shelfKeys,
+                  canAnimateCover:
+                      firstHeroIndexByUrl[result.book.bookUrl] == index,
+                );
               },
             ),
           ),
@@ -602,11 +627,15 @@ extension _SearchBuilders on _SearchScreenState {
   /// [2.0.275 视觉精修] 封面由 80x110 缩至 74x104：参考基准图（ref_20260914
   /// 07_search_results）封面实测 220x311px（1080 基准 480dpi → ≈73.3x103.7dp，
   /// 比例 5:7），80x110（240x330px）偏大约 9%；74x104（222x312px）对齐参考。
+  /// [canAnimateCover] 同 bookUrl 重复结果仅首条为 true：封面携带 Hero
+  /// 参与「进详情」过渡；重复项置 false（不带 Hero，杜绝同路由同 tag
+  /// 断言，见 _buildBody 头部注释）。默认 true 保持既有单条语义。
   Widget _buildResultItem(
     BuildContext context,
     SearchResult result,
-    Set<String> shelfKeys,
-  ) {
+    Set<String> shelfKeys, {
+    bool canAnimateCover = true,
+  }) {
     final book = result.book;
     // [批次B G-B-05] 在架判定（原版 SearchViewModel.kt L110-116 键集语义）
     final inShelf = _isInBookshelf(book, shelfKeys);
@@ -653,7 +682,12 @@ extension _SearchBuilders on _SearchScreenState {
                   adaptiveMinHeight: 74,
                   adaptiveMaxHeight: 160,
                   // [LAYOUT_MOTION_AUDIT M1] 搜索结果封面补 Hero（进详情过渡）
-                  heroTag: 'book-cover:${book.bookUrl}',
+                  // [Hero 冲突修复 | 20261227] 同 bookUrl 重复结果仅首条携带
+                  // Hero（重复项置 null → BookCover 不包 Hero，杜绝同路由
+                  // 同 tag 断言；见 _buildBody 头部注释）
+                  heroTag: canAnimateCover
+                      ? 'book-cover:${book.bookUrl}'
+                      : null,
                 ),
                 // 原版 SearchAdapter L122：橙点（阅读记录）与绿点（在架）互斥
                 if (_showReadRecord && !inShelf && result.hasReadRecord)

@@ -83,11 +83,18 @@ class BookInfoScreen extends ConsumerStatefulWidget {
   /// 默认 false，既有入口（长按封面/书名、阅读记录、搜索等）行为不变。
   final bool openReaderImmediately;
 
+  /// [Hero 冲突修复 | 20261227] 来源卡片登记的封面 Hero tag（可空，见
+  /// [BookInfoArgs.sharedCoverTag]）：封面 Hero 优先用本值，缺省回落
+  /// `book-cover:<bookUrl>`。null = 既有入口（书架/搜索等默认 tag 来源）
+  /// 行为不变。
+  final String? sharedCoverTag;
+
   const BookInfoScreen({
     super.key,
     this.book,
     this.bookUrl = '',
     this.openReaderImmediately = false,
+    this.sharedCoverTag,
   });
 
   /// 获取有效的 bookUrl：优先从 Book 对象取值

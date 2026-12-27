@@ -223,14 +223,24 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
               _sortItem(_GroupSort.bookCount, AppStrings.groupSortByBookCount),
             ],
           ),
+          // [2.0.529 验收七-2 修复 | 20261227]「新建分组」自右下角 FAB 移入
+          // 顶栏（最右 = 右上角）：原 FAB 悬浮在底部导航「我的」tab 的同名
+          // 屏幕区域上（清理阶段实测点「我的」坐标实际打开了新建分组对话
+          // 框，易误触）。参考版分组管理为 AppModalBottomSheet 面板、添加
+          // 动作在面板头部 endAction（GroupManageSheet.kt:128/147-156，
+          // MediumTonalButton + Icons.Default.Add），本仓库为整页路由、
+          // 无法小范围改面板形态，故按参考版「添加动作在头部」语义做最小
+          // 对齐：动作上移顶栏，底部不再有任何悬浮按钮遮挡导航区域。
+          // tooltip 保留 AppStrings.newGroup（既有测试按 tooltip 定位）。
+          IconButton(
+            key: const ValueKey('group-add-entry'),
+            icon: const Icon(Symbols.add_rounded),
+            tooltip: AppStrings.newGroup,
+            onPressed: () => _showEditDialog(),
+          ),
         ],
       ),
       body: _buildBody(),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showEditDialog(),
-        tooltip: AppStrings.newGroup,
-        child: const Icon(Symbols.add_rounded),
-      ),
     );
   }
 
@@ -278,7 +288,9 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
     if (_sort == _GroupSort.order) {
       return ReorderableListView.builder(
         // [LAYOUT_PLAN P3] 页面水平边距16dp
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
+        // [2.0.529 验收七-2 修复 | 20261227] 原 88 底边距是为右下角 FAB 留白；
+        // FAB 已移除（入口移至顶栏），回落为常规 24。
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
         itemCount: groups.length,
         onReorderItem: (oldIndex, newIndex) {
           final list = [...groups];
@@ -292,7 +304,8 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
     }
     return ListView.builder(
       // [LAYOUT_PLAN P3] 页面水平边距16dp
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
+      // [2.0.529 验收七-2 修复 | 20261227] 同上，FAB 留白回落为常规 24。
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
       itemCount: groups.length,
       itemBuilder: (context, index) =>
           _buildGroupTile(groups[index], draggable: false),

@@ -86,7 +86,21 @@ class BookInfoArgs {
   /// 目录就绪后自动跳转阅读器（默认 false）
   final bool openReaderImmediately;
 
-  const BookInfoArgs({required this.book, this.openReaderImmediately = false});
+  /// [Hero 冲突修复 | 20261227] 来源卡片登记的封面 Hero tag（可空）。
+  ///
+  /// 详情页封面 Hero 优先用本值、缺省回落 `book-cover:<bookUrl>`。来源
+  /// 列表各自命名空间化（如发现页 `book-cover:explore:<bookUrl>`）后，
+  /// 同一本书可同时存在于书架/发现两个 keep-alive 标签页（同属 home 路由
+  /// 子树）而不产生同 tag 重复 Hero；来源卡片把自身 tag 传过来即可保持
+  /// 「列表 → 详情」封面过渡动画配对。见 book_info_screen_builders.part.dart
+  /// 封面 Hero 处注释。
+  final String? sharedCoverTag;
+
+  const BookInfoArgs({
+    required this.book,
+    this.openReaderImmediately = false,
+    this.sharedCoverTag,
+  });
 }
 
 /// 路由配置
@@ -289,6 +303,8 @@ class AppRoutes {
         return BookInfoScreen(
           book: args.book,
           openReaderImmediately: args.openReaderImmediately,
+          // [Hero 冲突修复 | 20261227] 来源卡片封面 Hero tag 透传
+          sharedCoverTag: args.sharedCoverTag,
         );
       }
       // 路由参数规范化：优先接收 Book 对象
