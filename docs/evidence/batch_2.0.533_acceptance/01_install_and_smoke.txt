@@ -1,0 +1,7 @@
+# 2.0.533 构建与安装记录（2026-12-27）
+HEAD: 533579bc68（版本递增提交；代码改动 9ab45a793c）
+.so 处置：任务书声明三架构指纹一致 377ead78… 校验通过，REUSE 不重编 Rust；
+  佐证：jniLibs 三 ABI .so mtime 16:08-16:10 晚于修复提交 16:06:32；构建日志 grep cargo|rustc 命中 0 次。
+构建：flutter build apk --debug EXIT=0（Gradle assembleDebug 31.2s，APK 335,499,400 字节）；gradlew --stop（1 Daemon）。
+安装：adb install -r Success（streamed 335499400 bytes）；dumpsys → versionCode=534 / versionName=2.0.533（minSdk 24 / targetSdk 36）。
+首开冒烟：MainActivity 启动，进程 pid 10550 存活；书架页「书架还空着」（与 532 批结束基线一致）。
