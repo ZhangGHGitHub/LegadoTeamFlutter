@@ -20,9 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/routes.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
 
@@ -64,10 +63,6 @@ void main() {
         overrides: [bookApiProvider.overrideWithValue(api)],
         child: MaterialApp(
           home: const BookshelfScreen(),
-          routes: {
-            // 与书架溢出菜单「分组管理」同一路由入口
-            AppRoutes.bookGroups: (_) => const BookGroupScreen(),
-          },
         ),
       ),
     );
@@ -79,19 +74,21 @@ void main() {
       reason: '初始顺序：甲组(order=0) 排在 乙组(order=1) 之前',
     );
 
-    // 进入分组管理页（默认「按排序」模式，支持拖拽）：把甲组拖到乙组之下
-    Navigator.of(tester.element(find.byType(BookshelfScreen)))
-        .pushNamed(AppRoutes.bookGroups);
+    // [分组管理面板化 | 20261227] 打开分组管理底部面板（默认「按排序」
+    // 模式，支持拖拽）：把甲组拖到乙组之下
+    showGroupManageSheet(tester.element(find.byType(BookshelfScreen)));
     await tester.pumpAndSettle();
-    final handles = find.byType(ReorderableDragStartListener);
+    // 长按起手拖拽（参考版 longPressDraggableHandle 语义，
+    // GroupManageSheet.kt:321-328）：先按住等待长按认可，再移动
+    final handles = find.byType(LongPressDraggable<BookGroup>);
     expect(handles, findsNWidgets(2));
     final delta =
         tester.getCenter(handles.last) - tester.getCenter(handles.first);
-    await tester.timedDrag(
-      handles.first,
-      delta,
-      const Duration(milliseconds: 600),
-    );
+    final gesture = await tester.startGesture(tester.getCenter(handles.first));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveBy(delta);
+    await tester.pumpAndSettle();
+    await gesture.up();
     await tester.pumpAndSettle();
 
     // 新顺序已持久化：甲组 order=1、乙组 order=0
@@ -106,8 +103,8 @@ void main() {
       reason: '拖拽后乙组 order 应写为 0',
     );
 
-    // 返回书架：标签顺序随新 order 更新（修复前：仍旧序，需重进页面）
-    Navigator.of(tester.element(find.byType(BookGroupScreen))).pop();
+    // 关闭面板（点遮罩）：标签顺序随新 order 更新（修复前：仍旧序，需重进页面）
+    await tester.tapAt(const Offset(8, 8));
     await tester.pumpAndSettle();
     expect(
       tabX('乙组'),

@@ -15,9 +15,38 @@ import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/bookshelf/bookshelf_notifier.dart';
 import 'package:flutter_legado/src/providers/privacy/privacy_state.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/privacy_mock_book_api.dart';
+
+/// 宿主页面：按钮打开分组管理面板（[分组管理面板化 | 20261227]）
+class _SheetHost extends StatelessWidget {
+  const _SheetHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: TextButton(
+          key: const ValueKey('open-group-sheet'),
+          onPressed: () => showGroupManageSheet(context),
+          child: const Text('打开分组管理'),
+        ),
+      ),
+    );
+  }
+}
+
+/// 分组卡片（面板网格项外层 Card；行菜单/开关在卡片底部行，
+/// 不在标题 ListTile 内，故按 Card 定位）
+Finder _cardOf(String name) =>
+    find.ancestor(of: find.text(name), matching: find.byType(Card));
+
+Finder _menuOf(String name) => find.descendant(
+  of: _cardOf(name),
+  // find.byType 按精确运行时类型匹配：必须写 PopupMenuButton<String>
+  matching: find.byType(PopupMenuButton<String>),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -47,20 +76,16 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: const MaterialApp(home: BookGroupScreen()),
+        child: const MaterialApp(home: _SheetHost()),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-group-sheet')));
     await tester.pumpAndSettle();
   }
 
   Future<void> openEdit(WidgetTester tester, String groupName) async {
-    final tile = find.ancestor(
-      of: find.text(groupName),
-      matching: find.byType(ListTile),
-    );
-    await tester.tap(
-      find.descendant(of: tile, matching: find.byType(PopupMenuButton<String>)),
-    );
+    await tester.tap(_menuOf(groupName));
     await tester.pumpAndSettle();
     await tester.tap(find.text('编辑'));
     await tester.pumpAndSettle();
@@ -85,7 +110,10 @@ void main() {
   testWidgets('新建分组：add 拿到 id 后再设置私密位', (tester) async {
     await boot(tester, const []);
 
-    await tester.tap(find.byTooltip('新建分组'));
+    // [分组管理面板化] 「+」下拉菜单 → 「新建分组」项
+    await tester.tap(find.byKey(const ValueKey('group-add-entry')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建分组'));
     await tester.pumpAndSettle();
     expect(find.text('新建分组'), findsWidgets);
     await tester.enterText(find.byType(TextField).first, '新私密组');
@@ -195,13 +223,7 @@ void main() {
     await container.read(bookshelfNotifierProvider.notifier).refresh();
     await tester.pumpAndSettle();
 
-    final tile = find.ancestor(
-      of: find.text('目标组'),
-      matching: find.byType(ListTile),
-    );
-    await tester.tap(
-      find.descendant(of: tile, matching: find.byType(PopupMenuButton<String>)),
-    );
+    await tester.tap(_menuOf('目标组'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('分配书籍'));
     await tester.pumpAndSettle();
@@ -232,13 +254,7 @@ void main() {
     await boot(tester, [
       const BookGroup(groupId: 4, groupName: '私密旧组', isPrivate: true),
     ]);
-    final tile = find.ancestor(
-      of: find.text('私密旧组'),
-      matching: find.byType(ListTile),
-    );
-    await tester.tap(
-      find.descendant(of: tile, matching: find.byType(PopupMenuButton<String>)),
-    );
+    await tester.tap(_menuOf('私密旧组'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();

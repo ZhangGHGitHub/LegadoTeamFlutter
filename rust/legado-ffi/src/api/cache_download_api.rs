@@ -46,6 +46,15 @@ static TEST_PANIC_CHAPTER: AtomicI32 = AtomicI32::new(i32::MIN);
 #[cfg(test)]
 static TEST_PANIC_WORKER_LOOP: AtomicBool = AtomicBool::new(false);
 
+/// 测试注入：`batch_info_for` 首次查询延迟（毫秒；0 = 不延迟）
+///
+/// [DEF-532-01 复现] 确定性构造设备上的不利交错：批量信息查询（设备 DB/
+/// 闪存争用下毫秒级）与竞争 worker 的认领 CAS（微秒级）并发——旧两阶段
+/// 「认领单章 + 二次扩展」的扩展相位在该交错下必败（调度游标被竞争认领
+/// 先行耗尽）。仅测试用，生产路径恒为 0。
+#[cfg(test)]
+static TEST_BATCH_INFO_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
 const PERSIST_PREFIX: &str = "cacheDownloadTask:";
 const PERSIST_INDEX: &str = "cacheDownloadTaskIndex";
 const PERSIST_NEXT_ID: &str = "cacheDownloadNextId";
@@ -663,12 +672,42 @@ fn is_finished(task: &TaskInner, index: i32) -> bool {
     index < task.finished_prefix.load(Ordering::SeqCst) || ahead.contains(&index)
 }
 
-/// 从滑动窗口认领下一个章节 index（批9b-2 审查回修）
+/// 认领一个下载段（批9b-2 滑动窗口语义 + [DEF-532-01] 单 CAS 整段预留）
 ///
-/// 仅在 `[finished_prefix, finished_prefix + DOWNLOAD_WINDOW)` 内认领，
-/// 保证 `finished_ahead` 与持久化集合有界；窗口满时在 Condvar 上等待
-/// 前缀推进或取消（100ms 超时兜底丢失唤醒，非忙等）。
-fn claim_next(task: &TaskInner) -> Option<i32> {
+/// 支持批量的书源一次预留 `min(批量段长, 至末尾章数, 窗口剩余空间)` 章；
+/// 不支持批量的书源/本地书预留 1 章（走单章路径，行为零变化）。仅在
+/// `[finished_prefix, finished_prefix + DOWNLOAD_WINDOW)` 内认领，保证
+/// `finished_ahead` 与持久化集合有界；窗口满时在 Condvar 上等待前缀
+/// 推进或取消（100ms 超时兜底丢失唤醒，非忙等）。
+///
+/// [DEF-532-01 修复] 取代旧两阶段「`claim_next` 单章认领 +
+/// `try_expand_batch_run` 二次扩展」：扩展相位隔着 `batch_info_for` 查库
+/// （毫秒级）才做第二次游标 CAS，多 worker 并发下竞争 worker 的认领 CAS
+/// （微秒级）会先行耗尽调度游标——章数 ≤ worker 数时全部章先被认领完，
+/// 扩展恒取不到相邻章，批量段恒不形成、批量抓取恒不执行（设备验收
+/// B1/B2：批量脚本保存内容从未进入缓存表、全部章回退单章下载；既有
+/// e2e 全钉 threadCount=1 单 worker，覆盖不到）。单 CAS 整段预留后，
+/// 段形成与认领/查询交错时序无关，任意 worker 数下确定。
+///
+/// 与原版差异（登记）：原版从等待集合取可批量章（可跳卷章/已缓存章，
+/// 章可不相邻，`CacheBook.kt:303-321`）；我方认领机制为游标式，取连续
+/// 段，段内卷章/已缓存章在批量抓取时过滤（[`attempt_batch_fetch`]），
+/// 认领简单有序、窗口/前缀语义不变。
+///
+/// 游标越过 end 或任务取消时返回 None（worker 退出循环）。
+fn claim_run(task: &Arc<TaskInner>, book_url: &str) -> Option<Vec<i32>> {
+    if task.cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    // 批量段长：本地书短路（不查库）；书源不支持批量/书籍书源缺失/查询
+    // 失败 → 1（单章路径自行报错，行为零变化）
+    let batch_len = if crate::api::reader::is_local_book(book_url) {
+        1
+    } else {
+        batch_info_for(task, book_url)
+            .map(|info| info.batch_size as usize)
+            .unwrap_or(1)
+    };
     loop {
         if task.cancel.load(Ordering::SeqCst) {
             return None;
@@ -676,23 +715,29 @@ fn claim_next(task: &TaskInner) -> Option<i32> {
         // P0-1：游标不得落后于连续前缀，避免派发已被前缀越过的陈旧 index
         let prefix_now = task.finished_prefix.load(Ordering::SeqCst);
         task.next_dispatch.fetch_max(prefix_now, Ordering::SeqCst);
-        let mut claim = task.next_dispatch.load(Ordering::SeqCst);
+        let mut start = task.next_dispatch.load(Ordering::SeqCst);
         loop {
-            if claim > task.end_chapter {
+            if start > task.end_chapter {
                 return None;
             }
             let prefix = task.finished_prefix.load(Ordering::SeqCst);
-            if claim >= prefix.saturating_add(DOWNLOAD_WINDOW) {
+            if start >= prefix.saturating_add(DOWNLOAD_WINDOW) {
                 break; // 窗口满 → 等前缀推进
             }
+            // 预留宽度：min(批量段长, 至末尾章数, 窗口剩余空间)——前两项
+            // 因 start ≤ end 必 ≥1、窗口项因 start < prefix+WINDOW 必 ≥1，
+            // 故 want ≥ 1（单章书源恒退化为认领 1 章）
+            let want = batch_len
+                .min((task.end_chapter - start + 1) as usize)
+                .min((prefix.saturating_add(DOWNLOAD_WINDOW) - start) as usize);
             match task.next_dispatch.compare_exchange(
-                claim,
-                claim + 1,
+                start,
+                start + want as i32,
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             ) {
-                Ok(_) => return Some(claim),
-                Err(actual) => claim = actual,
+                Ok(_) => return Some((start..start + want as i32).collect()),
+                Err(actual) => start = actual,
             }
         }
         let guard = task
@@ -730,22 +775,28 @@ fn download_worker_loop(task_id: u64, task: &Arc<TaskInner>) {
         panic!("测试注入：worker loop panic");
     }
     loop {
-        let Some(index) = claim_next(task) else {
+        // [DEF-532-01] 整段单 CAS 预留认领（取代旧两阶段「认领单章 +
+        // 二次扩展」，竞态分析见 [`claim_run`] 文档）：支持批量的书源一次
+        // 认领 ≤ 批量段长的相邻章段（对齐原版 CacheBook.download 的
+        // supportContentBatch 批量分支）；不支持时认领 1 章走原单章路径
+        // （行为零变化）
+        let Some(run) = claim_run(task, &book_url) else {
             return;
         };
-        // P0-1：前缀推进可能使刚认领的 index 过期，或该章已在恢复快照的
-        // 完成集合中——跳过且不重复计数（is_finished 在 ahead 锁内同时读前缀）
-        if is_finished(task, index) {
+        // P0-1：恢复快照的散章缺口（前缀已越过或已在完成集合）——已计数，
+        // 不得再处理（重复下载 + 重复计数）；段内其余章照常，整段皆已完成
+        // 则继续下一轮认领（is_finished 在 ahead 锁内同时读前缀）
+        let run: Vec<i32> = run
+            .into_iter()
+            .filter(|idx| !is_finished(task, *idx))
+            .collect();
+        if run.is_empty() {
             continue;
         }
-
-        // [批量正文] 书源支持批量时尝试扩展为批量段（对齐原版
-        // CacheBook.download 的 supportContentBatch 批量分支）；不支持/
-        // 无法扩展时 run=[刚认领章]，走原单章路径（行为零变化）
-        let run = try_expand_batch_run(task, &book_url, index).unwrap_or_else(|| vec![index]);
         // 取到该章开始下载即清除其失败标记（对齐参考版
         // `CacheBookModel.kt:571-573` nextDownloadCandidate 的 clearFailure，
-        // 「任务启动清空/重试移除」）；若本次再失败，处理时失败分支重新记入
+        // 「任务启动清空/重试移除」）；若本次再失败，处理时失败分支重新记入。
+        // 已完成的散章缺口被上方过滤（不重下、失败标记保留供 UI/重试）
         for idx in &run {
             clear_failed_for_book(&book_url, *idx);
         }
@@ -827,7 +878,9 @@ fn process_claimed_index(task_id: u64, task: &Arc<TaskInner>, book_url: &str, in
 //
 // 对齐原版 `CacheBook.download` 批量分支（`CacheBook.kt:303-321`）与
 // `CacheBook.runBatch`（`CacheBook.kt:389-430`）：书源支持批量
-// （`supportContentBatch()`）且窗口允许时，把相邻已认领章扩展为一段，
+// （`supportContentBatch()`）且窗口允许时，认领即由 [`claim_run`] 以单
+// CAS 原子预留一段相邻章（≤ 每批章数；[DEF-532-01] 修复：旧两阶段
+// 「认领单章 + 二次扩展」在多 worker 并发下扩展恒败、批量段不形成），
 // 整段经 `legado_fetcher::web_book::webbook_content_batch` 批量抓取
 // （书源经 `java.cacheContent` 直接落章节缓存）；随后段内章节逐章走
 // 原单章路径——批量已保存章缓存命中即刻完成，未保存章回退真实抓取
@@ -837,62 +890,6 @@ fn process_claimed_index(task_id: u64, task: &Arc<TaskInner>, book_url: &str, in
 // 保存回调检查取消并报错使脚本尽快中止；批量段（≥2 章）逐章处理循环
 // 每章前检查取消。已取消而未处理的章不入 in_flight、不计数，终态判定
 // 走 cancelled（与既有取消语义一致）。
-
-/// 非阻塞认领一个章节 index（批量段扩展用；窗口语义与 [`claim_next`]
-/// 一致，但窗口满/越界立即返回 None 不等待）
-fn try_claim_one(task: &TaskInner) -> Option<i32> {
-    if task.cancel.load(Ordering::SeqCst) {
-        return None;
-    }
-    // P0-1 同 claim_next：游标不得落后于连续前缀
-    let prefix_now = task.finished_prefix.load(Ordering::SeqCst);
-    task.next_dispatch.fetch_max(prefix_now, Ordering::SeqCst);
-    let mut claim = task.next_dispatch.load(Ordering::SeqCst);
-    loop {
-        if claim > task.end_chapter {
-            return None;
-        }
-        let prefix = task.finished_prefix.load(Ordering::SeqCst);
-        if claim >= prefix.saturating_add(DOWNLOAD_WINDOW) {
-            return None; // 窗口满 → 不扩展，已认领章按单章处理
-        }
-        match task.next_dispatch.compare_exchange(
-            claim,
-            claim + 1,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        ) {
-            Ok(_) => return Some(claim),
-            Err(actual) => claim = actual,
-        }
-    }
-}
-
-/// 尝试把已认领章扩展为批量段
-///
-/// 书源支持批量且窗口允许时，以非阻塞 CAS 认领相邻章凑成一段（至多
-/// `content_batch_size()` 章）。返回 None = 本地书/不支持批量/书源信息
-/// 查询失败——调用方按单章路径处理（行为零变化）。
-///
-/// 与原版差异（登记）：原版从等待集合取可批量章（可跳卷章/已缓存章，
-/// 章可不相邻，`CacheBook.kt:303-321`）；我方认领机制为游标式，取相邻
-/// 已认领章构成连续段，段内卷章/已缓存章在批量抓取时过滤
-/// （[`attempt_batch_fetch`]），认领简单有序、窗口/前缀语义不变。
-fn try_expand_batch_run(task: &Arc<TaskInner>, book_url: &str, first: i32) -> Option<Vec<i32>> {
-    if crate::api::reader::is_local_book(book_url) {
-        return None;
-    }
-    let info = batch_info_for(task, book_url)?;
-    let batch_size = info.batch_size as usize;
-    let mut run = vec![first];
-    while run.len() < batch_size {
-        match try_claim_one(task) {
-            Some(next) => run.push(next),
-            None => break,
-        }
-    }
-    Some(run)
-}
 
 /// 惰性读取（并回填）本书的书源批量信息
 ///
@@ -910,6 +907,14 @@ fn batch_info_for(task: &Arc<TaskInner>, book_url: &str) -> Option<Arc<BookBatch
             BatchInfoState::Ready(info) => return Some(Arc::clone(info)),
             BatchInfoState::Unsupported => return None,
             BatchInfoState::Unchecked => {}
+        }
+    }
+    // [测试注入] DEF-532-01 复现钩子：延迟首次查询（见 TEST_BATCH_INFO_DELAY_MS）
+    #[cfg(test)]
+    {
+        let delay_ms = TEST_BATCH_INFO_DELAY_MS.load(Ordering::SeqCst);
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
     }
     // 首次查询：书籍 → origin 书源 → 批量支持判定（DB 查询在锁外进行，
@@ -1346,6 +1351,45 @@ mod tests {
     impl Drop for PanicWorkerLoopGuard {
         fn drop(&mut self) {
             TEST_PANIC_WORKER_LOOP.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 批量信息查询延迟注入守卫（DEF-532-01 复现；Drop 复位 0）
+    ///
+    /// 持有者须先取 `lock_global_store()`（与其他下载测试一致），避免延迟
+    /// 注入泄漏到并行测试。仅 quickjs 配置下的多 worker 复现测试使用
+    /// （批量脚本测试均 quickjs 门控），默认配置下门控避免 dead_code。
+    #[cfg(feature = "quickjs")]
+    struct BatchInfoDelayGuard;
+
+    #[cfg(feature = "quickjs")]
+    impl BatchInfoDelayGuard {
+        fn set(ms: u64) -> Self {
+            TEST_BATCH_INFO_DELAY_MS.store(ms, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    #[cfg(feature = "quickjs")]
+    impl Drop for BatchInfoDelayGuard {
+        fn drop(&mut self) {
+            TEST_BATCH_INFO_DELAY_MS.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// 在线书夹具清理守卫（DEF-532-01 两例用）：断言 panic 展开时也清理，
+    /// 避免夹具残留（同名同作者书籍）污染后续测试的 setup。
+    ///
+    /// 声明位置须在 `_lock` / `_db_guard` 之后（Drop 逆序：清理时锁与 DB
+    /// 守卫仍存活）。清理函数本身幂等（删除不存在的行为 no-op）。
+    /// quickjs 门控原因同 [`BatchInfoDelayGuard`]。
+    #[cfg(feature = "quickjs")]
+    struct OnlineBookCleanupGuard(String, String);
+
+    #[cfg(feature = "quickjs")]
+    impl Drop for OnlineBookCleanupGuard {
+        fn drop(&mut self) {
+            cleanup_online_book(&self.0, &self.1);
         }
     }
 
@@ -3047,6 +3091,11 @@ mod tests {
     // 经 java.cacheContent 落章节缓存（内容带「批量」标记），未保存章回退
     // 单章网络抓取（内容「正文{index}」），以缓存内容与服务端命中计数
     // 双口径断言分段/映射/回退行为。
+    //
+    // [DEF-532-01] 多 worker 并发档另见本段末尾两例：旧实现「认领单章 +
+    // 二次扩展」在两阶段竞态下（章数 ≤ worker 数）扩展必败、批量段不形成，
+    // threadCount=1 档覆盖不到；修复后段预留为单 CAS，任意 worker 数下
+    // 段形成确定。
 
     /// 批量源 ruleContent 夹具：正文规则 + contentBatch + maxBatchSize
     fn batch_rule_content(content_batch: &str, max_batch_size: i32) -> serde_json::Value {
@@ -3068,6 +3117,15 @@ for (var i = 0; i < list.length; i++) {\n\
     const BATCH_ALL_SCRIPT: &str = "var list = chapters;\n\
 for (var i = 0; i < list.length; i++) {\n\
   java.cacheContent(list[i], '批量' + list[i].index);\n\
+}";
+
+    /// 替换规则一致性用例的批量脚本（仅 quickjs 档用例使用）：传与单章规则
+    /// 从回环服务器提取的**同一原文**（页 body `<div class="content">正文{index}</div>`、
+    /// 规则 `class.content@text` → 「正文{index}」），并跳过章 2 留给单章回退
+    #[cfg(feature = "quickjs")]
+    const REPLACE_CONSISTENCY_SCRIPT: &str = "var list = chapters;\n\
+for (var i = 0; i < list.length; i++) {\n\
+  if (list[i].index !== 2) java.cacheContent(list[i], '正文' + list[i].index);\n\
 }";
 
     /// 非整除边界：5 章、批量 2 → 段 [0,1],[2,3],[4]；前两段批量保存
@@ -3572,5 +3630,210 @@ for (var i = 1; i < list.length; i++) {\n\
         }
 
         cleanup_online_book(&book_url, &source_url);
+    }
+
+    /// [DEF-532-01 复现] 多 worker 并发 + 快速批量脚本（无等待）+ 设备缺省
+    /// 并发（threadCount=16 夹逼 8）且章数 ≤ worker 数：旧实现的两阶段认领
+    /// （`claim_next` 单章认领 → `try_expand_batch_run` 二次扩展）中，扩展
+    /// 相位隔着 `batch_info_for` 查库（设备 DB/闪存争用下毫秒级），竞争
+    /// worker 的微秒级认领 CAS 先行耗尽调度游标——章数 ≤ worker 数时任何
+    /// 扩展都取不到相邻章，批量段恒不形成、批量抓取恒不执行，全部章回退
+    /// 单章下载（设备验收 B1/B2 现象：缓存正文无批量脚本标记、每章恰好
+    /// 一次请求、日志无批量报错）。
+    ///
+    /// 本测试注入批量信息查询延迟（100ms ≫ 认领耗时）确定性构造该不利
+    /// 交错：**修复前断言失败**（全部章为单章网络抓取内容「正文{index}」，
+    /// 批量标记缺失）；修复后整段单 CAS 预留使段形成与认领/扩展交错时序
+    /// 无关，断言通过。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_multi_worker_fast_script_def532_01() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        // 设备等效并发：缺省 threadCount=16 夹逼 MAX_DOWNLOAD_CONCURRENCY=8
+        crate::api::config_api::set_config("threadCount", "8").unwrap();
+
+        let server = start_chapter_server(0);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            5,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+        let _cleanup = OnlineBookCleanupGuard(book_url.clone(), source_url.clone());
+
+        // 复现钩子：延迟批量信息首次查询（设备 DB 争用毫秒级），竞争
+        // worker 的认领 CAS（微秒级）先完成——旧两阶段认领+扩展必败交错
+        let _delay_guard = BatchInfoDelayGuard::set(100);
+
+        let task_id = cache_download_start(&book_url, 0, 4).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 5);
+        assert_eq!(progress.failed, 0);
+
+        // 核心断言（设备 B1 期望）：批量保存章的缓存正文为批量脚本产物，
+        // 未被单章下载覆盖/绕过
+        for index in 0..4 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("批量{index}"),
+                "DEF-532-01: 多 worker 并发下章 {index} 应为批量脚本内容（修复前缺陷：全部章回退单章下载）: {cached}"
+            );
+        }
+        // 末章（段长 1）回退单章网络抓取
+        let cached4 = crate::api::cache_api::get_chapter_cache(&book_url, 4).unwrap();
+        assert!(
+            cached4.contains("正文4"),
+            "章 4 应为单章网络抓取内容: {cached4}"
+        );
+
+        let hits = server.hits.lock().unwrap().clone();
+        for index in 0..4 {
+            assert!(
+                !hits.contains_key(&index),
+                "批量已保存章 {index} 不应发网络请求: {hits:?}"
+            );
+        }
+        assert_eq!(hits.get(&4), Some(&1), "章 4 应恰好网络抓取一次: {hits:?}");
+        // 清理由 _cleanup 守卫承担（断言失败展开时同样生效）
+    }
+
+    /// [DEF-532-01 补强] 多 worker 并发 + 无注入延迟（纯调度竞态口径，
+    /// 设备缺省并发 8）：8 章、批量 2 → 四段 [0,1][2,3][4,5][6,7] 全部
+    /// 批量保存、零网络请求。
+    ///
+    /// 修复后段预留为单 CAS，段覆盖由派发游标决定（与 worker 数、认领/
+    /// 查询交错时序无关），本测试确定性可复现；修复前该口径下批量段常
+    /// 因竞态落败而不形成（B1/B2 设备现象）。既有批量 e2e 全部钉
+    /// threadCount=1（单 worker 扩展确定），覆盖不到设备缺省并发档，
+    /// 本测试与上一例共同补上多 worker 防线。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_multi_worker_all_segments_no_injection() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "8").unwrap();
+
+        let server = start_chapter_server(0);
+        let (book_url, source_url) = setup_online_book_with_source(
+            server.port,
+            8,
+            batch_rule_content(BATCH_ALL_SCRIPT, 2),
+            None,
+        );
+        let _cleanup = OnlineBookCleanupGuard(book_url.clone(), source_url.clone());
+
+        let task_id = cache_download_start(&book_url, 0, 7).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 8);
+        assert_eq!(progress.failed, 0);
+
+        for index in 0..8 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("批量{index}"),
+                "多 worker 并发下章 {index} 应为批量脚本内容: {cached}"
+            );
+        }
+        let hits = server.hits.lock().unwrap().clone();
+        assert!(hits.is_empty(), "全部批量保存不应发网络请求: {hits:?}");
+        // 清理由 _cleanup 守卫承担（断言失败展开时同样生效）
+    }
+
+    /// [替换规则一致性 | DEF-532-01 收尾核查] 非幂等 replaceRegex（「正文」→
+    /// 「正文文」，再应用一次会得「正文文文{index}」，与单次结果可区分）：
+    /// 批量保存章与逐章下载章的**读取结果**必须一致（替换只应用一次）。
+    ///
+    /// 契约口径（对齐原版，两路径均在保存前应用、读取不重应用）：
+    /// - 单章路径：`get_content_with_meta` 第 5 步解析时应用 replaceRegex
+    ///   后落缓存（对齐原版 `BookContent.analyzeContent` L169-177 → L207-213）；
+    /// - 批量路径：`webbook_content_batch` 的 sink 包裹在保存前应用
+    ///   （对齐原版 `BatchContentContext.applyContentReplace` → `saveContent`）；
+    /// - 读取净化（`apply_content_processing`）只涉用户替换规则，不重应用
+    ///   书源 replaceRegex。
+    ///
+    /// 布局（threadCount=1、5 章、批量 2）：段 [0,1][2,3][4]——脚本保存
+    /// 章 0/1/3（跳过章 2），章 2 段内回退单章网络抓取，章 4 为单章段
+    /// 网络抓取；网络请求仅 {2:1, 4:1}。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_download_non_idempotent_replace_regex_matches_single_chapter() {
+        let _lock = crate::test_support::lock_global_store();
+        let _db_guard = crate::db_state::ensure_test_db();
+        let _thread_guard = crate::api::config_api::ThreadCountResetGuard::new();
+        crate::api::cache_api::clear_cache().unwrap();
+        crate::api::config_api::set_config("threadCount", "1").unwrap();
+
+        // 读取断言要求零用户替换规则干扰：共享库可能残留其它用例插入的
+        // 全局规则（如 `\d+`→NUM 会命中章号数字）。TEST_DB_LOCK 已串行化
+        // 本测试全程，一次性清场安全（各用例需要规则时均自行插入，无跨
+        // 用例依赖）。
+        for rule in crate::api::replace_rule_api::get_replace_rules().unwrap() {
+            crate::api::replace_rule_api::delete_replace_rule(rule.id).unwrap();
+        }
+
+        let server = start_chapter_server(0);
+        // 非幂等替换规则：##模式## 纯替换形态（全局替换，正文 → 正文文）
+        let mut rule_content = batch_rule_content(REPLACE_CONSISTENCY_SCRIPT, 2);
+        rule_content["replaceRegex"] = serde_json::json!("##正文##正文文");
+        let (book_url, source_url) =
+            setup_online_book_with_source(server.port, 5, rule_content, None);
+        let _cleanup = OnlineBookCleanupGuard(book_url.clone(), source_url.clone());
+
+        let task_id = cache_download_start(&book_url, 0, 4).unwrap();
+        let progress = wait_terminal(task_id);
+        assert_eq!(progress.status, "completed");
+        assert_eq!(progress.completed, 5);
+        assert_eq!(progress.failed, 0);
+
+        // 网络请求只发生在单章路径章：章 2（脚本跳过、段内回退）与
+        // 章 4（单章段）；批量保存章零网络请求
+        let hits = server.hits.lock().unwrap().clone();
+        assert_eq!(
+            hits.get(&2),
+            Some(&1),
+            "章 2（批量脚本跳过）应单章回退抓取恰好一次: {hits:?}"
+        );
+        assert_eq!(
+            hits.get(&4),
+            Some(&1),
+            "章 4（单章段）应单章抓取恰好一次: {hits:?}"
+        );
+        for index in [0, 1, 3] {
+            assert!(
+                !hits.contains_key(&index),
+                "批量已保存章 {index} 不应发网络请求: {hits:?}"
+            );
+        }
+
+        // 核心断言：批量保存章（0/1/3）与逐章下载章（2/4）的缓存内容与
+        // 读取结果都必须是同一替换规则的**单次**应用「正文文{index}」
+        // （双重应用会是「正文文文{index}」，可区分）。缓存内容断言锁定
+        // 保存口径（两路径保存前各应用一次），读取断言锁定端到端口径
+        // （读取净化不重应用书源 replaceRegex）。
+        for index in 0..5 {
+            let cached = crate::api::cache_api::get_chapter_cache(&book_url, index).unwrap();
+            assert_eq!(
+                cached,
+                format!("正文文{index}"),
+                "章 {index} 缓存内容应为替换单次应用结果: {cached}"
+            );
+            let read = crate::api::reader::get_chapter_content_full(&book_url, index).unwrap();
+            assert_eq!(
+                read,
+                format!("正文文{index}"),
+                "章 {index}（批量保存={}）读取替换结果应与逐章下载口径一致（单次应用）: {read}",
+                matches!(index, 0 | 1 | 3)
+            );
+        }
+        // 清理由 _cleanup 守卫承担（断言失败展开时同样生效）
     }
 }

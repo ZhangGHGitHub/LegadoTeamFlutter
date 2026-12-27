@@ -30,10 +30,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_manage_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/privacy_mock_book_api.dart';
+
+/// 宿主页面：按钮打开分组管理面板（[分组管理面板化 | 20261227]）
+class _SheetHost extends StatelessWidget {
+  const _SheetHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: TextButton(
+          key: const ValueKey('open-group-sheet'),
+          onPressed: () => showGroupManageSheet(context),
+          child: const Text('打开分组管理'),
+        ),
+      ),
+    );
+  }
+}
 
 /// 伴生分组测试替身：在 PrivacyMockBookApi（内存 books/groups 驱动）之上
 /// 补齐分组写面（显隐/删除/移入分组），并记录调用入参。
@@ -132,12 +150,14 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [bookApiProvider.overrideWithValue(api)],
-        child: const MaterialApp(home: BookGroupScreen()),
+        child: const MaterialApp(home: _SheetHost()),
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-group-sheet')));
+    await tester.pumpAndSettle();
 
-    // 三个分组卡片都渲染（伴生组不因 show=false 隐藏——管理页列出全部行）
+    // 三个分组卡片都渲染（伴生组不因 show=false 隐藏——管理面板列出全部组）
     expect(find.text('在读'), findsOneWidget);
     expect(find.text('未读'), findsOneWidget);
     expect(find.text('科幻'), findsOneWidget);

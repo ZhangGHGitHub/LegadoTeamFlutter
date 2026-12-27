@@ -20,9 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/routes.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
 
@@ -60,10 +59,6 @@ void main() {
         overrides: [bookApiProvider.overrideWithValue(api)],
         child: MaterialApp(
           home: const BookshelfScreen(),
-          routes: {
-            // 与书架溢出菜单「分组管理」同一路由入口
-            AppRoutes.bookGroups: (_) => const BookGroupScreen(),
-          },
         ),
       ),
     );
@@ -72,17 +67,17 @@ void main() {
     expect(find.text('全部'), findsOneWidget);
     expect(find.text('验收组'), findsOneWidget);
 
-    // 进入分组管理页：关闭「在书架显示」开关
-    Navigator.of(tester.element(find.byType(BookshelfScreen)))
-        .pushNamed(AppRoutes.bookGroups);
+    // [分组管理面板化 | 20261227] 打开分组管理底部面板：关闭「在书架显示」开关
+    final shelfContext = tester.element(find.byType(BookshelfScreen));
+    showGroupManageSheet(shelfContext);
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     verify(() => api.bookGroupSetShow(1, false)).called(1);
     expect(groups.single.show, isFalse, reason: '数据库状态应已写入');
 
-    // 返回书架：该分组标签随 show=false 消失（「全部」标签保留）
-    Navigator.of(tester.element(find.byType(BookGroupScreen))).pop();
+    // 关闭面板（点遮罩）：该分组标签随 show=false 消失（「全部」标签保留）
+    await tester.tapAt(const Offset(8, 8));
     await tester.pumpAndSettle();
     expect(
       find.text('验收组'),
@@ -93,14 +88,13 @@ void main() {
     // 分组归属未变：书籍仍在「全部」标签下可见
     expect(find.text('组内书'), findsOneWidget);
 
-    // 重新打开开关：标签恢复
-    Navigator.of(tester.element(find.byType(BookshelfScreen)))
-        .pushNamed(AppRoutes.bookGroups);
+    // 重新打开面板与开关：标签恢复
+    showGroupManageSheet(shelfContext);
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     verify(() => api.bookGroupSetShow(1, true)).called(1);
-    Navigator.of(tester.element(find.byType(BookGroupScreen))).pop();
+    await tester.tapAt(const Offset(8, 8));
     await tester.pumpAndSettle();
     expect(find.text('验收组'), findsOneWidget,
         reason: 'show=true 后书架顶部分组标签应恢复');

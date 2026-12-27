@@ -10,10 +10,10 @@ import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/providers/audio/audio_notifier.dart';
 import 'package:flutter_legado/src/routes.dart';
 import 'package:flutter_legado/src/screens/audio_screen.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/book_info_screen.dart';
 import 'package:flutter_legado/src/screens/reader_comic_screen.dart';
 import 'package:flutter_legado/src/services/audio_service.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
 
@@ -29,8 +29,29 @@ class _PushedRouteObserver extends NavigatorObserver {
 }
 
 /// screens 层深度覆盖第一批（§9.5 覆盖率推进）：
-/// BookGroupScreen / BookInfoScreen
+/// GroupManageSheet（原 BookGroupScreen，[分组管理面板化 | 20261227]）/
+/// BookInfoScreen
 // [UI-fix v2.0.2 | 2026-08-06] 结构治理：RssConfigScreen 已删除，同步移除其测试组 — Qoder
+
+/// 宿主页面：按钮打开分组管理面板（面板必须经 showModalBottomSheet
+/// 弹出，覆盖测试不再以整页 home 形态装载）
+class _SheetHost extends StatelessWidget {
+  const _SheetHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: TextButton(
+          key: const ValueKey('open-group-sheet'),
+          onPressed: () => showGroupManageSheet(context),
+          child: const Text('打开分组管理'),
+        ),
+      ),
+    );
+  }
+}
+
 void main() {
   late MockRustApi mockApi;
   late ProviderContainer container;
@@ -64,9 +85,17 @@ void main() {
     );
   }
 
-  group('BookGroupScreen', () {
+  group('GroupManageSheet', () {
     void stubBooks(List<Book> books) {
       when(() => mockApi.getBooks()).thenAnswer((_) async => books);
+    }
+
+    /// [分组管理面板化 | 20261227] 装载宿主并打开分组管理面板
+    Future<void> openSheet(WidgetTester tester) async {
+      await tester.pumpWidget(wrap(const _SheetHost()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('open-group-sheet')));
+      await tester.pumpAndSettle();
     }
 
     testWidgets('渲染分组列表（名称/书籍数）', (tester) async {
@@ -76,8 +105,7 @@ void main() {
           ]);
       stubBooks(const [Book(bookUrl: 'u1', name: '书一', group: 1)]);
 
-      await tester.pumpWidget(wrap(const BookGroupScreen()));
-      await tester.pumpAndSettle();
+      await openSheet(tester);
 
       expect(find.text('分组管理'), findsOneWidget);
       expect(find.text('武侠'), findsOneWidget);
@@ -88,8 +116,7 @@ void main() {
       when(() => mockApi.getBookGroups()).thenAnswer((_) async => []);
       stubBooks([]);
 
-      await tester.pumpWidget(wrap(const BookGroupScreen()));
-      await tester.pumpAndSettle();
+      await openSheet(tester);
 
       expect(find.text('还没有分组'), findsOneWidget);
     });
@@ -98,8 +125,7 @@ void main() {
       when(() => mockApi.getBookGroups()).thenThrow(Exception('ffi'));
       stubBooks([]);
 
-      await tester.pumpWidget(wrap(const BookGroupScreen()));
-      await tester.pumpAndSettle();
+      await openSheet(tester);
 
       expect(find.text('重试'), findsOneWidget);
     });
@@ -110,13 +136,14 @@ void main() {
           .thenAnswer((_) async => const BookGroup(groupName: '新分组'));
       stubBooks([]);
 
-      await tester.pumpWidget(wrap(const BookGroupScreen()));
-      await tester.pumpAndSettle();
+      await openSheet(tester);
 
-      // [2.0.529 验收七-2 修复 | 20261227] 新建分组入口自右下角 FAB 移到
-      // 顶栏最右（IconButton，tooltip=新建分组，FAB 遮挡底部导航问题），
-      // 定位改用入口 key；对话框行为不变。
+      // [2.0.529 验收七-2 修复 | 20261227] 新建分组入口自右下角 FAB 移入
+      // 顶栏；[分组管理面板化 | 20261227] 再随面板化移入面板头部「+」
+      // 下拉菜单（对齐参考版 GroupManageSheet.kt:146-165），对话框行为不变。
       await tester.tap(find.byKey(const ValueKey('group-add-entry')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('新建分组'));
       await tester.pumpAndSettle();
       expect(find.text('新建分组'), findsOneWidget);
 
@@ -140,11 +167,20 @@ void main() {
       when(() => mockApi.deleteBookGroup(any())).thenAnswer((_) async {});
       stubBooks([]);
 
-      await tester.pumpWidget(wrap(const BookGroupScreen()));
-      await tester.pumpAndSettle();
+      await openSheet(tester);
 
-      // 分组项的更多菜单（删除入口）
-      await tester.tap(find.byIcon(Icons.more_vert).first);
+      // 分组卡片的行菜单（删除入口）；[分组管理面板化] 头部「+」也是
+      // PopupMenuButton<String>，行菜单必须在卡片范围内定位
+      final card = find.ancestor(
+        of: find.text('待删'),
+        matching: find.byType(Card),
+      );
+      await tester.tap(
+        find.descendant(
+          of: card,
+          matching: find.byType(PopupMenuButton<String>),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除').last);
       await tester.pumpAndSettle();

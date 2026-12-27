@@ -39,6 +39,7 @@ import '../widgets/book_grid_item.dart';
 import '../widgets/book_list_item.dart';
 import '../widgets/bookshelf/bookshelf_config_sheet.dart';
 import '../widgets/bookshelf/bookshelf_folder_card.dart';
+import '../widgets/bookshelf/group_manage_sheet.dart';
 import '../widgets/bookshelf/group_select_sheet.dart';
 import '../widgets/custom_refresh_indicator.dart';
 import '../widgets/empty_state.dart';
@@ -968,7 +969,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     if (picked == null) return;
     if (picked == manageAction) {
       if (!context.mounted) return;
-      Navigator.pushNamed(context, AppRoutes.bookGroups);
+      // [分组管理面板化 | 20261227] 对齐参考版：分组管理为底部弹出面板
+      // （GroupManageSheet overlay，BookshelfScreen.kt:1429-1432），
+      // 不再整页路由。
+      showGroupManageSheet(context);
       return;
     }
     final group = picked as BookGroup;
@@ -3151,7 +3155,8 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
         // — Reasonix
         Navigator.pushNamed(context, AppRoutes.offlineCache);
       case 'groups':
-        Navigator.pushNamed(context, AppRoutes.bookGroups);
+        // [分组管理面板化 | 20261227] 打开底部面板（原整页路由已删除）
+        showGroupManageSheet(context);
       case 'layout':
         // [设置批6a-1] 布局设置升级为完整配置 Sheet（分组/排序/布局/
         // 角标/其他五段，对齐参考版 BookshelfConfigSheet）

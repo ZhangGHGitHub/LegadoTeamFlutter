@@ -11,7 +11,6 @@ import 'screens/dict_rule_screen.dart';
 import 'screens/dict_screen.dart';
 import 'screens/audio_screen.dart';
 import 'screens/auto_task_screen.dart';
-import 'screens/book_group_screen.dart';
 import 'screens/book_info_screen.dart';
 import 'screens/bookshelf_manage_screen.dart';
 import 'screens/cache_download_screen.dart';
@@ -157,7 +156,9 @@ class AppRoutes {
   static const bottomBarSkin = '/bottom_bar_skin';
   static const importBooks = '/import_books';
   static const remoteBooks = '/remote_books';
-  static const bookGroups = '/book_groups';
+  // [分组管理面板化 | 20261227] bookGroups 整页路由已删除：分组管理改为
+  // 底部面板 widgets/bookshelf/group_manage_sheet.dart（对齐参考版
+  // GroupManageSheet），入口直接调 showGroupManageSheet。
   static const bookshelfManage = '/bookshelf/manage';
   static const searchContent = '/search_content';
   // [UI-fix v2.0.3 | 2026-08-08] 新增独立目录页路由（对齐原版 TocActivity） — Qoder
@@ -402,7 +403,6 @@ class AppRoutes {
     bottomBarSkin: (_) => const BottomBarSkinScreen(),
     importBooks: (_) => const ImportScreen(),
     remoteBooks: (_) => const RemoteBookScreen(),
-    bookGroups: (_) => const BookGroupScreen(),
     bookshelfManage: (_) => const BookshelfManageScreen(),
     searchContent: (context) {
       final args = ModalRoute.of(context)?.settings.arguments;

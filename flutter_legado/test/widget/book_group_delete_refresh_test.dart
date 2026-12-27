@@ -8,9 +8,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
+
+/// 宿主页面：按钮打开分组管理面板（[分组管理面板化 | 20261227]）
+class _SheetHost extends StatelessWidget {
+  const _SheetHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: TextButton(
+          key: const ValueKey('open-group-sheet'),
+          onPressed: () => showGroupManageSheet(context),
+          child: const Text('打开分组管理'),
+        ),
+      ),
+    );
+  }
+}
 
 void main() {
   setUpAll(registerFallbacks);
@@ -35,14 +53,27 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [bookApiProvider.overrideWithValue(api)],
-        child: const MaterialApp(home: BookGroupScreen()),
+        child: const MaterialApp(home: _SheetHost()),
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-group-sheet')));
+    await tester.pumpAndSettle();
     expect(find.text('旧组A'), findsOneWidget);
 
-    // 打开分组菜单 → 删除 → 确认
-    await tester.tap(find.byType(PopupMenuButton<String>).first);
+    // 打开分组卡片的行菜单 → 删除 → 确认
+    // （[分组管理面板化] 头部「+」也是 PopupMenuButton<String>，
+    // 行菜单必须在卡片范围内定位）
+    final card = find.ancestor(
+      of: find.text('旧组A'),
+      matching: find.byType(Card),
+    );
+    await tester.tap(
+      find.descendant(
+        of: card,
+        matching: find.byType(PopupMenuButton<String>),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();

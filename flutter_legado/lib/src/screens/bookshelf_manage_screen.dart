@@ -18,6 +18,7 @@ import '../routes.dart';
 import '../services/privacy_record_alias_store.dart';
 import '../utils/error_message.dart';
 import '../widgets/batch_progress_dialog.dart';
+import '../widgets/bookshelf/group_manage_sheet.dart';
 import '../widgets/bookshelf/group_select_sheet.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/error_view.dart';
@@ -93,7 +94,7 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   /// 各持一份独立数据：管理页做删除/移动分组/置顶/批量换源等改变书架
   /// 内容的操作后只重拉自己的列表，书架侧不知情 → 返回书架页仍渲染旧
   /// 列表（已删书成「幽灵书籍」，验收 523 报告九-1）。这里沿用分组管理页
-  /// （book_group_screen.dart）变更后调用
+  /// （group_manage_sheet.dart 面板）变更后调用
   /// `bookshelfNotifierProvider.notifier.refresh()` 的既有做法。
   Future<void> _refreshBookshelfNotifier() async {
     if (!mounted) return;
@@ -450,7 +451,8 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   Future<void> _handleMenu(String value) async {
     switch (value) {
       case 'group_manage':
-        Navigator.pushNamed(context, AppRoutes.bookGroups);
+        // [分组管理面板化 | 20261227] 打开底部面板（原整页路由已删除）
+        await showGroupManageSheet(context);
         break;
       case 'export_all':
         await _exportAllUsedBookSources();
@@ -775,46 +777,114 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   }
 
   /// 底部多选操作条（对标原版 SelectActionBar：全选 + 已选数 + 批量操作）
+  ///
+  /// [溢出修复 | 20261227] 360dp 屏上原布局总宽 ≈355 > 可用 328
+  /// （Checkbox 48 + 「已选 N 本」≈51 + 4×TextButton 64 = 256），
+  /// debug 实机反复报「A RenderFlex overflowed by 27 pixels on the
+  /// right」。现按系统字体缩放分两档，任何缩放下都不会溢出：
+  /// - 常规档（缩放 < 1.3）：4 个按钮压缩为 minimumSize 48×40 + 水平
+  ///   padding 8（4×48 = 192）；已选数文本 Expanded + 省略——占满剩余
+  ///   空间并把按钮推到右缘，空间不足时截断计数文本而不是挤出按钮。
+  ///   此档非弹性子项（Checkbox + 4 按钮）总宽最大 ≈48 + 4×52 ≈257
+  ///   < 328，Row 不会溢出；按钮文字完整可读。
+  /// - 大字体档（缩放 ≥ 1.3）：按钮文字随缩放变宽，继续固定布局会溢出，
+  ///   而弹性收缩会把按钮文字截成省略号难以辨认，故改为横向滚动——
+  ///   Row 按内容 intrinsic 宽（无弹性子项，无界宽约束下合法），超出
+  ///   可用宽时可左右滑动，所有文字完整可读。
+  /// 复现测试见 test/widget/bookshelf_manage_action_bar_overflow_test.dart
+  /// （默认 / 1.3 倍 / 2.0 倍三档均断言无溢出）。
   Widget _buildActionBar(ThemeData theme, BookshelfManageState state) {
     final colorScheme = theme.colorScheme;
     final allSelected =
         state.books.isNotEmpty && state.selectedUrls.length == state.books.length;
+    // 4 个按钮共用压缩样式：minimumSize 48×40（M3 默认 64×40 是溢出
+    // 主因）+ 水平 padding 8；两字按钮文本宽由 minimumSize 主导。
+    final compactButtonStyle = TextButton.styleFrom(
+      minimumSize: const Size(48, 40),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+    );
+    // 删除按钮 = 共用压缩样式叠加错误前景色（尺寸只在一处声明）。
+    final deleteButtonStyle = compactButtonStyle.merge(
+      TextButton.styleFrom(foregroundColor: colorScheme.error),
+    );
+    // 单行省略：宽度受限时截断本元素而不是把相邻元素挤出屏幕。
+    Widget ellipsisLabel(String text) =>
+        Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+    // 全选复选框 + 已选数（对标 cbSelectedAll + tv_selected）
+    final checkbox = Checkbox(
+      value: allSelected,
+      onChanged: (_) =>
+          allSelected ? _notifier.deselectAll() : _notifier.selectAll(),
+    );
+    final countText = Text(
+      AppStrings.selectedCountManage(state.selectedUrls.length),
+      // [LAYOUT_PLAN P3] 列表行字级走 M3 Type Scale
+      style: theme.textTheme.bodySmall,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    final buttons = <Widget>[
+      TextButton(
+        style: deleteButtonStyle,
+        onPressed: () => _confirmDelete(state),
+        child: ellipsisLabel(AppStrings.delete),
+      ),
+      TextButton(
+        style: compactButtonStyle,
+        onPressed: () => _showGroupPicker(state),
+        child: ellipsisLabel(AppStrings.groupName),
+      ),
+      TextButton(
+        style: compactButtonStyle,
+        onPressed: _pinSelected,
+        child: ellipsisLabel(AppStrings.pinToTop),
+      ),
+      // [UI-fix v2.0.2 | 2026-08-06] 批量换源入口（对标原版 changeSource） — Qoder
+      TextButton(
+        style: compactButtonStyle,
+        onPressed: () => _switchSelectedSource(state),
+        child: ellipsisLabel(AppStrings.changeSource),
+      ),
+    ];
+    // [LAYOUT_PLAN P3] SelectionBottomBar：页面水平边距16dp
+    const padding = EdgeInsets.fromLTRB(16, 6, 16, 6);
+    // 系统字体缩放倍率（线性缩放下 scale(12)/12 即倍率本身）。
+    final textScale = MediaQuery.textScalerOf(context).scale(12.0) / 12.0;
+    if (textScale >= 1.3) {
+      // 大字体档：横向滚动。Row mainAxisSize.min 且不含弹性子项
+      // （无界宽约束下 flex 子项非法），内容宽 = 各项 intrinsic 之和，
+      // 超出可用宽时可滑动，不会溢出。
+      return SafeArea(
+        child: Padding(
+          padding: padding,
+          child: SingleChildScrollView(
+            // 测试护栏：大字体档横向滚动分支的识别 key
+            // （bookshelf_manage_action_bar_overflow_test 断言分档生效）
+            key: const ValueKey('manage-action-bar-scroll'),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                checkbox,
+                countText,
+                const SizedBox(width: 12),
+                ...buttons,
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return SafeArea(
-      // [LAYOUT_PLAN P3] SelectionBottomBar：页面水平边距16dp + 字级走 M3 Type Scale
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+        padding: padding,
         child: Row(
           children: [
-            // 全选复选框 + 已选数（对标 cbSelectedAll + tv_selected）
-            Checkbox(
-              value: allSelected,
-              onChanged: (_) =>
-                  allSelected ? _notifier.deselectAll() : _notifier.selectAll(),
-            ),
-            Text(
-              AppStrings.selectedCountManage(state.selectedUrls.length),
-              // [LAYOUT_PLAN P3] 列表行字级走 M3 Type Scale
-              style: theme.textTheme.bodySmall,
-            ),
-            const Spacer(),
-            TextButton(
-              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
-              onPressed: () => _confirmDelete(state),
-              child: Text(AppStrings.delete),
-            ),
-            TextButton(
-              onPressed: () => _showGroupPicker(state),
-              child: Text(AppStrings.groupName),
-            ),
-            TextButton(
-              onPressed: _pinSelected,
-              child: Text(AppStrings.pinToTop),
-            ),
-            // [UI-fix v2.0.2 | 2026-08-06] 批量换源入口（对标原版 changeSource） — Qoder
-            TextButton(
-              onPressed: () => _switchSelectedSource(state),
-              child: Text(AppStrings.changeSource),
-            ),
+            checkbox,
+            // Expanded 已选数：占满剩余空间（文本左对齐、按钮贴右缘），
+            // 空间不足时省略截断。
+            Expanded(child: countText),
+            ...buttons,
           ],
         ),
       ),

@@ -20,8 +20,6 @@ import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/bookshelf/bookshelf_notifier.dart';
 import 'package:flutter_legado/src/providers/cover_settings/cover_settings_notifier.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
-import 'package:flutter_legado/src/routes.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_screen.dart';
 import 'package:flutter_legado/src/screens/home_screen.dart';
 import 'package:flutter_legado/src/services/cover_disk_cache.dart';
@@ -29,6 +27,7 @@ import 'package:flutter_legado/src/widgets/book_cover.dart';
 import 'package:flutter_legado/src/widgets/book_grid_item.dart';
 import 'package:flutter_legado/src/widgets/book_list_item.dart';
 import 'package:flutter_legado/src/widgets/bookshelf/bookshelf_folder_card.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
 
@@ -109,7 +108,6 @@ void main() {
         overrides: [bookApiProvider.overrideWithValue(mockApi)],
         child: MaterialApp(
           home: BookshelfScreen(folderBackController: controller),
-          routes: {AppRoutes.bookGroups: (_) => const BookGroupScreen()},
         ),
       ),
     );
@@ -756,7 +754,8 @@ void main() {
 
     await tester.tap(find.text('管理分组'));
     await tester.pumpAndSettle();
-    expect(find.byType(BookGroupScreen), findsOneWidget);
+    // [分组管理面板化 | 20261227] 「管理分组」打开底部面板（原整页路由已删除）
+    expect(find.byType(GroupManageSheetView), findsOneWidget);
   });
 
   testWidgets('组内排序：书名升序在组内容生效', (tester) async {

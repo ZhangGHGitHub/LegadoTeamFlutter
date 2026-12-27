@@ -27,7 +27,6 @@ import 'package:flutter_legado/src/screens/about_screen.dart';
 import 'package:flutter_legado/src/screens/app_log_screen.dart';
 import 'package:flutter_legado/src/screens/audio_screen.dart';
 import 'package:flutter_legado/src/screens/auto_task_screen.dart';
-import 'package:flutter_legado/src/screens/book_group_screen.dart';
 import 'package:flutter_legado/src/screens/book_info_screen.dart';
 import 'package:flutter_legado/src/screens/bookmark_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_manage_screen.dart';
@@ -82,6 +81,7 @@ import 'package:flutter_legado/src/screens/txt_toc_rules_screen.dart';
 import 'package:flutter_legado/src/screens/webdav_settings_screen.dart';
 import 'package:flutter_legado/src/screens/welcome_config_screen.dart';
 import 'package:flutter_legado/src/screens/welcome_screen.dart';
+import 'package:flutter_legado/src/widgets/bookshelf/group_manage_sheet.dart';
 
 import '../mocks/mocks.dart';
 
@@ -154,7 +154,10 @@ void main() {
     ('AboutScreen', const AboutScreen()),
     ('AppLogScreen', const AppLogScreen()),
     ('AutoTaskScreen', const AutoTaskScreen()),
-    ('BookGroupScreen', const BookGroupScreen()),
+    // [分组管理面板化 | 20261227] 原 BookGroupScreen 整页已删除，改为
+    // 面板主体（经 showModalBottomSheet 弹出；这里直接 pump 视图本体，
+    // 其内部自带 0.8×屏高约束，横向溢出护栏语义不变）
+    ('GroupManageSheet', const GroupManageSheetView()),
     ('BookInfoScreen', const BookInfoScreen(bookUrl: 'u')),
     ('BookmarkScreen', const BookmarkScreen()),
     ('BottomBarSkinScreen', const BottomBarSkinScreen()),

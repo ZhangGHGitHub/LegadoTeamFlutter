@@ -13495,6 +13495,82 @@ for (var i = 0; i < list.length; i++) {
         assert_eq!(saved[1], (1, "X:1".to_string()));
     }
 
+    /// [替换规则一致性 | DEF-532-01 收尾核查] 非幂等 replaceRegex（「正文」→
+    /// 「正文文」，再应用一次会得「正文文文0」，与单次结果可区分）：批量
+    /// 保存路径与单章抓取路径都在**保存前**各应用一次替换，且结果必须
+    /// 一致——单章路径（`get_content_with_meta` 第 5 步，对齐原版
+    /// `BookContent.analyzeContent` L169-177 全文替换 → L207-213
+    /// `BookHelp.saveContent` 时序）与批量路径（`webbook_content_batch`
+    /// sink 包裹，对齐原版 `BatchContentContext.applyContentReplace` →
+    /// `saveContent` 时序）共用同一 [`apply_content_replace_regex`]；
+    /// 读取路径不重应用书源 replaceRegex（读取净化仅涉用户替换规则），
+    /// 故「保存值一致」即「读取结果一致」。本例两侧接收同一原文，直接
+    /// 对比最终值。
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn test_batch_and_single_chapter_replace_regex_single_application_parity() {
+        let _lock = GLOBAL_STORE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        // 回环服务器：任意路径返回同一 body（单章规则 `class.content@text`
+        // 提取「正文0」）
+        let (port, _seen) =
+            spawn_loopback_server("<html><body><div class=\"content\">正文0</div></body></html>");
+
+        // 非幂等替换规则：正文 → 正文文（##模式## 纯替换形态，全局替换）
+        let mut source = batch_regular_source(
+            r#"var list = chapters;
+for (var i = 0; i < list.length; i++) {
+  java.cacheContent(list[i], '正文0');
+}"#,
+        );
+        source.rule_content.as_mut().unwrap().content = Some("class.content@text".to_string());
+        source.rule_content.as_mut().unwrap().replace_regex = Some("##正文##正文文".to_string());
+
+        // 单章路径：get_content（与下载链 reader.rs `get_content_with_meta`
+        // 调用同源）——提取「正文0」→ 替换一次
+        let client = LegadoClient::new(legado_net::LegadoClientConfig {
+            no_proxy: true,
+            ..legado_net::LegadoClientConfig::default()
+        })
+        .expect("test http client");
+        let fetcher = RealBookSourceFetcher::new(client);
+        let chapter_url = format!("http://127.0.0.1:{port}/ch/0");
+        let single =
+            block_on(fetcher.get_content(&source, &batch_web_chapter(0, &chapter_url, "第一章")))
+                .expect("单章抓取应成功");
+        assert_eq!(
+            single, "正文文0",
+            "单章路径替换应恰好应用一次（两次会是 正文文文0）: {single}"
+        );
+
+        // 批量路径：脚本传同一原文，sink 包裹在保存前替换一次
+        let chapters = vec![
+            batch_web_chapter(0, &chapter_url, "第一章"),
+            batch_web_chapter(1, &chapter_url, "第二章"),
+        ];
+        let log = batch_recording_log();
+        let missing = block_on(webbook_content_batch(
+            test_deps(),
+            &source,
+            &Book::default(),
+            &chapters,
+            batch_sink(Arc::clone(&log)),
+        ))
+        .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let saved = log.lock().unwrap();
+        assert_eq!(saved.len(), 2, "两章都应经批量保存: {saved:?}");
+        for (index, content) in saved.iter() {
+            assert_eq!(
+                content, &single,
+                "批量保存章 {index} 的替换结果应与单章抓取一致（各恰好应用一次）: {content}"
+            );
+            assert_eq!(content, "正文文0");
+        }
+    }
+
     #[cfg(feature = "quickjs")]
     #[test]
     fn test_webbook_content_batch_base_url_falls_back_to_source_url() {
