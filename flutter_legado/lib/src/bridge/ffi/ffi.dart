@@ -112,6 +112,20 @@ Future<String> bookshelfAdd({required String bookJson}) =>
 Future<void> bookshelfUpdate({required String bookJson}) =>
     RustLib.instance.api.crateFfiFfiBookshelfUpdate(bookJson: bookJson);
 
+/// 单列更新书籍分组掩码（契约 §2.2 `setBookGroup` 的专用写入口）
+///
+/// [2026-12-27 分组受保护列收敛] `bookshelf_update` 整书回写不再写
+/// `group` 列（手动分组不得被陈旧快照回退），分组变更走本接口：仅
+/// `UPDATE books SET "group" = ?`，替换语义（不并规则位），书籍不存在
+/// 报错（fail-closed）。详见 `api::bookshelf::set_book_group`。
+Future<void> bookshelfSetGroup({
+  required String bookUrl,
+  required PlatformInt64 group,
+}) => RustLib.instance.api.crateFfiFfiBookshelfSetGroup(
+  bookUrl: bookUrl,
+  group: group,
+);
+
 /// 单键更新书籍 readConfig 中的指定键（契约 §2.2 `updateReadConfigField`）
 ///
 /// [批32] 用于替代整书快照写：只合并 `key`，Dart `ReadConfig` 未建模的

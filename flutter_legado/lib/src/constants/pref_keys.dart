@@ -842,6 +842,15 @@ class PrefKeys {
   /// 点击书名打开书籍信息（对齐原版 openBookInfoByClickTitle，默认 false）
   static const openBookInfoByClickTitle = 'openBookInfoByClickTitle';
 
+  /// 删除书籍时是否同时删除本地/WebDAV 源文件（默认 false）
+  ///
+  /// 对齐原版 `LocalConfig.deleteBookOriginal`（原版存于独立 `local` 偏好
+  /// 文件）：书架管理页删除确认框内「删除源文件」勾选框的持久值——确认
+  /// 删除时写回，下次打开默认回显。原版/参考版均不随备份往返（原版备份
+  /// 仅导出 defaultSharedPreferences、参考版导出 DataStore settings，均不含
+  /// local 偏好），故加入 `RestoreIgnorePrefs.alwaysIgnoreKeys` 排除。
+  static const deleteBookOriginal = 'deleteBookOriginal';
+
   // ===== RSS 阅读记录（ReadRecordDialog / AppConfig）=====
 
   /// 记录 RSS 阅读历史（对齐原版 `AppConfig.enableRssReadRecord`，

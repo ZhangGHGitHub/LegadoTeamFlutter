@@ -371,7 +371,7 @@ void main() {
       expect(readState().selectedUrls, isEmpty);
     });
 
-    test('deleteSelectedBooks 批量删除（批发 35：单次 deleteBooks）并退出选择模式',
+    test('deleteSelectedBooks 批量删除（批发 35：单次 deleteBooks）并保持选择模式',
         () async {
       await pumpInit();
       readNotifier().toggleBatchMode();
@@ -401,7 +401,10 @@ void main() {
       expect(result.deleted, 2, reason: '实际删除数来自 Rust 返回值');
       expect(result.warnings, ['《完美世界》原文件删除失败'],
           reason: '文件删除失败提示须原样返回给 UI');
-      expect(readState().isBatchMode, isFalse);
+      // [书架多选对齐参考版 2026-12-27] 删除后保持编辑态，仅把已删书移出
+      // 选中集合（参考版 BookshelfViewModel.deleteBooks onSuccess 语义）；
+      // 本例两本选中书均被删除 → 选中集清空但选择模式保留
+      expect(readState().isBatchMode, isTrue, reason: '删除后不退出选择模式');
       expect(readState().selectedUrls, isEmpty);
       expect(readState().books.map((b) => b.bookUrl), contains('book://3'));
     });

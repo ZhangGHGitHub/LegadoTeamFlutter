@@ -69,6 +69,11 @@ class RestoreIgnorePrefs {
     // appPrefs）；verify_on_* / unlock_scope / grace 允许随备份往返，
     // 恢复后若本机无密码，Notifier 读取时会自动关闭 enabled 兜底。
     PrefKeys.privateEnabled,
+    // [验收 2.0.528 | 20261227] 删除源文件开关：对齐原版
+    // LocalConfig.deleteBookOriginal（原版存独立 `local` 偏好文件，备份
+    // 仅导出 defaultSharedPreferences；参考版备份导出 DataStore settings，
+    // 均不含 local 偏好）——属设备级删除习惯，不随备份/恢复往返。
+    PrefKeys.deleteBookOriginal,
   };
 
   /// 需要**值净化**（而非整键排除）的偏好键 → 剥除其中敏感字段

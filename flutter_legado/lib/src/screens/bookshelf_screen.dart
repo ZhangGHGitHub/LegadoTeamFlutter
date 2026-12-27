@@ -24,7 +24,7 @@ import '../providers/reader/reader_notifier.dart';
 import '../providers/ui_settings/ui_settings_notifier.dart'
     show TopBarButtonStyle, uiSettingsListenable;
 import '../routes.dart';
-import '../services/book_api.dart' show BookApi, DeleteBooksResult;
+import '../services/book_api.dart' show BookApi;
 import '../services/cover_aspect_ratio.dart';
 import '../services/local_book_store.dart';
 import '../utils/app_route_observer.dart';
@@ -39,6 +39,7 @@ import '../widgets/book_grid_item.dart';
 import '../widgets/book_list_item.dart';
 import '../widgets/bookshelf/bookshelf_config_sheet.dart';
 import '../widgets/bookshelf/bookshelf_folder_card.dart';
+import '../widgets/bookshelf/group_select_sheet.dart';
 import '../widgets/custom_refresh_indicator.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/error_view.dart';
@@ -238,12 +239,32 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     super.dispose();
   }
 
+  /// [书架多选对齐参考版 2026-12-27] 编辑态返回语义（对齐参考版
+  /// `BackHandler(enabled = isEditMode)`，BookshelfScreen.kt 502-507）：
+  /// 有选中的书时先清除选中（保持编辑态），没有选中才退出编辑态。
+  /// 返回 true = 已消费本次返回。
+  bool _handleBatchBack() {
+    if (!mounted) return false;
+    final state = ref.read(bookshelfNotifierProvider);
+    if (!state.isBatchMode) return false;
+    final notifier = ref.read(bookshelfNotifierProvider.notifier);
+    if (state.selectedUrls.isNotEmpty) {
+      notifier.clearSelection();
+    } else {
+      notifier.toggleBatchMode();
+    }
+    return true;
+  }
+
   /// 文件夹模式系统返回：组内先回组根（返回 true = 已消费本次返回）
   ///
-  /// 批量选择中先退出批量（对齐参考 BackHandler 优先级），再回组根。
-  /// 根目录返回 false，交给主页既有逻辑（切回书架 / 双击退出）。
+  /// [书架多选对齐参考版 2026-12-27] 编辑态返回语义最优先（参考版
+  /// BackHandler enabled=isEditMode：有选中先清选中、无选中退出编辑态），
+  /// 再回组根；根目录返回 false，交给主页既有逻辑（切回书架 / 双击退出）。
   bool _handleFolderBack() {
     if (!mounted) return false;
+    // 编辑态优先于过滤态/文件夹导航（两者与编辑态互斥或让位）
+    if (_handleBatchBack()) return true;
     final state = ref.read(bookshelfNotifierProvider);
     // 过滤态优先退出过滤（默认「顶部标签/隐藏标签」样式也必须生效，
     // 因此放在 bookGroupStyle 判定之前）
@@ -253,10 +274,6 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     }
     final settings = ref.read(bookshelfSettingsProvider);
     if (settings.bookGroupStyle != 2) return false;
-    if (state.isBatchMode) {
-      ref.read(bookshelfNotifierProvider.notifier).toggleBatchMode();
-      return true;
-    }
     if (_inFolderRoot) return false;
     _exitFolderToRoot();
     return true;
@@ -383,6 +400,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     final allIndex = state.groups.indexWhere((g) => g.groupId == group.groupId);
     if (allIndex >= 0 && allIndex != state.selectedGroupIndex) {
       ref.read(bookshelfNotifierProvider.notifier).selectGroup(allIndex);
+      // [书架多选对齐参考版 2026-12-27] 参考版 LaunchedEffect(currentPage)
+      // → clearSelection：切换分组即清空选中（选中集不跨分组残留，摘要
+      // 「已选N本」与当前组可见列表保持一致）
+      ref.read(bookshelfNotifierProvider.notifier).clearSelection();
     }
   }
 
@@ -426,6 +447,20 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     // 主页宿主由 HomeScreen 的 PopScope 统一分发（避免同路由多个 PopScope
     // 同时收到回调导致「回组根 + 退出」双动作）。
     // 非文件夹模式不注册 PopScope，避免独立宿主回归原有返回语义。
+    // [书架多选对齐参考版 2026-12-27] 编辑态下独立宿主（无主页控制器）
+    // 自行消费返回：有选中先清选中、无选中退出编辑态（参考版
+    // BackHandler enabled=isEditMode）。宿主模式由 HomeScreen 统一分发到
+    // [_handleFolderBack]（同一语义），不重复注册 PopScope，避免一次返回
+    // 被消费两次（清选中后又立即退出编辑态）。
+    if (widget.folderBackController == null && state.isBatchMode) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _handleBatchBack();
+        },
+        child: scaffold,
+      );
+    }
     if (widget.folderBackController != null || settings.bookGroupStyle != 2) {
       return scaffold;
     }
@@ -441,6 +476,12 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
   PreferredSizeWidget _buildAppBar(BuildContext context, WidgetRef ref) {
     final state = ref.watch(bookshelfNotifierProvider);
     return LegadoAppBar(
+      // [书架多选对齐参考版 2026-12-27] 编辑态退出钮=顶栏左侧导航位
+      // （参考版 BookshelfTopBar navigationIcon：AppIcons.Close +
+      // cancel_select「取消选择」）
+      leading: state.isBatchMode
+          ? _buildBatchExitButton(context, ref)
+          : null,
       // [骨架对齐 2.0.260 | 台账 1-3] 分组 tab 行常驻于 sliver 头部
       // （含空态）；标准栏（加载/错误态）仅显示「书架」大标题
       title: Text(AppStrings.bookshelf),
@@ -453,15 +494,21 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     );
   }
 
-  /// [UI-fix 2.0.258] 选择模式顶栏动作集（全选/反选/删除/取消，对标原版
-  /// selectMode 顶栏切换语义）：进入选择模式后顶栏由「搜索+溢出菜单」
-  /// 切换为批量操作；tooltip 会暴露为 Android 无障碍 content-desc，
-  /// 保证 uiautomator dump 可检索到 全选/反选/删除/取消 关键词。
+  /// [书架多选对齐参考版 2026-12-27] 选择模式顶栏动作集（对齐参考版
+  /// `BookshelfScreen.kt` 610-681 行：顺序/图标/内容说明逐项对齐）：
+  /// 搜索（参考版编辑态保留搜索钮）→ 全选(SelectAll/select_all) →
+  /// 反选(Refresh/revert_selection) → 下载(Download/action_download) →
+  /// 移入分组(Bookmarks/move_to_group) → 私密(Lock，仅已设密码时，
+  /// private_mark_book/private_unmark_book) → 删除选中(Delete/delete_selected)。
+  /// 退出编辑态为顶栏左侧导航钮（[_buildBatchExitButton]，参考版
+  /// navigationIcon：AppIcons.Close + cancel_select「取消选择」）。
+  /// 参考版下载/移入分组/删除在选中为空时点击无动作——钮常显，handler 内
+  /// 兜底返回。tooltip 会暴露为 Android 无障碍 content-desc，保证
+  /// uiautomator dump 可检索到 全选/反选/下载/移入分组/删除选中/取消选择。
   List<Widget> _buildBatchAppBarActions(BuildContext context, WidgetRef ref) {
-    final notifier = ref.read(bookshelfNotifierProvider.notifier);
     final state = ref.watch(bookshelfNotifierProvider);
     final privacy = ref.watch(privacyNotifierProvider);
-    // [批9c] 对齐参考版 `BookshelfScreen.kt:641-666`：仅已设密码时显示锁图标；
+    // [批9c] 对齐参考版 `BookshelfScreen.kt:646-669`：仅已设密码时显示锁图标；
     // 选中集合“没有任何私密书” → 本次设为私密，否则取消私密。
     final selectedBooks = state.books.where(
       (b) => state.selectedUrls.contains(b.bookUrl),
@@ -470,36 +517,57 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       (b) => !state.isBookPrivateContent(b),
     );
     return [
+      _buildSearchActionButton(context, ref),
       IconButton(
         icon: const Icon(Icons.select_all),
         tooltip: AppStrings.selectAll,
-        onPressed: notifier.selectAll,
+        onPressed: () =>
+            ref.read(bookshelfNotifierProvider.notifier).selectAll(),
       ),
       IconButton(
-        icon: const Icon(Icons.flip_rounded),
+        icon: const Icon(Icons.refresh),
         tooltip: AppStrings.invertSelection,
-        onPressed: notifier.invertSelection,
+        onPressed: () =>
+            ref.read(bookshelfNotifierProvider.notifier).invertSelection(),
+      ),
+      IconButton(
+        icon: const Icon(Icons.download),
+        tooltip: AppStrings.actionDownload,
+        onPressed: () => _confirmBatchDownload(context, ref),
+      ),
+      IconButton(
+        icon: const Icon(Icons.bookmarks),
+        tooltip: AppStrings.moveToGroupAction,
+        onPressed: () => _showMoveGroupPicker(context, ref),
       ),
       if (privacy.hasPassword)
         IconButton(
           key: const ValueKey('bookshelf-batch-private'),
-          icon: const Icon(Symbols.lock_rounded),
+          icon: const Icon(Icons.lock),
           tooltip: targetPrivate
-              ? AppStrings.markPrivate
-              : AppStrings.unmarkPrivate,
+              ? AppStrings.markPrivateBook
+              : AppStrings.unmarkPrivateBook,
           onPressed: () => _toggleSelectedPrivate(context, ref),
         ),
       IconButton(
-        icon: const Icon(Icons.delete_rounded),
-        tooltip: AppStrings.delete,
+        icon: const Icon(Icons.delete),
+        tooltip: AppStrings.deleteSelectedTitle,
         onPressed: () => _confirmDeleteSelected(context, ref),
       ),
-      IconButton(
-        icon: const Icon(Icons.close_rounded),
-        tooltip: AppStrings.cancel,
-        onPressed: notifier.toggleBatchMode,
-      ),
     ];
+  }
+
+  /// [书架多选对齐参考版 2026-12-27] 编辑态退出钮（顶栏左侧导航位）：
+  /// 参考版 `BookshelfTopBar` navigationIcon = AppIcons.Close
+  /// （= Icons.Default.Clear）+ contentDescription cancel_select「取消选择」
+  Widget _buildBatchExitButton(BuildContext context, WidgetRef ref) {
+    return IconButton(
+      key: const ValueKey('bookshelf_batch_exit'),
+      icon: const Icon(Icons.clear),
+      tooltip: AppStrings.cancelSelect,
+      onPressed: () =>
+          ref.read(bookshelfNotifierProvider.notifier).toggleBatchMode(),
+    );
   }
 
   /// [批9c] 批量设置选中书籍的私密标记（对齐参考版 SetBooksPrivate）
@@ -529,11 +597,13 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
           SnackBar(content: Text(AppStrings.privateUpdated(updated))),
         );
     } catch (e) {
+      // [书架多选对齐参考版] 失败文案对齐参考版 private_mark_failed
+      // 「设置私密标记失败：%1$s」
       final reason = e is BridgeError ? e.message : '$e';
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          SnackBar(content: Text(AppStrings.privateUpdateFailed(reason))),
+          SnackBar(content: Text(AppStrings.privateMarkFailed(reason))),
         );
     }
   }
@@ -570,12 +640,20 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       ..showSnackBar(SnackBar(content: Text(outcome.userMessage)));
   }
 
-  /// [UI-fix 2.0.258] 选择模式删除确认（对齐原版批量删除前二次确认，
-  /// 防误删；确认后批量删除并退出选择模式）
+  /// [UI-fix 2.0.258 → 书架多选对齐参考版 2026-12-27] 选择模式删除确认
+  /// （对齐参考版 `DeleteBooksConfirmDialog`，BookshelfScreen.kt 1540-1573：
+  /// title=delete_selected「删除选中」、text=bookshelf_selected_count「已选%d本」、
+  /// 选中集合含本地/WebDAV 书时才显示「删除源文件」勾选（每次打开重置为
+  /// 不勾选）、确认=delete「删除」/取消=cancel「取消」）。
   ///
-  /// [批35] 对齐参考版 `DeleteBooksConfirmDialog`：选中集合含本地/WebDAV
-  /// 书时才显示「删除源文件」勾选（每次打开重置为不勾选）；勾选后由 Rust
-  /// 删除 `bookUrl` 指向的磁盘文件，文件删除失败的逐条提示随结果返回。
+  /// 提示对齐参考版：删除成功**无提示**（参考版 deleteBooks onSuccess 仅把
+  /// 已删 URL 移出选中集、保持编辑态）；失败提示 delete_failed「删除失败
+  /// \n原因」。
+  ///
+  /// 我方特有风险提示（参考版无对应，因其无此限制）：Rust 侧只删除应用
+  /// 目录内的源文件，越界/不可访问的文件会被跳过并随 `DeleteBooksResult.
+  /// warnings` 返回——删除成功但 warnings 非空时仍须用 SnackBar 展示，
+  /// 让用户知道哪些文件没有被删除。
   Future<void> _confirmDeleteSelected(
     BuildContext context,
     WidgetRef ref,
@@ -600,7 +678,7 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(AppStrings.deleteBooksTitle),
+          title: Text(AppStrings.deleteSelectedTitle),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -645,35 +723,99 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     );
     if (confirmed != true || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    DeleteBooksResult result;
     try {
-      result = await ref
+      // [书架多选对齐参考版] 成功后无提示（参考版 deleteBooks onSuccess
+      // 静默）；notifier 内保持编辑态并把已处理 URL 移出选中集。
+      final result = await ref
           .read(bookshelfNotifierProvider.notifier)
           .deleteSelectedBooks(deleteOriginal: deleteOriginal);
+      // 源文件删除被跳过/失败的警告必须让用户看到（我方限制：Rust 只删
+      // 应用目录内的文件，越界文件跳过）；参考版无此提示因无此限制。
+      if (result.warnings.isNotEmpty) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(result.warnings.join('\n'))));
+      }
     } catch (e) {
       if (!context.mounted) return;
+      // 失败提示对齐参考版 delete_failed「删除失败\n原因」；
       // BridgeError 未覆写 toString，必须取 message（否则提示 Instance of ...）
       final reason = e is BridgeError ? e.message : '$e';
       messenger
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(AppStrings.deleteFailed(reason))));
-      return;
+        ..showSnackBar(
+          SnackBar(content: Text(AppStrings.batchDeleteFailed(reason))),
+        );
     }
-    if (!context.mounted) return;
-    // [批35b P3-5] 用 Rust 返回的实际删除数（选中后已被并发删除的不计入）；
-    // 文件删除失败不阻断记录删除：先报删除数，再逐条列出失败原因。
-    final deletedText = result.missing > 0
-        ? AppStrings.deletedBooksWithMissing(result.deleted, result.missing)
-        : AppStrings.deletedBooks(result.deleted);
-    final message = result.warnings.isEmpty
-        ? deletedText
-        : AppStrings.partialSourceDeleteFailed(
-            deletedText,
-            result.warnings.join('；'),
-          );
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// [书架多选对齐参考版 2026-12-27] 批量下载确认（对齐参考版
+  /// `BookshelfScreen.kt` BatchDownloadConfirmDialog 1526-1538：
+  /// title=`draw`「提醒」、text=`sure_cache_book`「是否确认开始缓存？」、
+  /// 确认=android ok「确定」/取消=android cancel「取消」，确认后
+  /// `downloadBooks(selectedBookUrls)`）。
+  ///
+  /// 结果提示对齐参考版 downloadBooks 1077-1094：N>0 →
+  /// 「已加入缓存队列: N 本」，N=0 →「暂无任务」（no_download）。
+  /// 下载后不退出选择模式、不清空选中（对齐参考版）。
+  Future<void> _confirmBatchDownload(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final notifier = ref.read(bookshelfNotifierProvider.notifier);
+    // 参考版：选中为空点击无动作
+    if (notifier.visibleSelectedUrls.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(AppStrings.batchDownloadConfirmTitle),
+        content: Text(AppStrings.batchDownloadConfirmText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(AppStrings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(AppStrings.confirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final started = await notifier.downloadSelectedBooks();
+    if (!mounted) return;
+    _showSnack(
+      started > 0
+          ? AppStrings.batchDownloadQueued(started)
+          : AppStrings.batchDownloadNoTask,
+    );
+  }
+
+  /// [书架多选对齐参考版 2026-12-27] 移入分组（顶栏 Bookmarks 钮 →
+  /// GroupSelectSheet 面板 `widgets/bookshelf/group_select_sheet.dart`：
+  /// 位掩码多选分组 + 面板内新建/编辑分组，对齐参考版
+  /// `BookInfoSheets.kt` GroupSelectSheet 109 起 + 调用点 1471-1481）。
+  ///
+  /// 确认后逐本 `setBookGroup(url, 掩码)`（替换语义，对齐参考版
+  /// replaceGroup），成功**清空选中但保持选择模式且无提示**（对齐参考版
+  /// onConfirm → MoveBooksToGroup + clearSelection；moveBooksToGroup 仅
+  /// onError 提示「更新分组失败\n原因」）。
+  Future<void> _showMoveGroupPicker(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final notifier = ref.read(bookshelfNotifierProvider.notifier);
+    // 参考版：选中为空点击无动作
+    if (notifier.visibleSelectedUrls.isEmpty) return;
+    final mask = await showGroupSelectSheet(context, ref);
+    if (mask == null || !mounted) return;
+    try {
+      await notifier.moveSelectedToGroup(mask);
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(AppStrings.moveGroupFailed(errorMessage(e)));
+    }
   }
 
   /// 分组 TabBar（对标原版 BookshelfFragment1：可滚动 TabLayout）
@@ -960,9 +1102,36 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     );
   }
 
-  List<Widget> _buildAppBarActions(BuildContext context, WidgetRef ref) {
+  /// [书架多选对齐参考版 2026-12-27] 搜索钮共用部件（正常态/编辑态顶栏都用）
+  Widget _buildSearchActionButton(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(bookshelfSettingsProvider);
     final directToSearch = settings.bookshelfSearchActionDirectToSearch;
+    // [搜索直达] 对齐参考版双语义：点击/长按按设置分流「全局搜索」与
+    // 「书架内过滤」。长按由外层 GestureDetector 承接，Tooltip 设 manual
+    // 避免其默认长按触发抢占手势（仍保留语义标签供无障碍/自动化读取）。
+    return Tooltip(
+      message: directToSearch
+          ? AppStrings.search
+          : AppStrings.searchInBookshelf,
+      triggerMode: TooltipTriggerMode.manual,
+      child: GestureDetector(
+        onLongPress: () => _onSearchButtonLongPress(
+          context,
+          ref,
+          directToSearch: directToSearch,
+        ),
+        child: IconButton(
+          key: const ValueKey('bookshelf_search_button'),
+          icon: const Icon(Symbols.search_rounded),
+          onPressed: () =>
+              _onSearchButton(context, ref, directToSearch: directToSearch),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildAppBarActions(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(bookshelfSettingsProvider);
     return [
       // [设置批6a-1] 更新全部进行中的待更新数量（参考版 showWaitUpCount）
       if (settings.showWaitUpCount)
@@ -984,26 +1153,9 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
         ),
       // [UI-fix v2.0.175] 恢复搜索图标（原版 main_bookshelf.xml actionbar
       // 自带搜索项，红线对齐；Dynamic 搜索行双入口并存——用户报障找不到搜索）
-      // [搜索直达] 对齐参考版双语义：点击/长按按设置分流「全局搜索」与
-      // 「书架内过滤」。长按由外层 GestureDetector 承接，Tooltip 设 manual
-      // 避免其默认长按触发抢占手势（仍保留语义标签供无障碍/自动化读取）。
-      Tooltip(
-        message: directToSearch ? AppStrings.search : AppStrings.searchInBookshelf,
-        triggerMode: TooltipTriggerMode.manual,
-        child: GestureDetector(
-          onLongPress: () => _onSearchButtonLongPress(
-            context,
-            ref,
-            directToSearch: directToSearch,
-          ),
-          child: IconButton(
-            key: const ValueKey('bookshelf_search_button'),
-            icon: const Icon(Symbols.search_rounded),
-            onPressed: () =>
-                _onSearchButton(context, ref, directToSearch: directToSearch),
-          ),
-        ),
-      ),
+      // [书架多选对齐参考版] 编辑态同样保留搜索钮（参考版 BookshelfTopBar
+      // actions 恒含搜索，批量动作追加其后），抽为共用部件。
+      _buildSearchActionButton(context, ref),
       // 原版 main_bookshelf.xml 无常驻视图切换按钮，网格/列表切换在溢出菜单「布局设置」
       // [parity C3 B2] 触发钮为裸 ⋮ 图标（对齐参考 03b 顶栏 ⋮ 位置，无圆底）；
       // 菜单本体由自绘「图标+分体圆角卡」页面承接（_showCardMenu），
@@ -1480,10 +1632,19 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
                 ),
               )
             else ...[
-              // [UI-fix 2.0.258] 批量模式摘要卡位于头部之后（对齐参考版：
-              // 标题/Tab →「已选N本 · 共M本」胶囊 → 书列表）
+              // [书架多选对齐参考版 2026-12-27] 批量摘要卡对齐参考版
+              // BookshelfEditStickySummary：吸顶卡（滚过标题带后 pinned
+              // 钉在列表顶部），内容=关闭钮 +「已选N本 · 共M本」。
+              // 参考版编辑态无底部工具条——全部动作在顶栏（见
+              // _buildBatchAppBarActions），底栏已移除。
               if (state.isBatchMode)
-                SliverToBoxAdapter(child: _buildBatchSummaryCard(context, ref)),
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: _BatchSummaryHeaderDelegate(
+                    height: 56,
+                    child: _buildBatchSummaryCard(context, ref),
+                  ),
+                ),
               if (manualGridFallback)
                 SliverToBoxAdapter(child: _buildManualSortListNotice(context)),
               // 分组模式：渲染分组头 + 分组内容
@@ -1525,9 +1686,6 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
                   shelfBooks,
                   viewportWidth,
                 ),
-              // [UI_SYNC_REFACTOR T3] 底部批量工具条（batch 模式且选中时显示）
-              if (state.isBatchMode && state.selectedUrls.isNotEmpty)
-                SliverToBoxAdapter(child: _buildBatchBottomBar(context, ref)),
             ],
           ];
           final scrollView = CustomScrollView(
@@ -1619,9 +1777,14 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
       // 收敛为 108dp（64 + 44），保持同一标题带节距。
       expandedHeight: showTabs ? 164 : 108,
       title: title,
+      // [书架多选对齐参考版 2026-12-27] 编辑态 leading 位=「取消选择」退出钮
+      // （参考版 BookshelfTopBar navigationIcon 语义，优先于文件夹返回钮）；
+      // 非编辑态维持文件夹模式返回组根。
       // [设置批6a-2] 组内容顶部返回组根（桌面/iOS 普通返回入口）
       // [审查 P3] 过滤态下该箭头实际先退出过滤：图标/提示/行为一并明确
-      leading: folderGroup == null
+      leading: state.isBatchMode
+          ? _buildBatchExitButton(context, ref)
+          : folderGroup == null
           ? null
           : IconButton(
               key: const ValueKey('bookshelf_folder_back'),
@@ -3553,18 +3716,24 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     );
   }
 
-  /// 选择模式「已选N本 · 共M本」胶囊（对齐参考版 05 截图：× 退出钮 + 计数）
+  /// [书架多选对齐参考版 2026-12-27] 选择模式摘要卡（对齐参考版
+  /// `BookshelfEditStickySummary`，BookshelfScreen.kt 1189-1258：圆角卡
+  /// surfaceContainer + 关闭钮（AppIcons.Close=Icons.clear，
+  /// contentDescription close「关闭」，点击退出编辑态）+「已选N本」+
+  /// 「 · 共M本」）。计数口径对齐参考版：已选=全部选中数、共=当前分组书数。
   ///
-  /// [UI-fix 2.0.258] 根因修复：此前本卡构建为 `Positioned` 子树却挂在
-  /// SliverToBoxAdapter（非 Stack 父级）下，布局期抛异常（debug 报
-  /// "A Positioned widget must be wrapped with its parent"，release
-  /// 帧渲染中断），导致选择模式整屏灰白空白（台账 1-5 P0）。
-  /// 现改为常规 Center 布局，不再依赖 Stack 定位。
+  /// 差异登记：参考版在 bookGroupStyle != 0 时还显示当前组名 chip（点击弹
+  /// 组菜单）；我方文件夹样式（style 1/2）已有组标题+组菜单入口，未重复
+  /// 渲染 chip。吸顶由外层 SliverPersistentHeader(pinned) 承担。
+  ///
+  /// [UI-fix 2.0.258] 根因修复历史：本卡不得构建为 Positioned 子树挂在
+  /// 非 Stack 父级下（布局期抛异常致选择模式整屏空白），保持 Center 布局。
   Widget _buildBatchSummaryCard(BuildContext context, WidgetRef ref) {
     final notifier = ref.read(bookshelfNotifierProvider.notifier);
-    // [审查 P1] 计数与删除口径一致：已选/总数都按过滤后可见集合
-    final selectedCount = notifier.visibleSelectedUrls.length;
-    final visibleCount = notifier.visibleGroupBooks().length;
+    final state = ref.watch(bookshelfNotifierProvider);
+    // 参考版口径：selectedBookUrls.size（全部选中）/ currentGroupBookCount
+    final selectedCount = state.selectedUrls.length;
+    final totalCount = notifier.visibleGroupBooks().length;
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
@@ -3578,28 +3747,21 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.close, size: 20),
-                  tooltip: AppStrings.exitSelection,
+                  icon: const Icon(Icons.clear, size: 20),
+                  tooltip: AppStrings.closeAction,
                   onPressed: () => ref
                       .read(bookshelfNotifierProvider.notifier)
                       .toggleBatchMode(),
                 ),
                 Flexible(
                   child: Text(
-                    AppStrings.selectedCountManage(selectedCount),
+                    '${AppStrings.selectedCount(selectedCount)} · '
+                    '${AppStrings.bookshelfTotalCount(totalCount)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
-                  ),
-                ),
-                Flexible(
-                  child: Text(
-                    AppStrings.visibleCountLabel(visibleCount),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall,
                   ),
                 ),
               ],
@@ -3610,64 +3772,40 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen>
     );
   }
 
-  /// [UI_SYNC_REFACTOR T3] 底部批量工具条（对齐参考 SelectionBottomBar）
-  Widget _buildBatchBottomBar(BuildContext context, WidgetRef ref) {
-    final cs = Theme.of(context).colorScheme;
-    // [审查 P1] 与删除口径一致：只按可见且已选数量展示/启用操作
-    final count = ref
-        .read(bookshelfNotifierProvider.notifier)
-        .visibleSelectedUrls
-        .length;
-    if (count == 0) return const SizedBox.shrink();
-    return SafeArea(
-      top: false,
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(32),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            IconButton(
-              icon: const Icon(Icons.select_all),
-              tooltip: AppStrings.selectAll,
-              onPressed: () =>
-                  ref.read(bookshelfNotifierProvider.notifier).selectAll(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.flip_rounded),
-              tooltip: AppStrings.invertSelection,
-              onPressed: () => ref
-                  .read(bookshelfNotifierProvider.notifier)
-                  .invertSelection(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.download_rounded),
-              tooltip: AppStrings.batchDownload,
-              onPressed: count > 0
-                  ? () => _showSnack(AppStrings.batchDownloadCount(count))
-                  : null,
-            ),
-            IconButton(
-              icon: const Icon(Icons.drive_file_move_rounded),
-              tooltip: AppStrings.moveToGroupTitle,
-              onPressed: count > 0
-                  ? () => _showSnack(AppStrings.moveGroupCount(count))
-                  : null,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void _showSnack(String msg) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
+}
+
+/// [书架多选对齐参考版 2026-12-27] 批量摘要吸顶容器：固定高度
+/// （pinned + float），承载 [_BookshelfScreenState._buildBatchSummaryCard]，
+/// 对齐参考版 BookshelfEditStickySummary 的悬浮摘要行为。
+class _BatchSummaryHeaderDelegate extends SliverPersistentHeaderDelegate {
+  const _BatchSummaryHeaderDelegate({
+    required this.height,
+    required this.child,
+  });
+
+  final double height;
+  final Widget child;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => child;
+
+  @override
+  bool shouldRebuild(_BatchSummaryHeaderDelegate oldDelegate) => true;
 }
 
 /// [parity C3 B2] 自绘卡菜单条目（action + 文案 + 图标）

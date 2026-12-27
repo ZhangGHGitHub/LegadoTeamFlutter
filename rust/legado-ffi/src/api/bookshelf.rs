@@ -50,6 +50,15 @@ pub fn list_books() -> LegadoResult<Vec<Book>> {
 ///    快照）整书写回，会把刚解析出的 N 打回 0，且目录缓存命中路径不再修复。
 ///    故整书更新一律取库内值（新建路径仍按入参落库）。
 ///
+/// 4) **分组掩码 `group`**（[2026-12-27 分组受保护列收敛]，仅
+///    `protect_group=true` 即 `update_book` 路径启用）：用户手动分组
+///    （书架管理页「移动到分组」/详情页换组/分组管理页，均经
+///    `set_book_group` 单列写）不得被陈旧 Dart 快照的整书回写打回旧值——
+///    规则组位可由标签分组规则在下次保存补回，手动组位不会。写入时
+///    `group` 以库内既有值为准，调用方随后并入规则掩码（只加不摘）。
+///    `add_book`（upsert/新建）**不启用**本保护：新加入书架的书分组按
+///    传入对象保存（再并入规则掩码），行为与收敛前一致。
+///
 /// `variable` / `customTag` 等**不参与**合并——用户可合法清空/修改，保持
 /// 全行写入语义（入参为准）。
 ///
@@ -58,7 +67,11 @@ pub fn list_books() -> LegadoResult<Vec<Book>> {
 /// 「存储位置」变化而非换源，若沿用「既有非空即优先」会被打回 `loc_book`，
 /// 导致远程书 origin 丢失。故入参为 WebDAV origin 且库内为本地/WebDAV
 /// origin 时，允许入参覆盖；在线书源（http(s)）仍按 B-2 防回退。
-fn merge_protected_columns(repo: &BookRepository<'_>, book: &mut Book) -> LegadoResult<()> {
+fn merge_protected_columns(
+    repo: &BookRepository<'_>,
+    book: &mut Book,
+    protect_group: bool,
+) -> LegadoResult<()> {
     use legado_core::models::book_type;
 
     let Ok(Some(existing)) = repo.find_by_url(&book.book_url) else {
@@ -89,6 +102,12 @@ fn merge_protected_columns(repo: &BookRepository<'_>, book: &mut Book) -> Legado
     book.total_chapter_num = existing.total_chapter_num;
     book.latest_chapter_title = existing.latest_chapter_title;
     book.latest_chapter_time = existing.latest_chapter_time;
+    // [2026-12-27 分组受保护列收敛] 仅 update_book 路径：group 以库内既有值
+    // 为准（手动分组不得被陈旧快照回退），调用方随后并入规则掩码（只加不摘）；
+    // add_book 不启用（新加入书架的书分组按传入对象保存）。
+    if protect_group {
+        book.group = existing.group;
+    }
     Ok(())
 }
 
@@ -168,8 +187,9 @@ pub fn add_book(book_json: &str) -> LegadoResult<Book> {
         let repo = BookRepository::new(db.connection());
         // Task#125 P0：用原地 UPDATE 语义的 upsert，避免对已存在的临时书
         // 触发 INSERT OR REPLACE 级联删除其章节目录（转正/重复加入书架时安全）
-        merge_protected_columns(&repo, &mut book)?; // [B-2 / P2-8 / 批43b] 受保护列防回退
-                                                    // [批35b P2-2] 缺键时保留库内书级阅读记录开关（重复加入书架不回退）
+        merge_protected_columns(&repo, &mut book, false)?; // [B-2 / P2-8 / 批43b] 受保护列防回退
+                                                           // [2026-12-27] group 保护不适用于 add_book：新加入书架的书分组按传入对象保存
+                                                           // [批35b P2-2] 缺键时保留库内书级阅读记录开关（重复加入书架不回退）
         merge_missing_user_switches(&repo, &mut book, disable_read_record_present)?;
         // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动归组（契约 §2.2/§2.58）：
         // 写入前按规则计算本书组掩码并入（只加不摘；非法规则单条跳过）；
@@ -214,13 +234,18 @@ pub fn update_book(book_json: &str) -> LegadoResult<()> {
     let (mut book, disable_read_record_present) = parse_book_json_for_update(book_json)?;
     with_database(|db| {
         let repo = BookRepository::new(db.connection());
-        merge_protected_columns(&repo, &mut book)?; // [B-2] 陈旧快照不得撤销换源/规则/派生字段
-                                                    // [批35b P2-2] 缺键时保留库内开关：整书全行写不得把 true 覆盖为 false
+        merge_protected_columns(&repo, &mut book, true)?; // [B-2] 陈旧快照不得撤销换源/规则/派生字段
+                                                          // [2026-12-27 分组受保护列收敛] protect_group=true：group 以库内值为准，
+                                                          // 下方仅并入规则掩码（手动分组不被陈旧快照回退）
+                                                          // [批35b P2-2] 缺键时保留库内开关：整书全行写不得把 true 覆盖为 false
         merge_missing_user_switches(&repo, &mut book, disable_read_record_present)?;
         // [步骤 5 第二轮 | 2026-12-27] 标签分组规则自动归组（契约 §2.2/§2.58）：
         // 写入前按规则计算本书组掩码并入（只加不摘；非法规则单条跳过）；
         // 计算或建组失败中止本次保存（写前上抛，对齐参考版 Book.save()），
         // 书行不写入。随既有整行写一次落库（单写，无写放大）。
+        // [2026-12-27 分组受保护列收敛] 此处 book.group 已是库内既有值
+        // （merge_protected_columns protect_group=true），并入规则掩码后
+        // 落库 = 库内值 | 规则掩码。
         let mask = legado_db::compute_book_group_mask(
             db.connection(),
             book.custom_tag.as_deref().unwrap_or(""),
@@ -228,6 +253,32 @@ pub fn update_book(book_json: &str) -> LegadoResult<()> {
         )?;
         book.group |= mask;
         repo.update(&book)
+    })
+}
+
+/// 单列更新书籍分组掩码（契约 §2.2 `setBookGroup` 的专用写入口）
+///
+/// [2026-12-27 分组受保护列收敛] `update_book` 整书回写不再写 `group` 列
+/// （用户手动分组不得被陈旧 Dart 快照回退），分组变更一律走本接口：
+/// 仅 `UPDATE books SET "group" = ?`（复用 [`BookRepository::update_group`]，
+/// 口径同批3 标签归组回写），不整书回写（进度/readConfig 未建模键等原样保留）。
+///
+/// 替换语义：直接写入传入掩码（对齐参考版 `upGroup` 与书架管理页
+/// 「移动到分组」），**不并**标签分组规则位——规则位由下一次
+/// `update_book`/`refresh_toc` 保存时补回（§2.58）。
+///
+/// 书籍不存在报错（fail-closed，UI 可提示而不是假装成功；收敛前 Dart 侧
+/// 「书不在库则静默返回」的行为取消）。
+pub fn set_book_group(book_url: &str, group: i64) -> LegadoResult<()> {
+    with_database(|db| {
+        let repo = BookRepository::new(db.connection());
+        if repo.find_by_url(book_url)?.is_none() {
+            return Err(legado_core::LegadoError::Internal(format!(
+                "书籍不存在: {book_url}"
+            )));
+        }
+        repo.update_group(book_url, group)?;
+        Ok(())
     })
 }
 
@@ -2437,6 +2488,133 @@ mod tests {
         .expect("DB 终态断言失败");
 
         cleanup_rule_fixture(&[BOOK], &[rule_id], &[GROUP]);
+    }
+
+    /// [2026-12-27 分组受保护列收敛] update_book 用陈旧书籍对象回写时，
+    /// 库内手动设置的分组不被打回旧值；标签分组规则计算的组掩码仍被并入
+    /// （只加不摘，§2.58 逻辑不变）
+    #[test]
+    fn test_update_book_preserves_manual_group_against_stale_snapshot() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "https://r2-group-protect.example.com/book/1";
+        const TOKEN: &str = "分组保护测试token";
+        const GROUP: &str = "分组保护测试组";
+        const MANUAL_BIT: i64 = 2048; // 手动组位（2^11），与规则新建组位独立
+        const STALE_BIT: i64 = 4096; // 陈旧快照携带的旧组值（模拟换组前的旧对象）
+
+        let rule_id = insert_tag_rule(TOKEN, GROUP);
+
+        // 库内初态：用户已手动设置分组（MANUAL_BIT），标签命中规则
+        with_database(|db| {
+            let repo = BookRepository::new(db.connection());
+            let _ = repo.delete_by_url(BOOK);
+            repo.insert(&Book {
+                book_url: BOOK.to_string(),
+                name: "分组保护书".to_string(),
+                author: "作者".to_string(),
+                custom_tag: Some(TOKEN.to_string()),
+                kind: Some("校园".to_string()),
+                group: MANUAL_BIT,
+                ..Book::default()
+            })
+        })
+        .expect("初始数据入库失败");
+
+        // 陈旧快照整书回写：group=STALE_BIT（旧值）+ 改名
+        let stale_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "分组保护书-改名",
+            "author": "作者",
+            "type": 0,
+            "customTag": TOKEN,
+            "kind": "校园",
+            "group": STALE_BIT,
+        })
+        .to_string();
+        super::update_book(&stale_json).expect("update_book 应成功");
+
+        let gid = group_id_by_name(GROUP);
+        assert_eq!(
+            book_group_of(BOOK),
+            MANUAL_BIT | gid,
+            "手动组位不得被陈旧快照回退，规则组位应仍被并入"
+        );
+
+        cleanup_rule_fixture(&[BOOK], &[rule_id], &[GROUP]);
+    }
+
+    /// [2026-12-27 分组受保护列收敛] addBook 行为不变：新加入书架的书
+    /// 分组按传入对象保存；upsert 路径（bookUrl 已存在）同口径（入参为准）
+    #[test]
+    fn test_add_book_saves_incoming_group() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "https://r2-add-group.example.com/book/1";
+        const FIRST_BIT: i64 = 8192;
+        const SECOND_BIT: i64 = 16384;
+
+        cleanup_book(BOOK);
+        let add_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "添加分组书",
+            "author": "作者",
+            "type": 0,
+            "group": FIRST_BIT,
+        })
+        .to_string();
+        super::add_book(&add_json).expect("添加书籍应成功");
+        assert_eq!(
+            book_group_of(BOOK),
+            FIRST_BIT,
+            "新加入书架的书分组应按传入对象保存"
+        );
+
+        // upsert 路径：与收敛前行为一致，传入对象为准（add_book 不启用 group 保护）
+        let upsert_json = serde_json::json!({
+            "bookUrl": BOOK,
+            "name": "添加分组书",
+            "author": "作者",
+            "type": 0,
+            "group": SECOND_BIT,
+        })
+        .to_string();
+        super::add_book(&upsert_json).expect("重复加入书架应成功");
+        assert_eq!(
+            book_group_of(BOOK),
+            SECOND_BIT,
+            "add_book 的 upsert 路径不启用 group 保护（行为不变）"
+        );
+
+        cleanup_book(BOOK);
+    }
+
+    /// [2026-12-27] set_book_group 单列写（契约 §2.2 setBookGroup 专用入口）：
+    /// 只改 group 列、其余列不受整书回写影响；书籍不存在报错（fail-closed）
+    #[test]
+    fn test_set_book_group_single_column_write() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        const BOOK: &str = "https://r2-set-group.example.com/book/1";
+        const TARGET_BIT: i64 = 32768;
+
+        seed_book(BOOK, "https://r2-set-group.example.com", book_type::TEXT);
+        super::set_book_group(BOOK, TARGET_BIT).expect("单列写应成功");
+        assert_eq!(book_group_of(BOOK), TARGET_BIT);
+
+        // 其余列不受影响（单列写，不整书回写）
+        with_database(|db| {
+            let saved = BookRepository::new(db.connection())
+                .find_by_url(BOOK)?
+                .expect("书籍记录应仍存在");
+            assert_eq!(saved.name, format!("批35测试书-{BOOK}"));
+            Ok(())
+        })
+        .expect("DB 终态断言失败");
+
+        // 书籍不存在：报错而不是假装成功
+        let err = super::set_book_group("https://r2-set-group.example.com/missing", TARGET_BIT)
+            .expect_err("书籍不存在必须报错");
+        assert!(err.to_string().contains("书籍不存在"), "{err}");
+
+        cleanup_book(BOOK);
     }
 
     /// [B.1] delete_book / delete_books 同事务连带删除 book_memos

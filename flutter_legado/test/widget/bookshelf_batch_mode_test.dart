@@ -62,25 +62,33 @@ void main() {
       reason: '选择模式下书卡行必须渲染书名（P0 缺陷点）',
     );
 
-    // 顶栏 4 个批量动作保留
+    // [书架多选对齐参考版 2026-12-27] 编辑态顶栏动作集（参考版
+    // BookshelfScreen.kt 610-681：全选/反选/下载/移入分组/删除选中 +
+    // 左侧导航位「取消选择」退出钮）；私密钮仅已设密码时显示。
     expect(find.byIcon(Icons.select_all), findsOneWidget, reason: '全选');
-    expect(find.byIcon(Icons.flip_rounded), findsOneWidget, reason: '反选');
-    expect(find.byIcon(Icons.delete_rounded), findsOneWidget, reason: '删除');
-    expect(find.byIcon(Icons.close_rounded), findsOneWidget, reason: '取消');
+    expect(find.byIcon(Icons.refresh), findsOneWidget, reason: '反选');
+    expect(find.byIcon(Icons.download), findsOneWidget, reason: '下载');
+    expect(find.byIcon(Icons.bookmarks), findsOneWidget, reason: '移入分组');
+    expect(find.byIcon(Icons.delete), findsOneWidget, reason: '删除选中');
+    // 退出钮=顶栏左侧导航位（参考版 navigationIcon：Clear + 取消选择）
+    expect(find.byTooltip('取消选择'), findsOneWidget);
+    // 摘要卡关闭钮（参考版 BookshelfEditStickySummary：close「关闭」）
+    expect(find.byTooltip('关闭'), findsOneWidget);
 
-    // 摘要胶囊：未勾选时「已选 0 本」
-    expect(find.text('已选 0 本'), findsOneWidget, reason: '初始未选');
+    // 摘要卡：未勾选时「已选0本 · 共10本」（参考版 bookshelf_selected_count
+    // + bookshelf_total_count 口径）
+    expect(find.text('已选0本 · 共10本'), findsOneWidget, reason: '初始未选');
 
-    // 点按书卡 → 勾选态切换，胶囊数字 0 → 1
+    // 点按书卡 → 勾选态切换，计数 0 → 1
     await tester.tap(find.text('示例书籍 01'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 本'), findsOneWidget,
-        reason: '点按后胶囊计数应变为 1');
+    expect(find.text('已选1本 · 共10本'), findsOneWidget,
+        reason: '点按后摘要计数应变为 1');
 
-    // 再点一次 → 取消勾选，数字回到 0
+    // 再点一次 → 取消勾选，计数回到 0
     await tester.tap(find.text('示例书籍 01'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 0 本'), findsOneWidget,
+    expect(find.text('已选0本 · 共10本'), findsOneWidget,
         reason: '再点按后计数应回到 0');
   });
 }

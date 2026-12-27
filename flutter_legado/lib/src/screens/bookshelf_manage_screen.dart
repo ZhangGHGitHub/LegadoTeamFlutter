@@ -23,6 +23,18 @@ import '../widgets/error_view.dart';
 import '../widgets/export_file_sheet.dart';
 import '../widgets/loading_indicator.dart';
 
+/// 管理页行显示内容比较键：bookUrl + 书名 + 作者 + 封面（双字段）+
+/// 来源名 + 分组位掩码（record 结构相等即内容一致）
+typedef _RowContentKey = (
+  String,
+  String,
+  String,
+  String?,
+  String?,
+  String,
+  int
+);
+
 /// 书架管理页面
 ///
 /// 对标安卓原版 BookshelfManageActivity：书籍多选，支持批量删除、
@@ -86,6 +98,64 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     if (!mounted) return;
     await ref.read(bookshelfNotifierProvider.notifier).refresh();
   }
+
+  /// [审查修复 | 20261227] 书架书籍列表变化回调（验收 2.0.528 §8.3 监听）
+  ///
+  /// 两层防护：
+  /// 1. 防重复读取——管理页自身操作（单本/批量删除、移动分组、置顶、批量
+  ///    换源）先重拉自己的列表、再调 _refreshBookshelfNotifier 同步书架侧；
+  ///    书架侧重拉必然产生新 List 实例、再次触发本监听。若书架与管理列表的
+  ///    逐行显示内容键已一致，说明管理页已同步，跳过重读。
+  /// 2. 保留勾选——真实变化（书架导入新书/删除书/改名/换封面等）时重读，
+  ///    但保留仍在书架上的书的勾选，只把已不在书架上的书移出勾选集合
+  ///    （load() 会重置 selectedUrls，需先捕获旧集合、重读后过滤写回）。
+  Future<void> _onBookshelfBooksChanged(List<Book> bookshelfBooks) async {
+    final manageState = ref.read(bookshelfManageNotifierProvider);
+    if (_sameDisplayedContent(manageState.books, bookshelfBooks)) return;
+    final selected = manageState.selectedUrls;
+    await _notifier.load();
+    if (!mounted || selected.isEmpty) return;
+    final alive = ref
+        .read(bookshelfManageNotifierProvider)
+        .books
+        .map((b) => b.bookUrl)
+        .toSet();
+    final kept = selected.where(alive.contains).toSet();
+    if (kept.isEmpty) return;
+    // load() 已清空 selectedUrls：把剪枝后的勾选集合写回
+    final notifier = _notifier;
+    notifier.deselectAll();
+    for (final url in kept) {
+      notifier.toggleSelect(url);
+    }
+  }
+
+  /// 两份书籍列表的管理页行显示内容是否一致（与顺序无关）
+  ///
+  /// [审查修复二轮 | 20261227] 比较口径从 bookUrl 集合扩大到管理页行
+  /// （_buildItem）实际显示的字段：书名、作者、封面、来源名、分组位掩码
+  /// （另含 bookUrl 作身份键）——书架侧只改元数据不改地址（改名、改作者、
+  /// 换封面等）同样触发重读。顺序不纳入比较：管理页行不显示依赖排序的
+  /// 状态，保持集合口径才能严格保证「不改变显示内容的操作不引起重复
+  /// 读取」。置顶状态/最近阅读时间/阅读进度不在管理页行显示，未纳入。
+  bool _sameDisplayedContent(List<Book> a, List<Book> b) {
+    if (a.length != b.length) return false;
+    final keysA = a.map(_rowContentKey).toSet();
+    final keysB = b.map(_rowContentKey).toSet();
+    return keysA.length == keysB.length && keysA.containsAll(keysB);
+  }
+
+  /// 单本书的行显示内容比较键（_buildItem 显示字段 + bookUrl 身份键；
+  /// 封面含 coverUrl 与 customCoverUrl 双字段，展示口径为 custom 优先）
+  static _RowContentKey _rowContentKey(Book book) => (
+        book.bookUrl,
+        book.name,
+        book.author,
+        book.coverUrl,
+        book.customCoverUrl,
+        book.originName,
+        book.group,
+      );
 
   Future<void> _confirmDelete(BookshelfManageState state) async {
     final count = state.selectedUrls.length;
@@ -304,6 +374,20 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final state = ref.watch(bookshelfManageNotifierProvider);
+    // [验收 2.0.528 §8.3 修复 | 20261227] 管理页与书架页各持一份书籍数据
+    // 副本：管理页仅在 initState 拉取一次。若管理页停留在导航栈期间书架侧
+    // 发生数据变化（「用阅读打开」DeepLink 导入新书并跳转详情页、书架侧删除
+    // /移动等），管理页不会感知，返回后仍渲染陈旧副本、缺失新书（书架「全部」
+    // tab 正常显示两本而管理页缺一本）。监听书架书籍列表变化并重新拉取，
+    // 保证管理列表与 Rust 数据源一致。
+    // [审查修复 | 20261227] 回调不再无条件重读：逐行显示内容键已一致时
+    // 跳过（管理页自身操作已同步重读，避免重复读取），真实变化（含改名、
+    // 换封面等元数据变化）时重读并保留仍在书架上的书的勾选
+    // （见 _onBookshelfBooksChanged）。
+    ref.listen(
+      bookshelfNotifierProvider.select((s) => s.books),
+      (_, next) => _onBookshelfBooksChanged(next),
+    );
     final selectedCount = state.selectedUrls.length;
     // [GLOBALCOMP B4] 页壳统一：AppScaffold（行为等价直通 Scaffold）
     return AppScaffold(
@@ -601,38 +685,114 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
   }
 
   /// 单本删除（对标原版 item 内 tv_delete）
+  ///
+  /// [验收 2.0.528 | 20261227] 对齐原版 BookshelfManageActivity 单本删除：
+  /// 确认框对本地书提供「删除源文件」勾选框（默认值读
+  /// `PrefKeys.deleteBookOriginal`，确认删除时写回、下次打开回显），复用
+  /// 批量删除 API `BookApi.deleteBooks`（传单本）执行删除，结果/警告消息
+  /// 遵循批量删除消息模式。
   Future<void> _confirmDeleteSingle(Book book) async {
     // [LAYOUT_PLAN P3] 状态色走 tonal
     final cs = Theme.of(context).colorScheme;
+    // 是否本地/WebDAV 存储书：仅此类书有「源文件」可删。口径与 Rust
+    // `is_local_storage_book`（源文件删除准入）一致——两端必须同口径，
+    // 否则弹窗与实际行为错位（见 BookType.isLocalStorageBook 注释）。
+    final hasLocalFile = BookType.isLocalStorageBook(book);
+    // 勾选框默认值：读持久设置（默认 false），回显上次删除时的选择；
+    // 仅本地书有意义（网络书无源文件可删，不显示勾选框）。
+    final settings = ref.read(settingsProvider);
+    var deleteOriginal = hasLocalFile
+        ? await settings.getBoolPref(
+            PrefKeys.deleteBookOriginal,
+            defaultValue: false,
+          )
+        : false;
+    // getBoolPref 的 await 是异步间隙：弹框取 context 前补 mounted 守卫
+    // （use_build_context_synchronously），避免页面 dispose 后仍取 context
+    if (!mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(AppStrings.deleteBooksTitle),
-        content: Text(AppStrings.confirmDeleteBookNamed(book.name)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(AppStrings.cancel),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(AppStrings.deleteBooksTitle),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(AppStrings.confirmDeleteBookNamed(book.name)),
+              if (hasLocalFile) ...[
+                const SizedBox(height: 8),
+                // 「删除源文件」勾选框（对标原版删除确认框 cbDeleteOriginal，
+                // 仅本地书显示）
+                InkWell(
+                  onTap: () =>
+                      setDialogState(() => deleteOriginal = !deleteOriginal),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        value: deleteOriginal,
+                        onChanged: (v) =>
+                            setDialogState(() => deleteOriginal = v ?? false),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(AppStrings.deleteSourceFile),
+                    ],
+                  ),
+                ),
+              ],
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: cs.errorContainer,
-              foregroundColor: cs.onErrorContainer,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(AppStrings.cancel),
             ),
-            child: Text(AppStrings.delete),
-          ),
-        ],
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: cs.errorContainer,
+                foregroundColor: cs.onErrorContainer,
+              ),
+              child: Text(AppStrings.delete),
+            ),
+          ],
+        ),
       ),
     );
     if (confirmed != true || !mounted) return;
+    // 写回勾选框值（对标原版 LocalConfig.deleteBookOriginal 持久化）：仅
+    // 显示「删除源文件」勾选框（本地书）时才有意义
+    if (hasLocalFile) {
+      await settings.setBoolPref(PrefKeys.deleteBookOriginal, deleteOriginal);
+    }
     try {
-      await ref.read(bookApiProvider).deleteBook(book.bookUrl);
+      // 复用批量删除 API（传单本）：源文件删除逻辑与失败/跳过
+      // （missing/warnings）结果语义与批量删除一致
+      final result = await ref
+          .read(bookApiProvider)
+          .deleteBooks([book.bookUrl], deleteOriginal: deleteOriginal);
       // [审查 P2-4] 删除入口同步清理该书改名别名（旧书名不留在偏好/备份）
       await const PrivacyRecordAliasStore().removeByBookUrl(book.bookUrl);
       await _notifier.load();
       // [幽灵书修复 | 20261227] 单本删除同样改变书架内容：同步刷新书架侧
       await _refreshBookshelfNotifier();
+      if (!mounted) return;
+      // 结果消息遵循批量删除模式：展示实际删除数，注明「已不在书架」数量
+      // 与源文件删除失败警告
+      final deletedText = result.missing > 0
+          ? AppStrings.deletedBooksWithMissing(result.deleted, result.missing)
+          : AppStrings.deletedBooks(result.deleted);
+      final message = result.warnings.isEmpty
+          ? deletedText
+          : AppStrings.partialSourceDeleteFailed(
+              deletedText,
+              // [审查修复 | 20261227] 与书架页删除警告 SnackBar 一致
+              // （bookshelf_screen.dart：多条警告按换行分隔，非分号）
+              result.warnings.join('\n'),
+            );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

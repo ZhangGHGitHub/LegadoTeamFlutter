@@ -7142,4 +7142,46 @@ class AppStrings {
   static String coverSaveFailed(String error) => _locale == 'zh'
       ? '封面保存失败：$error'
       : 'Failed to save cover: $error';
+
+  // ----- [书架多选补齐 | 2026-12-27] 批量下载 / 移动分组文案（对齐参考版
+  // BookshelfScreen.kt：BatchDownloadConfirmDialog 用 `draw`「提醒」+
+  // `sure_cache_book`「是否确认开始缓存？」；downloadBooks 无任务时提示
+  // `no_download`「暂无任务」；moveBooksToGroup 失败提示「更新分组失败」） -----
+  static String get batchDownloadConfirmTitle => _get('提醒', 'Notice');
+  static String get batchDownloadConfirmText =>
+      _get('是否确认开始缓存？', 'Cache the selected books?');
+  static String get batchDownloadNoTask => _get('暂无任务', 'No download');
+  static String moveGroupFailed(String error) => _locale == 'zh'
+      ? '更新分组失败\n$error'
+      : 'Failed to update group\n$error';
+
+  // ----- [书架多选对齐参考版 | 2026-12-27 第二步] 编辑态顶栏动作/摘要卡/
+  // 提示文案（键名与文案对齐参考版 values-zh-rCN strings.xml：
+  // action_download「下载」、move_to_group「移入分组」、
+  // private_mark_book「标记为私密」、private_unmark_book「取消私密标记」、
+  // delete_selected「删除选中」、cancel_select「取消选择」、close「关闭」、
+  // bookshelf_total_count「共%1$d本」、private_mark_failed「设置私密标记失败：%1$s」、
+  // delete_failed「删除失败」、group_select「分组选择」、group_add「新建分组」；
+  // 下载成功/删除失败提示对齐参考版 BookshelfViewModel 硬编码文案） -----
+  static String get actionDownload => _get('下载', 'Download');
+  static String get moveToGroupAction => _get('移入分组', 'Move to group');
+  static String get markPrivateBook => _get('标记为私密', 'Mark as private');
+  static String get unmarkPrivateBook => _get('取消私密标记', 'Unmark private');
+  static String get deleteSelectedTitle => _get('删除选中', 'Delete selected');
+  static String get cancelSelect => _get('取消选择', 'Cancel selection');
+  static String get closeAction => _get('关闭', 'Close');
+  static String bookshelfTotalCount(int count) =>
+      _locale == 'zh' ? '共$count本' : '$count total';
+  static String batchDownloadQueued(int count) => _locale == 'zh'
+      ? '已加入缓存队列: $count 本'
+      : 'Added $count books to the cache queue';
+  static String privateMarkFailed(String reason) => _locale == 'zh'
+      ? '设置私密标记失败：$reason'
+      : 'Failed to mark private: $reason';
+  static String batchDeleteFailed(String reason) =>
+      _locale == 'zh' ? '删除失败\n$reason' : 'Delete failed\n$reason';
+  static String get groupSelection => _get('分组选择', 'Group selection');
+  static String groupAddFailed(String error) => _locale == 'zh'
+      ? '添加分组失败：$error'
+      : 'Failed to add the group: $error';
 }

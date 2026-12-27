@@ -32,6 +32,10 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
   /// - 存在时按 `merge_protected_columns` 保护书源字段 / 本地 TXT `tocUrl` /
   ///   目录派生字段，并按 `BookRepository::update` 的 SQL 列集保留 4 个
   ///   阅读进度列（`durChapterTitle/Index/Pos/Time` 不由整书快照写回）；
+  /// - `group` 为受保护列（[2026-12-27 收敛]，对齐 Rust
+  ///   `protect_group=true`）：整书更新时以内存书既有分组为准，入参
+  ///   `group` 被忽略（规则归组仍由 `_mockApplyTagGroupRules` 并入）；
+  ///   `addBook` 不启用该保护（新加入的书分组按传入对象保存）；
   /// - `disableReadRecord` 在 Dart 模型层无法区分「缺键」与显式 `false`：
   ///   入参为 `false` 而库内为 `true` 时按缺键处理保留 `true`（见文件头
   ///   已知偏差清单）。
@@ -61,7 +65,11 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
   /// 3. 目录派生字段 `totalChapterNum` / `latestChapterTitle` /
   ///    `latestChapterTime`：一律取库内值；
   /// 4. 阅读进度列 `durChapterTitle` / `durChapterIndex` / `durChapterPos` /
-  ///    `durChapterTime`：Rust `BookRepository::update` 结构性排除，保持库内值。
+  ///    `durChapterTime`：Rust `BookRepository::update` 结构性排除，保持库内值；
+  /// 5. 分组掩码 `group`（[2026-12-27 收敛]，仅 updateBook 路径，对齐 Rust
+  ///    `merge_protected_columns` 的 `protect_group=true`）：以内存书既有值
+  ///    为准，入参被忽略（用户手动分组不得被陈旧快照回退；规则归组由
+  ///    `_mockApplyTagGroupRules` 在写入后并入，只加不摘）。
   Book _mergeProtectedBookFields(Book existing, Book incoming) {
     final existingOrigin = existing.origin.trim();
     final incomingIsWebdav = BookType.isWebDavOrigin(incoming.origin.trim());
@@ -100,6 +108,10 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
     if (existing.disableReadRecord && !incoming.disableReadRecord) {
       merged = merged.copyWith(disableReadRecord: true);
     }
+    // [2026-12-27 分组受保护列收敛] group 以内存书既有值为准（对齐 Rust
+    // merge_protected_columns 的 protect_group=true）：入参 group 被忽略，
+    // 规则归组由 _mockApplyTagGroupRules 在写入后并入（只加不摘）。
+    merged = merged.copyWith(group: existing.group);
     return merged;
   }
 
@@ -273,11 +285,20 @@ mixin MockBookApiSources on MockBookApiStore implements BookApi {
     if (idx >= 0) _books[idx] = _books[idx].copyWith(order: 0);
   }
 
+  /// 设置书籍分组（契约 §2.2 `setBookGroup`，分组变更的唯一写入口）
+  ///
+  /// [2026-12-27 分组受保护列收敛] 对齐 Rust `bookshelf::set_book_group`：
+  /// 替换语义（直接写入传入掩码，不并规则位——规则位由下一次
+  /// updateBook/refreshToc 归组补回）；书籍不存在抛错（fail-closed，与
+  /// Rust 同口径；此前「书不在库则静默返回」的 Mock 行为取消）。
   @override
   Future<void> setBookGroup(String bookUrl, int groupId) async {
     await _ensureBooksLoaded();
     final idx = _books.indexWhere((b) => b.bookUrl == bookUrl);
-    if (idx >= 0) _books[idx] = _books[idx].copyWith(group: groupId);
+    if (idx < 0) {
+      throw StateError('书籍不存在: $bookUrl');
+    }
+    _books[idx] = _books[idx].copyWith(group: groupId);
   }
 
   /// 批量导入书籍（批5 对齐 Rust `RoomImporter::import_books`）

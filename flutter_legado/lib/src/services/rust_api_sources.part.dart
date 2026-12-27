@@ -133,15 +133,17 @@ mixin RustApiSources on RustApiDecode implements BookApi {
     );
   }
 
-  /// 设置书籍分组
+  /// 设置书籍分组（契约 §2.2 `setBookGroup` 的专用写入口）
+  ///
+  /// [2026-12-27 分组受保护列收敛] 改走专用单列 FFI `bookshelfSetGroup`
+  /// （Rust `bookshelf::set_book_group` 仅 `UPDATE books SET "group" = ?`，
+  /// 不整书回写）：`bookshelfUpdate` 整书回写已不再写 `group` 列，手动
+  /// 分组不得被陈旧快照回退。书籍不存在时 Rust 报错（fail-closed），
+  /// 此前「书不在库则静默返回」的行为取消。替换语义不变（直接写入传入
+  /// 掩码，不并规则位——规则位由下一次保存/目录刷新补回）。
   @override
-  Future<void> setBookGroup(String bookUrl, int groupId) async {
-    final book = await getBook(bookUrl);
-    if (book == null) return;
-    await bridge.bookshelfUpdate(
-      bookJson: jsonEncode(book.copyWith(group: groupId).toJson()),
-    );
-  }
+  Future<void> setBookGroup(String bookUrl, int groupId) =>
+      bridge.bookshelfSetGroup(bookUrl: bookUrl, group: groupId);
 
   /// 批量导入书籍，返回成功导入的数量
   @override

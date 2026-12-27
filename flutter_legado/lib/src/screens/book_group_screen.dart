@@ -12,6 +12,7 @@ import '../providers/privacy/privacy_content_notifier.dart';
 import '../providers/privacy/privacy_notifier.dart';
 import '../providers/providers.dart';
 import '../widgets/book_cover.dart';
+import '../widgets/bookshelf/group_edit_dialog.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/loading_indicator.dart';
@@ -100,134 +101,18 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
 
   // ===== 增删改 =====
 
+  /// [书架多选对齐参考版收尾 2026-12-27] 对话框与落库逻辑已迁出为共享
+  /// 部件 `widgets/bookshelf/group_edit_dialog.dart` 的 `showGroupEditDialog`
+  /// （书架多选分组选择面板复用同一编辑界面）；本页只保留「保存成功后
+  /// 重拉分组列表」的页面内收尾，其余行为（含错误提示样式）不变。
   Future<void> _showEditDialog({BookGroup? group}) async {
-    // 先等隐私策略/凭据就绪，避免首帧把「设为隐私分组」误置灰
-    await ref.read(privacyNotifierProvider.notifier).ensureLoaded();
-    if (!mounted) return;
-    final isEdit = group != null;
-    final nameController = TextEditingController(text: group?.groupName ?? '');
-    final coverController = TextEditingController(text: group?.cover ?? '');
-    // [批9c] 私密分组开关（对齐参考版 GroupEditSheet）：
-    // 新建/普通分组可设；关闭已打开的开关需二次确认。
-    // [批9c 回修 P2-3] 未设置隐私密码时置灰并提示，避免无凭据锁死分组。
-    final hasPassword = ref.read(privacyNotifierProvider).hasPassword;
-    var isPrivate = group?.isPrivate ?? false;
-    final canSetPrivate = !isEdit || group.groupId > 0;
-
-    final confirmed = await showDialog<bool>(
+    final saved = await showGroupEditDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? AppStrings.editGroup : AppStrings.newGroup),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameController,
-                  autofocus: true,
-                  decoration: InputDecoration(labelText: AppStrings.groupNameLabel),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: coverController,
-                  decoration: InputDecoration(labelText: AppStrings.groupCoverUrlHint),
-                ),
-                if (canSetPrivate) ...[
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    key: const ValueKey('group-private-switch'),
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(AppStrings.setAsPrivateGroup),
-                    subtitle: Text(
-                      hasPassword
-                          ? AppStrings.groupPrivateHint
-                          : AppStrings.setPasswordInPrivacyFirst,
-                      key: const ValueKey('group-private-hint'),
-                    ),
-                    value: isPrivate,
-                    onChanged: !hasPassword
-                        ? null
-                        : (checked) async {
-                            if (!checked && group?.isPrivate == true) {
-                              final ok = await showConfirmDialog(
-                                ctx,
-                                title: AppStrings.disablePrivateGroup,
-                                content: AppStrings.disablePrivateGroupHint,
-                                confirmText: AppStrings.confirm,
-                              );
-                              if (!ok) return;
-                            }
-                            setDialogState(() => isPrivate = checked);
-                          },
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(AppStrings.cancel),
-            ),
-            FilledButton(
-              key: const ValueKey('group-private-save'),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(AppStrings.save),
-            ),
-          ],
-        ),
-      ),
+      ref: ref,
+      group: group,
+      existingGroups: _groups,
     );
-
-    if (confirmed != true) return;
-    final name = nameController.text.trim();
-    if (name.isEmpty) return;
-    if (!mounted) return;
-
-    final api = ref.read(bookApiProvider);
-    try {
-      if (isEdit) {
-        await api.updateBookGroup(
-          group.copyWith(
-            groupName: name,
-            cover: coverController.text.trim().isEmpty
-                ? null
-                : coverController.text.trim(),
-          ),
-        );
-        // [批9c] updateBookGroup 不带 isPrivate（Rust 保留旧值），
-        // 私密位单列落库；返回 false 说明分组行不存在，按失败处理。
-        final hit = await api.setBookGroupPrivate(group.groupId, isPrivate);
-        if (!hit) throw StateError(AppStrings.bookGroupNotFoundPrivateUnsaved);
-      } else {
-        final nextOrder = _groups.isEmpty
-            ? 0
-            : _groups.map((g) => g.order).reduce((a, b) => a > b ? a : b) + 1;
-        final created = await api.addBookGroup(
-          BookGroup(
-            groupName: name,
-            cover: coverController.text.trim().isEmpty
-                ? null
-                : coverController.text.trim(),
-            order: nextOrder,
-          ),
-        );
-        // [批9c] 新建分组固定非私密（Rust 语义），拿到 id 后再落私密位
-        if (isPrivate) {
-          final hit = await api.setBookGroupPrivate(created.groupId, true);
-          if (!hit) {
-            throw StateError(AppStrings.bookGroupCreatedPrivateSaveFailed);
-          }
-        }
-      }
-      // [批9c] 私密标记变更 → 书架派生过滤/锁定页同步
-      await ref.read(privacyContentProvider.notifier).refresh();
-      await ref.read(bookshelfNotifierProvider.notifier).refresh();
-      await _loadGroups();
-    } catch (e) {
-      _showError(AppStrings.saveFailedWith(errorMessage(e)));
-    }
+    if (saved && mounted) await _loadGroups();
   }
 
   Future<void> _deleteGroup(BookGroup group) async {

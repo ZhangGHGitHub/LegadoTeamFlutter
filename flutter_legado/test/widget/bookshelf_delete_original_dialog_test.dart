@@ -12,7 +12,9 @@ import 'package:flutter_legado/src/services/mock_book_api.dart';
 
 /// [批35] 批量删除确认框「删除源文件」Checkbox 行为：
 /// 仅当选中集合含本地/WebDAV 书时显示；勾选后 deleteBooks 透传
-/// deleteOriginal=true；文件删除失败提示随 SnackBar 汇总展示。
+/// deleteOriginal=true；文件删除失败/跳过提示随 SnackBar 展示
+/// [收尾 2026-12-27 恢复]：删除成功本身无提示（对齐参考版），但返回
+/// 结果 warnings 非空时必须展示（我方限制：Rust 只删应用目录内文件）。
 ///
 /// 与 bookshelf_batch_mode_test.dart 同因（MockBookApi 经 rootBundle 惰性
 /// 加载样例资产，fake-async 域内仅首个用例可靠完成资产加载），本文件只保留
@@ -52,9 +54,11 @@ void main() {
     notifier.toggleSelect(onlineUrl);
     await tester.pumpAndSettle();
 
-    // 仅在线书：不显示「删除源文件」
-    await tester.tap(find.byIcon(Icons.delete_rounded));
+    // 仅在线书：不显示「删除源文件」（删除钮 tooltip=参考版 delete_selected
+    // 「删除选中」，图标 Icons.delete）
+    await tester.tap(find.byIcon(Icons.delete));
     await tester.pumpAndSettle();
+    expect(find.text('删除选中'), findsOneWidget, reason: '对话框标题');
     expect(find.text('已选1本'), findsOneWidget);
     expect(find.text('删除源文件'), findsNothing,
         reason: '选中集合不含本地书时不提供删除源文件');
@@ -65,7 +69,7 @@ void main() {
     notifier.clearSelection();
     notifier.toggleSelect(localUrl);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.delete_rounded));
+    await tester.tap(find.byIcon(Icons.delete));
     await tester.pumpAndSettle();
     expect(find.text('删除源文件'), findsOneWidget,
         reason: '选中集合含本地书时显示删除源文件勾选');
@@ -77,13 +81,23 @@ void main() {
 
     expect(api.lastDeleteUrls, [localUrl]);
     expect(api.lastDeleteOriginal, isTrue, reason: '勾选后必须透传 deleteOriginal=true');
-    // 文件删除失败提示不阻断记录删除：SnackBar 同时给出已删除与失败原因
-    expect(
-      find.textContaining('已删除 1 本书籍'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('部分源文件未删除'), findsOneWidget);
     expect(find.text('示例书籍 06'), findsNothing, reason: '书籍记录已删除');
+    // [书架多选对齐参考版 2026-12-27] 删除成功后保持编辑态、仅把已删书移出
+    // 选中集合（参考版 deleteBooks onSuccess 语义；成功本身无提示）
+    expect(
+      find.byTooltip('取消选择'),
+      findsOneWidget,
+      reason: '删除后仍处选择模式（顶栏退出钮仍在）',
+    );
+    expect(find.text('已选0本 · 共9本'), findsOneWidget,
+        reason: '已删书移出选中集，总数减 1');
+    // [收尾 2026-12-27 恢复] 成功但 warnings 非空（源文件删除被跳过/失败）
+    // 时必须用 SnackBar 展示，不得静默吞掉
+    expect(
+      find.text('《示例书籍 06》原文件不存在或不可访问，已跳过文件删除'),
+      findsOneWidget,
+      reason: '源文件删除警告必须让用户看到',
+    );
   });
 }
 

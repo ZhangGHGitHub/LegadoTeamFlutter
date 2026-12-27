@@ -338,10 +338,11 @@ void main() {
     notifier.selectAll();
     notifier.toggleSelect('u2');
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 本'), findsOneWidget);
-    expect(find.text(' · 共 1 本'), findsOneWidget);
+    // [书架多选对齐参考版 2026-12-27] 摘要卡对齐参考版口径：
+    // 已选=全部选中数（含屏外隐藏项 u2）、共=当前分组可见数
+    expect(find.text('已选2本 · 共1本'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('删除'));
+    await tester.tap(find.byTooltip('删除选中'));
     await tester.pumpAndSettle();
     expect(find.text('已选1本（另有1本未显示，不会删除）'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, '删除'));

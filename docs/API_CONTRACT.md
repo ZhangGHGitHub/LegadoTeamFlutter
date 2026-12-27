@@ -8,6 +8,7 @@
 
 | 日期 | 内容 |
 |------|------|
+| 2026-12-27 | **updateBook 分组受保护列收敛 + setBookGroup 专用写入口（零方法 / 零签名变化；FFI 实现层收敛 +1）**：依据 `docs/RESEARCH_STEP5_R2_TAG_GROUP_APPLY_20261227.md` 第六节第 1 条与 `docs/REFACTORING_NEXT_BATCHES_20261226.md`「2026-12-27 新登记的事项」。**根因**：`merge_protected_columns` 的受保护列不含 `group`，Dart 侧内存旧 Book 对象（如阅读器打开书籍时的快照）经 `updateBook` 整书回写，会把用户之后在别处手动设置的分组打回旧值——规则组位可由 §2.58 自动归组在下次保存补回，**手动组位会丢失**。**改动**：① `updateBook` 不再修改数据库中书籍的 `group` 列：整书回写时 `group` 以库内既有值为准，再并入标签分组规则（§2.58）计算的组掩码（只加不摘，该逻辑不变）；`addBook` 行为不变（新加入书架的书分组按传入对象保存，再并入规则掩码）。② 修改分组收敛到专门接口 `setBookGroup(String bookUrl, int groupId)`（**签名不变**）：Rust 实现由「`getBook` + `bookshelf_update` 整书回写」改为新增单列 FFI `bookshelf_set_group`（`legado-ffi/src/api/bookshelf.rs::set_book_group` → `BookRepository::update_group`，仅 `UPDATE books SET "group" = ?`，不整书回写；书不存在报错 fail-closed）；替换语义不变（直接写入传入掩码，不并规则位——规则位由下一次保存/目录刷新补回）。③ Dart 侧书籍详情页换组（`_showChangeGroup` 在架分支）由 `updateBook(copyWith(group:))` 改调 `setBookGroup`；书架管理页「移动到分组」/批量操作与分组管理页本就用 `setBookGroup`，无需改动。**计数**：§2.x 方法行 **365**、附录合计 **365**、BookApi **363**、§1.7 表 B **183** 对均不变（`setBookGroup` 行的 FFI 映射由 `bookshelf_update` 改为 `bookshelf_set_group`；FFI 导出 +1 为既有方法的实现层收敛，非新增 BookApi 方法）。详见 §2.2 `updateBook`/`setBookGroup` 行与注记区。 |
 | 2026-12-27 | **步骤 5 第二轮：书源请求处理的其余对齐项（零方法 / 零签名变化，仅说明文字）**：地址选项的消费范围扩大到书源脚本里的网络请求、字典规则、封面规则、TXT 目录规则测试、RSS 源；`bodyJs` 中的 `book` 变量按请求所属的书提供；脚本接口 `java.ajaxTestAll` 的参数与返回形式对齐原版；脚本请求的编码识别与主流程一致。登记的差异见 §2.3 注记区。**计数**：§2.x 方法行 **365**、附录合计 **365**、BookApi **363**（与下一行相同，本次未变）。 |
 | 2026-12-27 | **步骤 5 第二轮：删除书籍数据清理 + 「用阅读打开」导入副本删除范围（加法式 +1 方法；契约先行）**：依据 `docs/RESEARCH_STEP5_R2_DELETE_CLEANUP_DICT_RSS_20261227.md`。①**B（零方法变化，行为补记）**：`deleteBook`/`deleteBooks` 删除书籍记录时同事务删除该书 `book_memos`（书籍笔记）记录（对齐参考版 `BookDao.delete` 级联清单；高亮/书签/划线笔记/阅读记录/角色卡/段评两基线均保留，我方表无外键级联天然不删）；`deleteBooks` 的 `deleteOriginal=true` 源文件清理新增「编码转换原解压文件」联动删除（`archive_import/converted/<名>` 删除后，查库确认无其他书籍指向 `archive_import/<名>` 同名原文件时一并删除，失败仅入 warnings 不阻断）。②**C（+1 方法）**：§2.2 新增 `setImportCopyDir(String dir)` → `Future<void>`（FFI `set_import_copy_dir`，void 进程注入，§1.6.1 例外登记——同时为 BookApi 完整方法）：注入「用阅读打开」（VIEW intent）导入副本目录（应用支持目录下 `external_import` 子目录），计入 `deleteBooks` 源文件删除的可信根集合；其余校验（扩展名白名单/常规文件/非符号链接）不变；未注入时无回落默认值，行为与历史一致。Dart 侧 `RustApi.initialize` 经 `path_provider` 注入（对齐 `_initImageCacheDir` 先例）。**计数**：§2.x 方法行 364→**365**、附录合计 364→**365**、BookApi 362→**363**；§1.6.1 void 表 7→**8**（§1.6 注 20→21）。 |
 | 2026-12-27 | **步骤 5 第二轮：标签分组规则自动生效（零方法 / 零签名变化，仅说明文字）**：`updateBook`、`addBook` 写入前按标签分组规则计算并并入分组；`refreshToc` 在目录事务内应用规则，失败则回滚；`tagGroupRuleSave`、`tagGroupRuleDelete` 之后在同一事务内对书架全部书籍重新分组。详见 §2.58 差异①。**计数**：§2.x 方法行 **364**、附录合计 **364**、BookApi **362** 均不变。 |
@@ -341,7 +342,7 @@
 | `getBooks` | `getBooks`（§2.2） | `bookshelf_list` |
 | `importBooks` | `importBooks`（§2.2） | `bookshelf_import` |
 | `reorderBooks` | `reorderBooks`（§2.2） | `bookshelf_reorder_orders` |
-| `setBookGroup` | `setBookGroup`（§2.2） | `bookshelf_update` |
+| `setBookGroup` | `setBookGroup`（§2.2） | `bookshelf_set_group` |
 | `topBook` | `topBook`（§2.2） | `bookshelf_update` |
 | `unTopBook` | `unTopBook`（§2.2） | `bookshelf_update` |
 | `updateBook` | `updateBook`（§2.2） | `bookshelf_update` |
@@ -502,7 +503,7 @@
 |------|------|------|------|
 | `getBooks()` | 无 | `Future<List<Book>>` | 获取书架上所有书籍 |
 | `addBook(Book book)` | book: Book 对象 | `Future<Book>` | 添加书籍到书架（upsert：`bookUrl` 已存在时按更新已有书籍处理，保持既有行为；否则新建）。**[2.0.521 实机验收 3.7 修复]** 若 `bookUrl` 不存在、但书架上已有一本书名与作者都相同的另一本书（比较规则同 `insert()` 的 D5 冲突预检：name+author 精确匹配，对齐二级唯一索引 `index_books_name_author`），**返回错误**（明确提示已存在同名同作者的书），不替换既有书、不删除或修改其任何数据（含章节）；修复前该场景会经 `INSERT OR REPLACE` 静默替换旧书并级联清空其章节。其他情况正常添加。同名书并存/迁移策略后续专项决定。**[步骤 5 第二轮｜2026-12-27]** 写入前按标签分组规则（§2.58）为这本书计算分组并并入 `group`（只加不摘；正则非法的规则单条跳过；计算分组或新建分组失败时本次添加失败），对齐参考版 `Book.save()` |
-| `updateBook(Book book)` | book: Book 对象 | `Future<void>` | 更新书籍信息。Book JSON 的 `readConfig` 承载加法式书级字段：可选 `mangaScrollMode`（书级翻页模式）与 `webtoonSidePaddingDp`（书级条漫侧边留白）——缺失/null = 未覆盖、跟随全局；后者键名沿用参考版（legado-with-MD3）但**单位不是 dp**，值为 Flutter 现行百分比口径 0..45（每侧留白 = 视口宽 × p/100，不做 dp/百分比换算）。Rust `ReadConfig` 类型化接收后全行回写不丢该两字段（旧 JSON 缺键 → None，空值序列化省略）；进度列按既有「不回滚」语义仍由 `update_progress` 单列写入。**[步骤 5 第二轮｜2026-12-27]** 写入前按标签分组规则（§2.58）为这本书计算分组并并入 `group`（只加不摘；正则非法的规则单条跳过；计算分组或新建分组失败时本次保存失败），对齐参考版 `Book.save()` |
+| `updateBook(Book book)` | book: Book 对象 | `Future<void>` | 更新书籍信息。Book JSON 的 `readConfig` 承载加法式书级字段：可选 `mangaScrollMode`（书级翻页模式）与 `webtoonSidePaddingDp`（书级条漫侧边留白）——缺失/null = 未覆盖、跟随全局；后者键名沿用参考版（legado-with-MD3）但**单位不是 dp**，值为 Flutter 现行百分比口径 0..45（每侧留白 = 视口宽 × p/100，不做 dp/百分比换算）。Rust `ReadConfig` 类型化接收后全行回写不丢该两字段（旧 JSON 缺键 → None，空值序列化省略）；进度列按既有「不回滚」语义仍由 `update_progress` 单列写入。**[步骤 5 第二轮｜2026-12-27]** 写入前按标签分组规则（§2.58）为这本书计算分组并并入 `group`（只加不摘；正则非法的规则单条跳过；计算分组或新建分组失败时本次保存失败），对齐参考版 `Book.save()`。**[2026-12-27 分组受保护列收敛]** `group` 列入受保护列：整书回写**不再修改**数据库中书籍的 `group` 列——写入时 `group` 以库内既有值为准，再并入上述规则掩码（只加不摘）；内存旧 Book 对象（阅读器/详情页等设置保存）不会把用户手动设置的分组打回旧值。**修改分组请使用专门接口 `setBookGroup`**（见下表；`addBook` 不受本收敛影响，新加入书架的书分组仍按传入对象保存） |
 | `deleteBook(String bookUrl)` | bookUrl | `Future<void>` | 从书架删除书籍。**[步骤 5 第二轮｜2026-12-27]** 删除书籍记录时同事务删除该书 `book_memos`（书籍笔记）记录（`legado-db::delete_book_with_memos`，对齐参考版 `BookDao.delete` 级联清单）；高亮/书签/划线笔记/阅读记录/角色卡/段评保留（我方表无外键级联，天然不删，与两基线一致）。本方法**不删除源文件**（单删无源文件选项，见 `deleteBooks` 的 `deleteOriginal`） |
 | `deleteBooks(List<String> bookUrls, {bool deleteOriginal = false})` | bookUrls: 待删 URL；deleteOriginal: 是否同时删除本地原文件 | `Future<DeleteBooksResult>` | **批35** 批量删除书架书籍（对齐参考版 `DeleteBooksUseCase`）：删除前查库计数，短连接查库 → 无连接文件 IO → 单事务 `delete_by_url`（章节级联删除）；`deleteOriginal=true` 时仅对本地/WebDAV 存储书删除 `bookUrl` 指向的磁盘文件（`resolve_local_book_path` 解析 iOS 相对标识；信任边界见下注），文件删除失败**不阻断记录删除**，逐条返回中文失败提示。**批35b** 返回值改为 `DeleteBooksResult{deleted, missing, warnings}`（UI 用实际删除数；Rust `BookshelfDeleteResult`）。**[步骤 5 第二轮｜2026-12-27]** ① 记录删除改走 `legado-db::delete_book_with_memos`：同事务删 `book_memos`（高亮/书签/划线笔记/阅读记录/角色卡/段评保留，同 `deleteBook` 注）；② `deleteOriginal=true` 的可信根集合新增宿主注入的「用阅读打开」导入副本目录（`setImportCopyDir`，未注入时与历史一致）；③ 编码转换书籍联动清理：删除 `archive_import/converted/<名>` 成功后，若 `archive_import/<名>` 同名原解压文件存在且查库确认**无其他书籍记录指向该原文件**，一并删除；原文件缺失/被引用/删除失败仅追加中文 warnings，不阻断 |
 | `setReadRecordDisabled(String bookUrl, bool disabled)` | bookUrl: 书籍 URL；disabled: 是否独立关闭本书阅读记录 | `Future<Book>` | **批35** 书籍级阅读记录开关（对齐参考版 `BookInfoViewModel.toggleReadRecordDisabled`）：单列 UPDATE `books.disableReadRecord`，**不整书回写**（陈旧快照不得覆盖进度/其他列）；返回更新后的整书 JSON；书籍不存在报错（不静默成功） |
@@ -511,7 +512,7 @@
 | `getBook(String bookUrl)` | bookUrl | `Future<Book?>` | 按 bookUrl 获取书籍详情 |
 | `topBook(String bookUrl)` | bookUrl | `Future<void>` | 置顶书籍 |
 | `unTopBook(String bookUrl)` | bookUrl | `Future<void>` | 取消置顶 |
-| `setBookGroup(String bookUrl, int groupId)` | bookUrl, groupId | `Future<void>` | 设置书籍分组 |
+| `setBookGroup(String bookUrl, int groupId)` | bookUrl, groupId | `Future<void>` | 设置书籍分组（**修改分组的唯一写入口**，替换语义：直接写入传入掩码，不并规则位——标签分组规则（§2.58）由下一次 `updateBook`/`refreshToc` 保存时补回）。**[2026-12-27]** Rust 实现由「`getBook` + `bookshelf_update` 整书回写」收敛为专用单列 FFI `bookshelf_set_group`（`legado-ffi/src/api/bookshelf.rs::set_book_group` → `BookRepository::update_group`，仅 `UPDATE books SET "group" = ?`，不整书回写）；书籍不存在报错（fail-closed，不静默成功）。`updateBook` 分组受保护列收敛后整书回写不再写 `group` 列，所有分组变更途径（书籍详情页换组、书架管理页「移动到分组」与批量操作、分组管理页）均须走本接口；详情页 `_showChangeGroup` 同批改调本方法 |
 | `importBooks(String jsonArray)` | jsonArray: JSON 数组字符串 | `Future<int>` | 批量导入书籍，返回成功导入的数量 |
 | `reorderBooks(List<Map<String, dynamic>> orders)` | orders: `[{bookUrl, order}, ...]` | `Future<void>` | 批量持久化拖拽排序（对齐原版 BookAdapter.swap 后 updateBook） |
 | `updateReadConfigField(String bookUrl, String key, String valueJson)` | bookUrl；key: readConfig 键名；valueJson: 值本身的 JSON 编码串 | `Future<void>` | **批32** 单键更新 `Book.readConfig` 指定键（Rust `ffi::book_update_read_config_field` → `BookRepository::update_read_config_field`）：`valueJson` 支持 bool/string/number/对象/数组（JSON 解析失败抛错）；DB 侧只合并目标键，**不重写整书快照**，Dart `ReadConfig` 未建模键（`useGlobalAudioSkip`/`tocExpanded`/`manualReplaceRuleIds` 等）与其他键原样保留；`readConfig` 为空/非法 JSON 时新建对象后写入；`key` 为空白抛错；书籍不存在抛错（不静默成功）；不触碰其他列与进度列。**批32b**：合并结果写回前按 `ReadConfig` 反序列化校验，类型不符（如 `reverseToc` 写字符串 `"true"`、`playMode` 写字符串）**拒绝写入**并报「值类型不符」，DB 原键集不变；未建模键仍可写入任意 JSON 类型 |
@@ -568,6 +569,18 @@
 > - **并发解析窗口**：本地书懒解析在落库前用 `BEGIN IMMEDIATE` 事务复查 `books.charset` / `books.tocUrl` 与解析前快照一致；不一致则丢弃本次结果并按新设置重解析（最多 2 次，仍冲突报「目录解析期间书籍编码或目录规则被并发修改」），避免 `setBookTocRule`/`setBookCharset` 后旧解析结果覆盖新空目录。
 >
 > **Mock 偏差**：`MockBookApi.setBookTocRule` 只更新内存 `tocUrl` 并清空章节缓存，不做正则试编译与非 TXT 拒绝（Rust 侧负责）。
+
+> ℹ️ **§2.2 分组受保护列与 `setBookGroup` 专用写（2026-12-27）**
+>
+> **根因**：`group` 此前不在整书快照写的受保护列合并（`merge_protected_columns`）名单内——Dart 侧内存旧 Book 对象（阅读器打开书籍时的快照、详情页元数据回写等）经 `updateBook` 整书回写，会把用户之后在别的页面手动设置的分组打回旧值。标签分组规则（§2.58）的组位会在下一次保存时被规则重新补回，**手动组位不会**，用户手动分组静默丢失。
+>
+> **受保护列口径**：`updateBook` 写入时 `group` = 库内既有值 | 标签分组规则掩码（只加不摘，规则逻辑不变）；载荷携带的 `group` 被忽略。**仅 `updateBook` 收敛**——`addBook` 的 upsert/新建路径不变，新加入书架的书分组按传入对象保存（再并入规则掩码）；书中不存在（`find_by_url` 无命中）时 `updateBook` 走插入路径，`group` 按载荷落库（与 `addBook` 新建一致）。
+>
+> **专用写入口**：分组变更一律走 `setBookGroup`（FFI `bookshelf_set_group` → `BookRepository::update_group` 单列 UPDATE，口径同批3 标签归组回写）；替换语义（直接写掩码、不并规则位）与收敛前一致。书籍不存在报错（fail-closed），收敛前「书不在库则静默返回」的行为取消。
+>
+> **Dart 侧调用点收敛**：书籍详情页换组（`book_info_screen_builders.part.dart::_showChangeGroup` 在架分支）由 `updateBook(copyWith(group:))` 改调 `setBookGroup`；书架管理页「移动到分组」/批量移动（`bookshelf_manage_notifier.dart`）与分组管理页（`book_group_screen.dart`）本就用 `setBookGroup`，不变。其余 `updateBook` 调用方（阅读器/音频/目录设置保存、详情页元数据回写、WebDAV 上传登记、远程书导入 origin 改写）均无改分组意图，受保护列收敛后不再产生分组回退副作用。
+>
+> **Mock 一致性**：`MockBookApi._mergeProtectedBookFields` 同步保留内存书的 `group`（入参 `group` 被忽略），规则归组仍由 `_mockApplyTagGroupRules` 并入；`setBookGroup` 直接替换内存掩码，与 Rust 同语义。
 
 ### 2.3 书源操作（34 个方法）
 

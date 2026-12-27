@@ -2477,7 +2477,21 @@ extension _BookInfoBuilders on _BookInfoScreenState {
     final updated = book.copyWith(group: selected);
     // 对齐原版 upGroup：在架 saveBook；未在架且 groupId>0 则 addToBookshelf — Cursor UI
     if (_inBookshelf) {
-      await ref.read(bookApiProvider).updateBook(updated);
+      // [2026-12-27 分组受保护列收敛] 换组改走专门接口 setBookGroup（单列
+      // 写，契约 §2.2）：updateBook 整书回写已不再写 group 列，陈旧内存
+      // 对象不得把用户手动分组回退。本地快照由下方 _reload 从库重读。
+      // [审查意见 | 2026-12-27] setBookGroup 已收敛为 fail-closed（书籍
+      // 不存在即抛错）：书若刚在别处被删除，写库会失败——沿用本方法
+      // 「未在书架」分支的做法弹失败提示，且不刷新本地状态（书架刷新
+      // 与下方 _reload 一并跳过），不再静默。
+      try {
+        await ref.read(bookApiProvider).setBookGroup(book.bookUrl, selected);
+      } catch (e) {
+        if (mounted) {
+          _snack(AppStrings.moveGroupFailed(_errMsg(e)));
+        }
+        return;
+      }
       // [同步修复 | 20261227] 分组成员已变化：同步刷新书架侧（沿用书架
       // 管理/分组管理页的既有做法），否则书架分组 tab 的成员不更新。
       await ref.read(bookshelfNotifierProvider.notifier).refresh();

@@ -69,10 +69,11 @@ void main() {
       reason: '选择模式网格书卡必须渲染书名（P0 缺陷点）',
     );
 
-    // 点按书卡（网格瓦片）→ 胶囊数字 0 → 1
-    expect(find.text('已选 0 本'), findsOneWidget);
+    // 点按书卡（网格瓦片）→ 摘要计数 0 → 1
+    // [书架多选对齐参考版 2026-12-27] 摘要卡文案=「已选N本 · 共M本」
+    expect(find.text('已选0本 · 共10本'), findsOneWidget);
     await tester.tap(find.text('示例书籍 01'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 本'), findsOneWidget);
+    expect(find.text('已选1本 · 共10本'), findsOneWidget);
   });
 }

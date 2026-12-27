@@ -641,4 +641,93 @@ void main() {
       expect(await api.tagGroupRuleSync(), 0);
     });
   });
+
+  // ===== [2026-12-27 分组受保护列收敛] 分组写入路径（契约 §2.2）=====
+  // setBookGroup 为分组变更的唯一写入口（替换语义，书不存在 fail-closed）；
+  // updateBook 整书回写不再写 group 列（手动分组不得被陈旧快照回退），
+  // 规则归组仍并入（只加不摘）；addBook 分组按传入对象保存。
+  group('MockBookApi 分组受保护列收敛（2026-12-27）', () {
+    late MockBookApi api;
+
+    setUp(() {
+      api = MockBookApi();
+    });
+
+    /// 取指定 groupName 的真实组位掩码（不硬编码 2^n 具体值）
+    Future<int> bitOf(String groupName) async {
+      final groups = await api.getBookGroups();
+      return groups.firstWhere((g) => g.groupName == groupName).groupId;
+    }
+
+    test('setBookGroup 替换分组：换组后落库分组是新的值', () async {
+      await api.addBook(
+        const Book(bookUrl: 'test://grp-1', name: 'G1', group: 2),
+      );
+      // 详情页换组 / 书架管理页「移动到分组」均走 setBookGroup（替换语义）
+      await api.setBookGroup('test://grp-1', 4);
+      expect((await api.getBook('test://grp-1'))!.group, 4);
+      // 「未分组」（0）也是合法替换
+      await api.setBookGroup('test://grp-1', 0);
+      expect((await api.getBook('test://grp-1'))!.group, 0);
+    });
+
+    test('setBookGroup 书不存在抛错（fail-closed，与 Rust 同口径）', () async {
+      await expectLater(
+        api.setBookGroup('test://grp-none', 4),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('updateBook 陈旧快照不回退手动分组；非保护列照常更新', () async {
+      await api.addBook(
+        const Book(bookUrl: 'test://grp-2', name: 'G2', group: 2),
+      );
+      // 用户在别处换组（2 → 4）；阅读器等仍持有旧对象（group=2）
+      await api.setBookGroup('test://grp-2', 4);
+      final current = (await api.getBook('test://grp-2'))!;
+      final staleSnapshot = current.copyWith(group: 2, name: 'G2-改名');
+      await api.updateBook(staleSnapshot);
+      final stored = (await api.getBook('test://grp-2'))!;
+      expect(
+        stored.group,
+        4,
+        reason: '手动分组不得被陈旧快照（阅读器保存设置）回退',
+      );
+      expect(stored.name, 'G2-改名', reason: '非保护列照常按入参更新');
+    });
+
+    test('updateBook 仍并入规则分组：手动组位保留 + 规则组位补回', () async {
+      await api.tagGroupRuleSave(
+        ruleJson: jsonEncode({
+          'pattern': '收敛命中',
+          'groupName': '收敛组',
+          'order': 0,
+        }),
+      );
+      final bit = await bitOf('收敛组');
+      // 命中标签的书：addBook 自动归组后，用户手动换组（替换语义 → 仅剩 8）
+      await api.addBook(
+        const Book(
+          bookUrl: 'test://grp-3',
+          name: 'G3',
+          customTag: '收敛命中标签',
+          group: 0,
+        ),
+      );
+      expect((await api.getBook('test://grp-3'))!.group & bit, bit);
+      await api.setBookGroup('test://grp-3', 8);
+      // 陈旧对象回写（group 仍是自动归组时的位）：手动组位 8 保留，
+      // 规则组位由归组主体补回（只加不摘）
+      final stale = (await api.getBook('test://grp-3'))!;
+      await api.updateBook(stale.copyWith(group: bit, name: 'G3-改名'));
+      expect((await api.getBook('test://grp-3'))!.group, 8 | bit);
+    });
+
+    test('addBook 保存传入分组（无规则命中时不归组）', () async {
+      await api.addBook(
+        const Book(bookUrl: 'test://grp-4', name: 'G4', group: 16),
+      );
+      expect((await api.getBook('test://grp-4'))!.group, 16);
+    });
+  });
 }

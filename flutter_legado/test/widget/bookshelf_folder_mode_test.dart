@@ -629,7 +629,7 @@ void main() {
 
     expect(find.byType(FolderGroupGridCard), findsNothing);
     expect(find.byType(BookGridItem), findsNWidgets(5));
-    expect(find.textContaining('已选 0 本'), findsOneWidget);
+    expect(find.textContaining('已选0本'), findsOneWidget);
     expect(container.read(bookshelfNotifierProvider).isBatchMode, isTrue);
     expect(
       container.read(bookshelfNotifierProvider).currentGroupBooks,
@@ -638,7 +638,7 @@ void main() {
 
     await tester.tap(find.byType(BookGridItem).first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('已选 1 本'), findsOneWidget);
+    expect(find.textContaining('已选1本'), findsOneWidget);
   });
 
   testWidgets('分组加载失败：仍可点「全部」卡片/菜单进入组内容', (tester) async {
@@ -791,13 +791,13 @@ void main() {
 
     container.read(bookshelfNotifierProvider.notifier).toggleBatchMode();
     await tester.pumpAndSettle();
-    expect(find.textContaining('已选 0 本'), findsOneWidget);
+    expect(find.textContaining('已选0本'), findsOneWidget);
 
     await tester.tap(find.byType(BookGridItem).first);
     await tester.pumpAndSettle();
     final selected = container.read(bookshelfNotifierProvider).selectedUrls;
     expect(selected, hasLength(1));
-    expect(find.textContaining('已选 1 本'), findsOneWidget);
+    expect(find.textContaining('已选1本'), findsOneWidget);
   });
 
   testWidgets('组内手动排序：长按拖拽调用 reorderBooks', (tester) async {

@@ -409,12 +409,16 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
   /// [UI-fix 2.0.258] 原逐本 `deleteBook` 方案收敛为单次批量调用。
   /// [批35] 改走 `BookApi.deleteBooks(urls, deleteOriginal)`：`deleteOriginal`
   /// 为真时由 Rust 仅对本地/WebDAV 书删除原文件；文件失败不阻断记录删除。
-  /// [批35b P3-5] 返回 [DeleteBooksResult]：成功提示用 Rust 给出的实际删除
-  /// 数/已不存在数，而不是选中数（并发删除/重复请求不虚增）。
+  /// [批35b P3-5 → 书架多选对齐参考版 2026-12-27] 返回 [DeleteBooksResult]
+  /// （Rust 给出的实际删除数/已不存在数/源文件删除警告）。UI 删除成功后
+  /// **不再提示删除数量**（对齐参考版 onSuccess 静默）；仅当 warnings
+  /// 非空（源文件被跳过/删除失败）时由调用方用 SnackBar 展示。
   ///
-  /// 成功后先同步 UI 列表再重拉数据源保证与 Rust 一致，最后清空选中并退出
-  /// 选择模式（对标原版批量操作完成即退出选择态）；记录删除失败置
-  /// `state.error` 后向上抛出，由调用方提示（不静默假装成功）。
+  /// 成功后先同步 UI 列表再重拉数据源保证与 Rust 一致；**保持选择模式**，
+  /// 只把已处理的 URL（已删除或已不存在）移出选中集合（对齐参考版
+  /// `BookshelfViewModel.deleteBooks`：已删书不能继续留在选中集，否则
+  /// 下一次批量操作会带上幽灵 url）。记录删除失败置 `state.error` 后向上
+  /// 抛出，由调用方提示（不静默假装成功）。
   ///
   /// [审查 P1 误删防护] 只删除「当前可见 ∩ 已选」：过滤态下屏上不可见的
   /// 选中项（私密未授权书/其他分组残留）一律不进入删除请求。
@@ -435,12 +439,83 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
       await const PrivacyRecordAliasStore().removeByBookUrls(urls);
       state = state.copyWith(
         books: state.books.where((b) => !urls.contains(b.bookUrl)).toList(),
-        isBatchMode: false,
-        selectedUrls: {},
+        selectedUrls: state.selectedUrls
+            .where((u) => !urls.contains(u))
+            .toSet(),
       );
       await _loadBooks();
       return result;
     } catch (e) {
+      state = state.copyWith(error: _mapError(e));
+      rethrow;
+    }
+  }
+
+  /// 批量下载已勾选书籍的缓存（顶栏「下载」，对齐参考版
+  /// `BookshelfViewModel.downloadBooks` + `BatchCacheDownloadUseCase`）
+  ///
+  /// 语义与参考版逐条对齐：
+  /// - 只处理「当前可见 ∩ 已选」（与删除/计数同口径，[visibleSelectedUrls]）；
+  /// - 跳过本地书（参考版 isLocal → null）与音频书（skipAudioBooks=true）；
+  /// - downloadAllChapters=false 口径：start=`durChapterIndex`、
+  ///   end=`totalChapterNum - 1`；章节数未知或 end<start 跳过；
+  /// - 单本失败不阻断整批（逐本容错，参考版逐本 start）；
+  /// - 返回成功入队本数（>0 → 「已加入缓存队列」，=0 → 「暂无任务」由 UI 提示）。
+  ///
+  /// 不退出选择模式、不清空选中（对齐参考版：下载后编辑态与选中集合保持）。
+  Future<int> downloadSelectedBooks() async {
+    final selected = visibleSelectedUrls;
+    if (selected.isEmpty) return 0;
+    final targets = visibleGroupBooks().where(
+      (b) =>
+          selected.contains(b.bookUrl) &&
+          !BookType.isLocalBook(b) &&
+          (b.bookType & BookType.audio) == 0,
+    );
+    final api = ref.read(bookApiProvider);
+    var started = 0;
+    for (final book in targets) {
+      final total = book.totalChapterNum;
+      if (total <= 0) continue;
+      final start = book.durChapterIndex;
+      final end = total - 1;
+      if (end < start) continue;
+      try {
+        await api.cacheDownloadStart(book.bookUrl, start, end);
+        started++;
+      } catch (_) {
+        // 单本失败不阻断批次（对齐参考版逐本容错语义）
+      }
+    }
+    return started;
+  }
+
+  /// 将已勾选书籍移动到指定分组（顶栏「移入分组」，对齐参考版
+  /// `BookshelfViewModel.moveBooksToGroup` → `replaceGroup` 替换语义）
+  ///
+  /// - 只处理「当前可见 ∩ 已选」（[visibleSelectedUrls]）；
+  /// - [groupId] 为分组位掩码（GroupSelectSheet 可多选叠加）或单个分组 ID，
+  ///   逐本 `BookApi.setBookGroup(url, groupId)`（与管理页同一写入口，
+  ///   Rust 侧替换语义：直接写入传入值）；
+  /// - 成功后重拉书籍列表并**清空选中但保持选择模式**（对齐参考版
+  ///   onConfirm → MoveBooksToGroup + clearSelection，不退出编辑态）；
+  /// - 失败也先重拉一次书籍列表再置 `state.error` 向上抛出（审查修复
+  ///   2026-12-27：出错前逐本写入可能已部分落库，不重拉会让 UI 列表与
+  ///   数据库不一致直到下一次刷新；选中集合保留，便于用户修正后重试）。
+  Future<void> moveSelectedToGroup(int groupId) async {
+    final urls = visibleSelectedUrls.toList();
+    if (urls.isEmpty) return;
+    final api = ref.read(bookApiProvider);
+    try {
+      for (final url in urls) {
+        await api.setBookGroup(url, groupId);
+      }
+      await _loadBooks();
+      state = state.copyWith(selectedUrls: const <String>{});
+    } catch (e) {
+      // 部分书可能已写入：重拉列表同步已落库的分组（_loadBooks 内部
+      // 容错，不会二次抛出）；随后置错误并向上抛出，由 UI 提示。
+      await _loadBooks();
       state = state.copyWith(error: _mapError(e));
       rethrow;
     }

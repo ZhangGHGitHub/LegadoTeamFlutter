@@ -10,6 +10,11 @@
 //
 // 本文件钉住两条删除路径：① 底栏批量勾选删除；② 行内单本删除。管理页
 // 删除并返回书架后，该书不再显示在书架上，其余书籍不受影响。
+//
+// [验收 2.0.528 | 20261227] 单本删除契约更新：行内单本删除改走批量 API
+// BookApi.deleteBooks（透传「删除源文件」设置，行为钉住见
+// bookshelf_manage_delete_original_test.dart），用例②相应改为记录型
+// deleteBooks stub；「删除后书架刷新」的幽灵书断言保持不变。
 library;
 
 import 'package:flutter/material.dart';
@@ -25,6 +30,8 @@ import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/routes.dart';
 import 'package:flutter_legado/src/screens/bookshelf_manage_screen.dart';
 import 'package:flutter_legado/src/screens/bookshelf_screen.dart';
+import 'package:flutter_legado/src/services/book_api.dart'
+    show DeleteBooksResult;
 
 import '../mocks/mocks.dart';
 
@@ -110,18 +117,17 @@ void main() {
       'bookshelfLayoutPortrait': 0,
       'bookshelf_layout_landscape': 0,
     });
-    final api = MockRustApi();
-    // 模拟数据库：书籍可变，deleteBook 移除记录（getBooks 返回副本）
+    // 模拟数据库：书籍可变（getBooks 返回副本）
     final db = <Book>[
       const Book(bookUrl: 'book://ghost', name: '幽灵书', author: '作者甲'),
       const Book(bookUrl: 'book://keep', name: '留下的书', author: '作者乙'),
     ];
+    // [验收 2.0.528 | 20261227] 单本删除改走批量 API deleteBooks：用记录型
+    // 子类直接操作模拟数据库并捕获入参（mocktail 对被子类覆写的方法不走
+    // noSuchMethod、无法 verify，故以记录字段断言调用契约）
+    final api = _GhostDbMockRustApi(db);
     when(() => api.getBooks()).thenAnswer((_) async => List.of(db));
     when(() => api.getBookGroups()).thenAnswer((_) async => <BookGroup>[]);
-    when(() => api.deleteBook(any())).thenAnswer((inv) async {
-      final url = inv.positionalArguments[0] as String;
-      db.removeWhere((b) => b.bookUrl == url);
-    });
 
     await tester.pumpWidget(
       ProviderScope(
@@ -175,6 +181,51 @@ void main() {
       reason: '单本删除后书架页不得再渲染该书（修复前：仍显示）',
     );
     expect(find.text('留下的书'), findsOneWidget);
-    verify(() => api.deleteBook('book://ghost')).called(1);
+    expect(
+      api.recordedDeleteBatches,
+      [
+        ['book://ghost'],
+      ],
+      reason: '单本删除应复用批量 API deleteBooks 且只传该书 bookUrl',
+    );
+    expect(
+      api.lastDeleteOriginal,
+      isFalse,
+      reason: '幽灵书未勾选「删除源文件」，应透传 deleteOriginal=false',
+    );
+
+    // 删除成功提示（已删除 1 本书籍）的自动消失计时器需排空，
+    // 避免测试结束残留 pending timer
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
   });
+}
+
+/// 单本删除记录型 MockRustApi 子类：deleteBooks 直接操作模拟数据库并记录
+/// 入参（其余方法沿用 mocktail stub）。
+class _GhostDbMockRustApi extends MockRustApi {
+  _GhostDbMockRustApi(this.db);
+
+  final List<Book> db;
+  final recordedDeleteBatches = <List<String>>[];
+  bool? lastDeleteOriginal;
+
+  @override
+  Future<DeleteBooksResult> deleteBooks(
+    List<String> bookUrls, {
+    bool deleteOriginal = false,
+  }) async {
+    recordedDeleteBatches.add(List<String>.of(bookUrls));
+    lastDeleteOriginal = deleteOriginal;
+    var deleted = 0;
+    for (final url in bookUrls) {
+      final existed = db.any((b) => b.bookUrl == url);
+      db.removeWhere((b) => b.bookUrl == url);
+      if (existed) deleted++;
+    }
+    return DeleteBooksResult(
+      deleted: deleted,
+      missing: bookUrls.length - deleted,
+    );
+  }
 }
