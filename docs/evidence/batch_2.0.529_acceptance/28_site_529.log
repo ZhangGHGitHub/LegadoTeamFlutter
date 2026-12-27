@@ -1,0 +1,51 @@
+QA 测试网站已启动：http://127.0.0.1:18931/（本机局域网地址 192.168.100.52，端口 18931）
+书源动态导入地址：http://192.168.100.52:18931/sources.json
+按 Ctrl+C 退出。
+[10:39:37] 127.0.0.1 "GET / HTTP/1.1" 200 -
+[QA-SITE 10:40:12] SERVE /sources.json host=127.0.0.1 port=18931 sources=13
+[10:40:12] 127.0.0.1 "GET /sources.json HTTP/1.1" 200 -
+[10:40:49] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:40:59] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:40:59] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[10:41:10] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[10:41:10] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[10:42:36] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:42:36] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[10:44:04] 127.0.0.1 "GET /book/2.html HTTP/1.1" 200 -
+[10:44:04] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[10:44:11] 127.0.0.1 "GET /toc/2.html HTTP/1.1" 200 -
+[10:44:19] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:44:19] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[10:44:23] 127.0.0.1 "GET /toc/1.html HTTP/1.1" 200 -
+[10:44:39] 127.0.0.1 "GET /chapter/2.html HTTP/1.1" 200 -
+[10:44:39] 127.0.0.1 "GET /chapter/1.html HTTP/1.1" 200 -
+[10:44:39] 127.0.0.1 "GET /chapter/3.html HTTP/1.1" 200 -
+[10:52:17] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:52:25] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:53:01] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:53:16] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:53:41] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[QA-SITE 10:55:18] SLOW /slow/6 等待 6.0 秒后响应
+[QA-SITE 10:55:18] PROXY-MODE method=GET target=http://qa-proxy-target.invalid:18931/echo/headers?q=QA
+[QA-SITE 10:55:18] PROXY-MODE loopback -> 本站: /echo/headers?q=QA
+[10:55:18] 127.0.0.1 "GET http://qa-proxy-target.invalid:18931/echo/headers?q=QA HTTP/1.1" 200 -
+[QA-SITE 10:55:18] FLAKY /flaky/search/2 第 1 次请求 -> 503
+[10:55:18] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[10:55:18] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/gbk?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/bodyjs?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/utf8?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /search/gbk-bare?q=QA HTTP/1.1" 200 -
+[10:55:18] 127.0.0.1 "GET /echo/headers?q=QA HTTP/1.1" 200 -
+[QA-SITE 10:55:18] FLAKY /flaky/search/2 第 2 次请求 -> 503
+[10:55:18] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 503 -
+[10:55:18] 127.0.0.1 "GET /webjs/search?q=QA HTTP/1.1" 200 -
+[QA-SITE 10:55:18] FLAKY /flaky/search/2 请求 -> 200（失败次数已用尽）
+[10:55:18] 127.0.0.1 "GET /flaky/search/2?q=QA HTTP/1.1" 200 -
+[10:55:19] 127.0.0.1 "GET /favicon.ico HTTP/1.1" 404 -
+[10:55:24] 127.0.0.1 "GET /slow/6?q=QA HTTP/1.1" 200 -
+[10:56:00] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -
+[10:56:07] 127.0.0.1 "GET /book/1.html HTTP/1.1" 200 -

@@ -1,0 +1,33 @@
+# 2.0.529+530 构建与安装事实记录（宿主钟 2026-12-27 10:35-10:41）
+# 被测提交 4641438046（版本递增；代码改动 c90697f79d「书架多选状态对齐参考版，管理页刷新与单本删除修正」）
+
+== 构建（本批唯一一次 flutter build）==
+- 内存协议：MuMu 实例 1「Test测试」先关（MuMuManager control --vmindex 1 shutdown，
+  is_process_started=false 确认）→ flutter build apk --debug（flutter_legado/ 内）
+  → gradlew --stop（1 Daemon stopped）→ 实例重启（launch，boot_completed=1，4x5s）。
+- 命令退出码 0；Gradle assembleDebug 30.1s；产物 flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+  335,566,796 字节（mtime 宿主钟 10:39）。日志 01_flutter_build.log。
+- Rust 未重编：构建日志 cargo/rustc 匹配 0 次（grep -c 实测）。
+
+== Rust .so 预建证据链 ==
+- jniLibs 三架构 liblegado_ffi.so（mtime 10:35/10:36/10:37，早于构建 10:39）：
+  arm64-v8a 58,225,848B；armeabi-v7a 38,708,604B；x86_64 58,866,672B。
+- 与 rust/target/{aarch64,armv7-linux-androideabi,x86_64}-linux-android*/release/ 产物
+  sha256 逐对一致（实测 x86_64=1e74e016…、armeabi-v7a=3620ca05…；arm64 字节数一致 58,225,848B）。
+- 任务书声明指纹「2344b040…」本机以 jni/APK 两版本组合未复算出同值——如实登记
+  （预建核心事实已证：时间戳早于构建、jniLibs=target/release 一致、构建零 Rust 编译；不阻塞）。
+
+== aapt badging（build-tools/36.1.0）==
+package: name='io.legado.flutter_legado' versionCode='530' versionName='2.0.529'
+sdkVersion:'24'（minSdk）；targetSdk 36 / compileSdk 36。
+
+== 安装与冒烟 ==
+- adb install -r：Success（streamed 335,566,796 bytes）。
+- 设备侧 dumpsys：versionCode=530 versionName=2.0.529 lastUpdateTime=2026-12-27 10:39:33。
+- 启动冒烟：书架空态 UI 正常渲染（搜索/更多/分组 tab/五个底 tab）；
+  logcat crash 缓冲仅 1 条 **uiautomator 进程**（系统 UI dump 工具，Shutdown thread
+  SIGSEGV，10:40:22）——非被测应用崩溃，登记。
+
+== 参考版环境 ==
+- io.legato.kazusa 已安装（A7 对比用；仅查看截图，不修改其数据）。
+- com.legado.app.release 在装（历史包，不触碰）。
