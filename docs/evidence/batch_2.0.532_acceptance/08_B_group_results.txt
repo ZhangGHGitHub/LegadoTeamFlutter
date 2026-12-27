@@ -1,0 +1,82 @@
+B 组：批量获取正文 验收记录（2.0.532，2026-12-27）
+====================================================
+
+素材
+- 临时测试站 qa_batch_server.py（仓库外，端口 18933，adb reverse tcp:18933）：
+  书甲 5 章 /bookB/1、书乙 3 章 /bookB/2、慢书 6 章 /bookS/1；章节页
+  <div id="content"> 内仅 <p>（正则可提取）；toc/搜索链接绝对 URL。
+- 书源（网络导入，DB book_sources 实读确认 ruleContent 存储无误）：
+  - QA批量-快源：content=id.content@html、contentBatch=<js> 任务书参考脚本
+    （跳过 ch.index==2、java.ajax+regex 提取、java.cacheContent 追加「\n[批量获取]」）、
+    maxBatchSize=2
+  - QA网络-基本UTF8（主站 18931，B5/D/E 用）
+  - QA诊断-最简批量（定位实验用）：contentBatch 仅
+    java.cacheContent(ch, 'DIAG_BATCH_OK_idx'+ch.index)、maxBatchSize=2
+- 下载入口实读（Dart toc_screen.dart _buildJumpFab/_cacheFromCurrent）：目录页 FAB
+  展开菜单第 4 项「一键缓存」= cacheDownloadStart(bookUrl, durChapterIndex, total-1)。
+  目录页每章行另有「下载本章」（单章任务 start==end）。FAB 单击仅展开菜单（首次
+  误以为无反应的原因）。
+
+B1 批量下载后查缓存标记 —— **FAIL（缺陷 DEF-532-01）**
+- 操作：快源搜索 QA → 书甲加书架 → 书甲目录页 FAB → 一键缓存（SnackBar
+  「已从当前章加入缓存队列」）→ 等任务结束 → run-as sqlite3 查 cached_chapters
+  （book_url='http://127.0.0.1:18933/bookB/1.html'）。
+- 期望：除跳过章外其余章正文末尾带「[批量获取]」。
+- 实际：5 章全部 PLAIN——content 为单章规则提取结果（length=83，3 段 <p> 文本），
+  无任何一章带「[批量获取]」标记。
+- 复跑确认：清缓存（第一次 DELETE 误用 origin 值未生效，改用 book_url 真值后
+  count=0）→ 重新一键缓存 → 5 章各请求一次（18933 日志 14:49:13 c1..c5）→
+  缓存仍全 PLAIN 83 字节。结果可复现。
+- 诊断实验（书乙 3 章 + 最简诊断脚本，排除脚本复杂度因素）：一键缓存后
+  cached_chapters（bookB/2.html）3 章 content 仍为规则提取正文，**无 DIAG_BATCH_OK
+  标记**——即纯 cacheContent 固定串保存也不生效。批量保存链路在设备上未产生任何
+  写入。
+
+B2 被跳过章（index==2）逐章下载存在、无标记 —— **表面成立但失去对照意义**
+- 实际：书甲 5 章缓存均存在、均无标记（含 index==2 章）。字面符合「存在、无标记」，
+  但因 B1 中其余章也无标记，「跳过章逐章下载」与「全部章逐章下载」不可区分。
+  记 PASS（字面）并在 DEF-532-01 中说明对照失效。
+
+B3 对照测试网站日志章节请求次数 —— **事实记录：每章恰好一次请求，无重复**
+- 18933 日志（第一轮 07_B3_site_log_round1.txt）：14:49:13 c1..c5 各一次；
+  书乙轮（r2）c1..c3 各一次。无同一章 ≥2 次请求。
+- 限制说明：批量脚本 java.ajax 与单章回退规则引擎的请求模式在服务器侧不可区分
+  （均为一章一请求），故「请求都来自脚本」无法证明；只能证明无重复请求。
+  如实记录，不声称脚本来源。
+
+B4 批量执行期间取消 —— 见 09_B4_cancel_record.txt（执行中）
+B5 不支持批量的书源缓存下载 —— 见同文件
+
+----------------------------------------------------
+缺陷 DEF-532-01（P1 候选）：批量获取正文保存链路不生效
+- 现象：配置 contentBatch+maxBatchSize>1 的书源，缓存下载任务完成后，批量脚本
+  经 java.cacheContent 保存的内容**从未进入 cached_chapters**；所有章节回退单章
+  规则下载（行为与「不支持批量的书源」完全一致）。任务本身正常完成、无报错 UI。
+- 复现步骤：
+  1. 导入含 contentBatch（<js> 包裹）+ maxBatchSize=2 的书源（任何可下载书源即可；
+     本批用 18933 站 QA批量-快源 / QA诊断-最简批量）；
+  2. 搜索加书架（章节数 ≥2），进目录页 FAB → 一键缓存；
+  3. 任务完成后查 cached_chapters：content 全为单章规则提取值，批量脚本写入的
+     内容（含任务书参考脚本的「\n[批量获取]」或诊断脚本的 DIAG_BATCH_OK_idxN）
+     均不存在。
+- 期望：批量段内未被脚本跳过的章，缓存正文为脚本保存值（带标记）；被跳过/未保存
+  章回退单章下载。
+- 实际：全部章回退单章下载；批量保存零写入。
+- 排查线索（只读，未改代码）：
+  - APK 内 lib/x86_64/liblegado_ffi.so 含批量代码字符串字面量（「批量正文抓取失败」
+    「书源未启用批量正文」「批量正文规则执行失败」「批量正文抓取 worker panic」
+    均命中）→ 包内 .so 为当前源码编译，排除「旧 .so 无批量功能」的环境因素。
+  - DB 实读：ruleContent 存储正确（contentBatch 非空 <js> 包裹、maxBatchSize=2）；
+    books.origin 与 book_sources.bookSourceUrl 匹配；书源 enabled=1。
+  - 代码链静态走查（cache_download_api.rs download_worker_loop → try_expand_batch_run
+    → run_batch_fetch → attempt_batch_fetch → web_book.rs webbook_content_batch →
+    run_content_batch_rule 绑定面 prelude(chapters/book/baseUrl) →
+    quickjs_impl.rs register_cache_content_api 无条件注册 → sink save_chapter_content）
+    各环节均看似连通；DOWNLOAD_WINDOW=32 不构成段扩展限制。
+  - logcat 无「批量」相关 warn/error；但 RustLogBridge 默认仅放行 warn+ 且
+    tag=legado-rust 的桥可见性本轮未独立验证（logcat -s legado-rust 全空），
+    「脚本未报错」这一推断依赖该桥工作，存黑盒。
+  - 结论：失败点位于批量脚本执行或 cacheContent→sink 保存环的运行时环节，
+    静态分析无法进一步定位；需开发侧插桩（加日志/单测复现）确认。
+- 影响：2.0.532 新增「批量获取正文」核心功能在设备 debug 构建上行为等于未启用；
+  B1/B2 验收判据不成立。

@@ -1,0 +1,46 @@
+# D 组原始 HTTP 校验输出汇编（11_D_group_results.txt 附件，2.0.532）
+
+===== D1_check_basic.txt =====
+source: QA网络-基本UTF8 http://127.0.0.1:18931/qa/basic-utf8
+HTTP 200
+{
+ "cancelled": false,
+ "captcha": null,
+ "content_error": null,
+ "content_ok": true,
+ "redirect": null,
+ "search_error": null,
+ "search_ok": true,
+ "source_url": "http://127.0.0.1:18931/qa/basic-utf8",
+ "toc_error": null,
+ "toc_ok": true,
+ "total_time_ms": 39
+}
+
+===== D2_check_dead.txt =====
+source: QA失效源-532 http://127.0.0.1:18933/qa/dead
+HTTP 200
+{
+ "cancelled": false,
+ "captcha": null,
+ "content_error": "skipped: toc failed",
+ "content_ok": false,
+ "redirect": null,
+ "search_error": "Network error: Connection failed: error sending request for url (http://qa-dead-domain-532.invalid/search?q=QA) <- client error (Connect) <- dns error <- 系统 DNS 解析失败: qa-dead-domain-532.invalid: failed to lookup address information: No address associated with hostname",
+ "search_ok": false,
+ "source_url": "http://127.0.0.1:18933/qa/dead",
+ "toc_error": "skipped: search failed",
+ "toc_ok": false,
+ "total_time_ms": 25
+}
+
+===== D_notoken_check.txt =====
+HTTP/1.1 200 OK
+content-type: application/json; charset=utf-8
+x-content-type-options: nosniff
+access-control-allow-methods: GET, POST
+connection: close
+content-length: 88
+date: Sun, 27 Dec 2026 07:12:02 GMT
+
+{"isSuccess":false,"errorMsg":"Web 书源访问令牌未配置或不正确","data":null}

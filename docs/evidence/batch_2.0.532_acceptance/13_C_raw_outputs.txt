@@ -1,0 +1,36 @@
+# C ç»„åŸå§‹å®¢æˆ·ç«¯è¾“å‡ºæ±‡ç¼–ï¼ˆ10_C_group_results.txt é™„ä»¶ï¼Œ2.0.532ï¼‰
+
+===== C2_token_run.txt =====
+=== MODE=token URI=ws://127.0.0.1:1123/searchBook ===
+[auth] token subprotocol sent (token length=10)
+[connect] OK, negotiated subprotocol='legado'
+[send] OK (12 bytes)
+[msg 1] [{"author":"QAÂıËÙ×÷Õß","bookUrl":"http://127.0.0.1:18933/bookS/1.html","chapterWordCount":-1,"name":"QAÅúÁ¿ÂıÊé","origin":"http://127.0.0.1:18933/qa/batch-slow","originName":"QAÅúÁ¿-ÂıÔ´","originOrder":0,"respondTime":-1,"time":1798354999588,"tocUrl":"","type":8}]
+[msg 2] [{"author":"QA×÷Õß¼×","bookUrl":"http://127.0.0.1:18931/book/1.html","chapterWordCount":-1,"name":"QA²âÊÔÊéÒ»","origin":"http://127.0.0.1:18931/qa/basic-utf8","originName":"QAÍøÂç-»ù±¾UTF8","originOrder":0,"respondTime":-1,"time":1798354999589,"tocUrl":"","type":8},{"author":"QA×÷ÕßÒÒ","bookUrl":"http://127.0.0.1:18931/book/2.html","chapterWordCount":-1,"name":"QA²âÊÔÊé¶ş","origin":"http://127.0.0.1:18931/qa/basic-utf8","originName":"QAÍøÂç-»ù±¾UTF8","originOrder":0,"respondTime":-1,"time":1798354999589,"tocUrl":"","type":8}]
+[msg 3] [{"author":"QAÅúÁ¿×÷Õß","bookUrl":"http://127.0.0.1:18933/bookB/1.html","chapterWordCount":-1,"name":"QAÅúÁ¿Êé¼×","origin":"http://127.0.0.1:18933/qa/diag-batch","originName":"QAÕï¶Ï-×î¼òÅúÁ¿","originOrder":0,"respondTime":-1,"time":1798354999589,"tocUrl":"","type":8},{"author":"QAÅúÁ¿×÷Õß","bookUrl":"http://127.0.0.1:18933/bookB/2.html","chapterWordCount":-1,"name":"QAÅúÁ¿ÊéÒÒ","origin":"http://127.0.0.1:18933/qa/diag-batch","originName":"QAÕï¶Ï-×î¼òÅúÁ¿","originOrder":0,"respondTime":-1,"time":1798354999589,"tocUrl":"","type":8}]
+[close] code=0() reason=''
+[summary] mode=token messages=3 state=CloseReceived
+
+===== C3_rerun.txt =====
+HANDSHAKE: HTTP/1.1 101 Switching Protocols
+   sec-websocket-protocol: legado
+MSG 1: è¾“å…¥ä¸èƒ½ä¸ºç©º
+CLOSE frame payload (15 bytes): 03e85365617263682066696e697368
+CLOSE parsed: code=1000 reason='Search finish'
+DONE messages=1
+
+===== C4_big_rerun.txt =====
+HANDSHAKE: HTTP/1.1 101 Switching Protocols
+   sec-websocket-protocol: legado
+TCP CLOSED (FIN) without close frame
+DONE messages=0
+
+===== C5_notoken_rerun.txt =====
+HANDSHAKE: HTTP/1.1 403 Forbidden
+REJECTED status-line, body: Web ä¹¦æºè®¿é—®ä»¤ç‰Œæœªé…ç½®æˆ–ä¸æ­£ç¡®
+DONE messages=0 (handshake rejected)
+
+===== C5_restored_check.txt =====
+HANDSHAKE: HTTP/1.1 403 Forbidden
+REJECTED status-line, body: Web ä¹¦æºè®¿é—®ä»¤ç‰Œæœªé…ç½®æˆ–ä¸æ­£ç¡®
+DONE messages=0 (handshake rejected)

@@ -1,0 +1,80 @@
+D 组 服务端书源校验验收记录（2.0.532，2026-12-27）
+====================================================
+
+接口出处（实读 rust/legado-server/src/handlers/source_check.rs 模块文档，非臆造）
+- 端点：POST /api/sources/check（单个）、POST /api/sources/check-batch（批量，并发上限 20）。
+- 请求体：{"source": <完整 BookSource>, "keyword": <可选>}；keyword 非空白经 trim
+  后覆盖默认值「我的」（与 legacy 会话 startBookSourceCheck takeIf{isNotEmpty} 口径一致）。
+- 令牌面：两条路径登记于 legacy::source_write_api::PROTECTED_SOURCE_WRITE_ROUTES，
+  生产入口 server::attach_source_write_token_guard 在 body 提取前校验 x-legado-token；
+  未授权直接返回原版失败信封 + Connection: close，不读取请求体。
+- 批2 T2-7：校验实现从简化链切换到主流程完整规则链（run_source_check，
+  搜索→详情→目录→正文 + 规则级失效分组），与 legacy 检验会话 / MCP check_sources
+  三入口统一（本组 D3 即验证该统一）。
+- 响应 schema 不变（CheckResult）：search_ok/toc_ok/content_ok、
+  search_error/toc_error/content_error、total_time_ms、captcha/redirect 恒 null
+  （简化链的验证码/重定向检测随切换移除，字段保留兼容）、cancelled 恒 false。
+
+素材与前置
+- 可用源：QA网络-基本UTF8（18931 主站既有书源，App 内已导入）。
+- 失效源：QA失效源-532（18933 sourcesDead.json，searchUrl 域名
+  qa-dead-domain-532.invalid 不存在），D 组期间经 书源管理→网络导入 导入 App。
+- 令牌：D 组验证期间临时配置 qatoken532（caches config:jsSourceApiToken），
+  完成后清除恢复原状（与 C5 收尾一致）。
+- 客户端：宿主机 python urllib（qa_source_check.py，仓库外），
+  经 adb forward tcp:1122 → 设备 Web 服务。
+
+D1 可用书源校验（QA网络-基本UTF8）—— PASS
+- POST http://127.0.0.1:1122/api/sources/check（x-legado-token: qatoken532，
+  keyword=QA）→ HTTP 200，逐字输出（D1_check_basic.txt）：
+  {"cancelled": false, "captcha": null, "content_error": null, "content_ok": true,
+   "redirect": null, "search_error": null, "search_ok": true,
+   "source_url": "http://127.0.0.1:18931/qa/basic-utf8", "toc_error": null,
+   "toc_ok": true, "total_time_ms": 39}
+- 判定：搜索/目录/正文三项通过（search_ok/toc_ok/content_ok 均 true）；
+  「验证码」「重定向」两字段为空（captcha=null、redirect=null）。
+
+D2 失效书源校验（QA失效源-532）—— PASS
+- 同接口（失效源 JSON 取自 18933 /sourcesDead.json，keyword=QA）→ HTTP 200，
+  逐字输出（D2_check_dead.txt）：
+  {"cancelled": false, "captcha": null,
+   "content_error": "skipped: toc failed", "content_ok": false,
+   "redirect": null,
+   "search_error": "Network error: Connection failed: error sending request for url
+     (http://qa-dead-domain-532.invalid/search?q=QA) <- client error (Connect)
+     <- dns error <- 系统 DNS 解析失败: qa-dead-domain-532.invalid:
+     failed to lookup address information: No address associated with hostname",
+   "search_ok": false, "source_url": "http://127.0.0.1:18933/qa/dead",
+   "toc_error": "skipped: search failed", "toc_ok": false, "total_time_ms": 25}
+- 判定：搜索项不通过且带具体错误原因（DNS 解析失败全文）；目录/正文因失效分组
+  标记 skipped（搜索失败→目录跳过→正文跳过），与完整链「规则级失效分组」语义一致。
+
+D3 应用内同一测试书源校验结论一致 —— PASS（双向对照）
+- 应用内入口（实探）：书架「更多」菜单（需内滚）→「书源管理」→ 长按书源行进
+  批量模式 → 底部「更多选项」→「校验所选」→ 关键词弹窗（预填上次关键词，
+  改为 QA 与 HTTP 侧一致）→「开始校验」。
+- 失效源（QA失效源-532）应用内结果：
+  面板「校验结束：1/1，失效 1 个」+「校验完成：1 个书源失效（已按原因写入分组）」；
+  书源行 desc 全文：
+  「网站失效：Network error: Connection failed: error sending request for url
+   (http://qa-dead-domain-532.invalid/search?q=QA) <- client error (Connect)
+   <- dns error <- 系统 DNS 解析失败: qa-dead-domain-532.invalid:
+   failed to lookup address information: No address associated with hostname 30ms」
+  与 HTTP D2 的 search_error 逐字一致（应用内仅多「网站失效：」前缀与耗时 30ms）。
+- 可用源（QA网络-基本UTF8）应用内结果：
+  面板「校验结束：1/1，失效 0 个」；书源行「校验成功 14ms」。
+  与 HTTP D1 三项 true 结论一致。
+- 判定：同一书源经 HTTP 接口与应用内校验会话结论一致（失效原因文案逐字相同、
+  成功/失效判定相同）——批2 T2-7「三入口统一完整链」在设备端得到验证。
+
+观察项（非缺陷，如实记录）
+- OBS-D-1：令牌未配置时（恢复原状后实测）POST /api/sources/check 不带
+  x-legado-token → HTTP 200 + 原版失败信封
+  {"isSuccess":false,"errorMsg":"Web 书源访问令牌未配置或不正确","data":null}
+  + Connection: close（守卫在 body 提取前拒绝、不读请求体）。HTTP 写面拒绝用
+  「200+失败信封」（原版 NanoHTTPD 语义），WS 握手拒绝用真 403——两者形态不同
+  但语义一致，均与原版对齐，非缺陷。逐字输出 D_notoken_check.txt。
+
+D 组小结：D1/D2/D3 全 PASS，缺陷 0，观察项 1（OBS-D-1）。
+测试后状态：失效源已导入（清理节删除）；令牌已清除恢复原状；
+基本UTF8/失效源 checkStatus 被校验流程更新（应用数据，随书源删除一并清理）。

@@ -1,0 +1,34 @@
+2.0.532 安装与首开冒烟记录（2026-12-27）
+==========================================
+
+被测对象
+- repo HEAD: 9c0ac19b76（版本递增提交），代码改动主体 19d7c67bc9
+- Rust .so：按当前源码预先重建，三 ABI 指纹一致（4b0fa69f…），本轮校验通过，未重新编译 Rust
+- Debug 变体，一次安装包构建（flutter build apk --debug，EXIT=0，见 00_build_log.txt，
+  Gradle assembleDebug 35.9s，日志中 cargo|rustc 命中 0）
+
+设备
+- MuMu「Test测试」实例 1（Android 15, x86_64）
+- adb: 192.168.100.62:5555
+
+安装
+- 命令: adb install -r flutter_legado/build/app/outputs/flutter-apk/app-debug.apk
+- 结果: Success（streamed 335,417,120 bytes）
+- 版本确认: adb shell dumpsys package io.legado.flutter_legado
+    versionCode=533 minSdk=24 targetSdk=36
+    versionName=2.0.532
+
+首开冒烟
+- 启动: adb shell am start -n io.legado.flutter_legado/io.legado.flutter.MainActivity
+  （注意: 该应用 launcher activity 为 io.legado.flutter.MainActivity，非 .MainActivity）
+- 进程: pidof io.legado.flutter_legado → 2306（存活）
+- 界面 dump（uiautomator，文本在 content-desc 属性）:
+    content-desc="书架" / "(눈‸눈)" / "书架还空着，先去搜索书籍或从发现里添加吧！"
+    底部 Tab: 首页/书架/发现/订阅/我的
+  → 空书架首开正常，与 531 批结束基线一致
+- 崩溃日志检查: adb logcat -d -b crash
+    14:37:01 FATAL EXCEPTION = com.microsoft.launcher（MuMu 系统桌面 MAM 组件，环境噪音，非被测应用）
+    14:39:37 SIGSEGV = uiautomator 进程自身 Shutdown thread（工具崩溃，非被测应用）
+    → 无任何 io.legado.flutter_legado 崩溃记录
+
+结论: 安装与首开冒烟 PASS。

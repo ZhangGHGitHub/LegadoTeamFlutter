@@ -1,0 +1,14 @@
+[14:50:05] QA批量测试站启动 端口 18933
+[14:50:08] GET /sourcesDiag.json 
+[14:50:08] GET /sourcesDiag.json 
+[14:50:11] GET /searchBatch?q=QA 
+[14:50:14] GET /bookB/1.html 
+[14:50:50] GET /sourcesDiag.json 
+[14:51:06] GET /searchBatch?q=QA 
+[14:51:06] GET /searchBatch?q=QA 
+[14:51:34] GET /bookB/2.html 
+[14:51:34] GET /bookB/2/toc.html 
+[14:51:43] GET /bookB/2/toc.html 
+[14:51:50] GET /bookB/2/c1.html 
+[14:51:50] GET /bookB/2/c3.html 
+[14:51:50] GET /bookB/2/c2.html 

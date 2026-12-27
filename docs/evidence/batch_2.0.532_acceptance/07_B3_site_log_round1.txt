@@ -1,0 +1,22 @@
+[14:40:37] QA批量测试站启动 端口 18933
+[14:40:40] GET /bookB/1/c1.html 
+[14:40:40] GET /bookB/2/c3.html 
+[14:40:40] GET /bookS/1/c6.html 
+[14:40:40] GET /bookB/1/c1.html 
+[14:45:49] GET /sourcesBatch.json 
+[14:46:08] GET /sourcesBasic.json 
+[14:46:28] GET /searchBatch?q=QA 
+[14:46:36] GET /bookB/1.html 
+[14:46:37] GET /bookB/1/toc.html 
+[14:46:48] GET /bookB/1/toc.html 
+[14:47:10] GET /bookB/1/c1.html 
+[14:47:10] GET /bookB/1/c2.html 
+[14:47:10] GET /bookB/1/c3.html 
+[14:47:10] GET /bookB/1/c4.html 
+[14:47:10] GET /bookB/1/c5.html 
+[14:47:16] GET /bookB/1.html 
+[14:49:13] GET /bookB/1/c3.html 
+[14:49:13] GET /bookB/1/c2.html 
+[14:49:13] GET /bookB/1/c1.html 
+[14:49:13] GET /bookB/1/c5.html 
+[14:49:13] GET /bookB/1/c4.html 

@@ -1,0 +1,110 @@
+C 组 WebSocket 搜索接口验收记录（2.0.532，2026-12-27）
+========================================================
+
+协议出处（实读 rust 源码模块文档，非臆造）
+- rust/legado-server/src/ws/book_search_ws.rs 模块文档 + ws/original.rs 实读：
+  - 路径 /searchBook；WS 端口 = 主 Web 端口 + 1（主 1122 → WS 1123）。
+  - 鉴权 = Sec-WebSocket-Protocol 子协议：required=false 时首项必须 legado；
+    required=true 时需恰两项 "legado" + "legado.token.<base64url_nopad(token)>"
+    （LEGADO_WS_TOKEN_PREFIX="legado.token."）。
+  - 首条消息 JSON {"key":"..."}；空 key → 发「输入不能为空」后 close 1000
+    "Search finish"；结果按增量 JSON 数组逐条推送（bookUrl 去重）；
+    搜索结束 close 1000 "Search finish"。
+  - WS_MAX_MESSAGE_SIZE=256KB、WS_MAX_FRAME_SIZE=64KB；建连后 10s 首包超时 close 1008。
+- 令牌配置链：设置→高级→其他设置→「Web 书源访问令牌」
+  （flutter_legado/lib/src/screens/other_settings_screen.dart:561/916）；
+  存储 = caches 表 config:jsSourceApiToken（config_api.rs，ttl=0）；
+  config:jsSourceApiTokenRequired 无 UI 入口、缺失时缺省 true
+  （legacy/source_api.rs load_js_source_api_config unwrap_or(true)）；
+  令牌未配置时 js_source_websocket_protocol(None)→None→required=true 下恒 403
+  （与原版 BookSourceController.matchesJsSourceApiToken 空令牌恒 false 一致，非缺陷）。
+
+客户端（宿主机）
+- 任务书指定：pwsh 7.7.1 + System.Net.WebSockets.ClientWebSocket（qa_ws_client.ps1，
+  仓库外 C:/Users/admin/AppData/Local/Temp/qa_helper/）。
+- 交叉验证：原始 socket Python 客户端（qa_ws_raw.py，无第三方依赖，
+  字节级解析 close 帧；掩码/扩展长度 126/127 均支持）。
+- 连接路径：宿主机 127.0.0.1:1123 ← adb forward tcp:1123 → 设备 Web 服务。
+
+C1 应用内启动 Web 服务并建立 WS 连接 —— PASS
+- Web 服务开关：首次观察即开（config:webService=true；本验收未改动该开关，
+  清理节说明）；curl http://127.0.0.1:1122/ → HTTP 200。
+- adb forward tcp:1122 tcp:1122、tcp:1123 tcp:1123 建立。
+- WS ws://127.0.0.1:1123/searchBook 握手：HTTP/1.1 101 Switching Protocols，
+  响应头 sec-websocket-protocol: legado（子协议协商成功，见下方各次输出）。
+
+C2 发「QA」逐条收结果，结束 close "Search finish" —— PASS
+- raw token 模式（{"key":"QA"}，子协议 legado + legado.token.<b64url>）逐字输出：
+    HANDSHAKE: HTTP/1.1 101 Switching Protocols
+       sec-websocket-protocol: legado
+    MSG 1: [{"author":"QA批量作者","bookUrl":"http://127.0.0.1:18933/bookB/1.html",
+      "chapterWordCount":-1,"name":"QA批量书甲","origin":"http://127.0.0.1:18933/qa/diag-batch",
+      "originName":"QA诊断-最简批量","originOrder":0,"respondTime":-1,"time":1798355178063,
+      "tocUrl":"","type":8},{"author":"QA批量作者","bookUrl":"http://127.0.0.1:18933/...
+    CLOSE frame payload (15 bytes): 03e85365617263682066696e697368
+    CLOSE parsed: code=1000 reason='Search finish'
+    DONE messages=3
+  共 3 条增量结果消息；4 个启用源（QA批量-快源/QA网络-基本UTF8/QA诊断-最简批量/
+  QA批量-慢源）搜索结果按 bookUrl 去重后 5 本：QA批量书甲/QA批量书乙/
+  QA测试书一/QA测试书二/QA批量慢书。
+- .NET ClientWebSocket 客户端（同关键词）亦收到 3 条结果（临时文件
+  C2_token_run.txt）；其 Close 帧解析为空（OBS-C-2 客户端怪癖），
+  close 字节以 raw 客户端字节级验证为准（payload 15 字节
+  03e8 + "Search finish"，code=1000）。
+- 服务器侧对照：18933 测试站日志 15:01:36 有 4 源搜索请求记录。
+
+C3 空关键词 → 「输入不能为空」+ 关闭 —— PASS
+- raw empty 模式（{"key":""}）逐字输出（复跑留存 C3_rerun.txt）：
+    HANDSHAKE: HTTP/1.1 101 Switching Protocols
+       sec-websocket-protocol: legado
+    MSG 1: 输入不能为空
+    CLOSE frame payload (15 bytes): 03e85365617263682066696e697368
+    CLOSE parsed: code=1000 reason='Search finish'
+    DONE messages=1
+
+C4 >256KB 消息 → 关闭；重连正常搜索仍正常 —— PASS（关闭形态如实记录）
+- raw big 模式（单帧 ~293KB：key=300000×'A'）逐字输出（复跑留存
+  C4_big_rerun.txt，两轮结果一致、可复现）：
+    HANDSHAKE: HTTP/1.1 101 Switching Protocols
+       sec-websocket-protocol: legado
+    TCP CLOSED (FIN) without close frame
+    DONE messages=0
+- 形态事实：服务端对超限消息直接 TCP FIN 断开、未发 WS close 帧
+  （tungstenite 帧/消息超限行为）。判据「超大消息 → 关闭」成立；
+  关闭为 abrupt FIN 而非优雅 close，如实记录（OBS-C-3）。
+- 重连验证：big 断开后新连接 token 模式 → 101 握手、3 条结果消息、
+  close 1000 "Search finish"（输出同 C2 节），正常搜索仍正常。
+
+C5 访问令牌开/关行为与恢复 —— PASS
+- 配置：UI 设置→高级→其他设置→「Web 书源访问令牌」→ 输入 qatoken532 保存
+  （caches 写入 config:jsSourceApiToken）。
+- 不带令牌（raw notoken，令牌已配置时）逐字输出（C5_notoken_rerun.txt）：
+    HANDSHAKE: HTTP/1.1 403 Forbidden
+    REJECTED status-line, body: Web 书源访问令牌未配置或不正确
+    DONE messages=0 (handshake rejected)
+  → 被拒。HTTP 侧同源：POST /api/sources/check 等 PROTECTED_SOURCE_WRITE_ROUTES
+  共用同一令牌配置（source_write_token_guard），未配置/不正确同文案 403。
+- 带正确令牌（raw token）：101 + 正常搜索（C2 证据）→ 放行。
+- 恢复原状：清空令牌（DB 复核 SELECT 无 config:jsSourceApiToken、
+  DELETE changes()=1、config:jsSource% 计数 0）；清空后 notoken 复验
+  （C5_restored_check.txt）：
+    HANDSHAKE: HTTP/1.1 403 Forbidden
+    REJECTED status-line, body: Web 书源访问令牌未配置或不正确
+  与验收开始时状态一致（未配置令牌 → 恒 403）。
+
+观察项（非缺陷，如实记录）
+- OBS-C-1：令牌未配置时（required 键缺失缺省 true）WS 握手一律 403，
+  即默认状态下 WS 搜索不可用、须先配置令牌。与原版语义一致
+  （原版 matchesJsSourceApiToken 空 expected 恒 false），非缺陷。
+- OBS-C-2：.NET ClientWebSocket 在本 pwsh 7.7.1 环境两处客户端侧怪癖：
+  ① Task.Wait() 对 RanToCompletion 任务返回空值（首版脚本据此误判 break，
+  表现为 messages=0 且 1 秒即返回；改用 Task.Status 判断后正常）；
+  ② 收到的 Close 帧 CloseMessage.Count=0、CloseStatusCode 显示空。
+  服务端 close 帧字节级正确（15 字节 03e8+"Search finish"），
+  本报告 close 证据一律以 raw 客户端为准。客户端怪癖非服务端缺陷。
+- OBS-C-3：C4 超限消息的服务端关闭形态为裸 TCP FIN（无 WS close 帧），
+  与 C2/C3 的优雅 close 不同；如实记录，不影响「关闭」判定。
+
+C 组小结：C1-C5 全 PASS，缺陷 0，观察项 3（OBS-C-1/2/3）。
+测试后状态：令牌已清空恢复原状；adb forward 1122/1123 待清理节移除；
+Web 服务开关未改动（首次观察即开）。
