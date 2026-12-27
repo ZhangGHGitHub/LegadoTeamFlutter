@@ -1,0 +1,30 @@
+清理与基线复核（2026-12-28 06:4x 完成）
+
+应用内数据清理：
+- UI 删除自建主题「QA主题537」：阅读页→设置→阅读主题→长按 QA主题537→删除→确认。
+  prefs reader_theme_list=[]；files/reader_backgrounds/ 空目录；主题列表仅余内置主题。
+- UI 删除测试书籍「qa_book_537」：书架更多→书架管理→删除→确认（未改动「删除源文件」开关，deleteBookOriginal 保持 true）。
+  books=0、book_sources=0、cached_chapters=0；该书的 chapters/readRecord 行已清除（补删 readRecord where bookName='qa_book_537'）；
+  cache/file_picker 本批空目录已删除（历史 1798328010104/预设2.json 保留）。
+- 设备存储删除：/sdcard/Pictures/qa537_day_bg.png、qa537_night_bg.png、/sdcard/Download/qa_book_537.txt、/sdcard/qa537_dump.xml。
+  复核 ls /sdcard /sdcard/Download /sdcard/Pictures | grep -i qa537 无输出。
+- 未清除应用数据、未卸载应用。
+
+设置恢复（force-stop 后写回，核对）：
+  本批改动并恢复的键：
+    flutter.reader_adv_custom_text_color 4294967295→4278190080（基线）
+    flutter.reader_layout_day_custom_text_color 4294967295→4278190080（基线）
+    flutter.reader_bg_use_custom true→false（基线）
+    flutter.reader_theme_current_id 缺失→补回 builtin-preset-1（基线）
+  其他检查保持基线：app_theme_mode=dark、reader_layout_is_night=true、reader_theme_list=[]、
+  reader_bg_color_index=0、reader_custom_bg_color=4278190080、reader_font_size=28.0、
+  hideStatusBar=false、deleteBookOriginal=true、themeAmoled 缺省、preDownloadNum 缺省、crash_last_crash=false。
+  最终全量 XML 与基线 02_baseline_prefs.xml 对比：**0 处差异**（本批结束前 force-stop 后恢复，再启动核对无差异）。
+
+环境：
+  未创建 adb forward（adb forward --list 为空）；未安装/卸载/清除数据；应用保持运行在书架空态基线（32_cleanup_bookshelf_baseline.png）。
+  Rust 未编译，.so 未变。
+
+DB 终态：
+  books=0 book_sources=0 cached_chapters=0 book_groups=5 rssSources=4 caches=3 chapters=8(历史) readRecord=2(历史)
+  与验证前基线一致。

@@ -1,0 +1,81 @@
+B 组复验证据（2.0.537，DEF-536-01 修复复验）
+
+主题：自建「QA主题537」（id theme-1798409165988394-1）
+  style: bgImage=reader_backgrounds/23d8c7b8ccee44da75c26c5b12aa900d.png（日，橙底图）,
+  nightBgImage=reader_backgrounds/f574489bb3c26058b7a967e776228ff9.png（夜，青底图）,
+  bgType/bgTypeNight=2, bgAlpha=100
+  日间 darkStatusIcon 初始 true（面板关闭→false→再开启 true）；
+  夜间 darkStatusIconNight 初始 false（面板开启→true→再关闭 false→再开启 true）。
+  应用主题与视图模式：深色模式通过设置→外观→深色切换，浅色通过 设置→外观→浅色 切换。
+
+像素采样方法：截图顶部左侧时间区域 (20,20)-(150,65) 非背景主色 + 背景取 (500,40)。
+（黑色 60% 叠加在背景上 = 背景×0.4，例如 橙(255,152,0)→(102,61,0)；青(0,121,107)→(0,48,43)）
+
+B1 浅色模式 日间开关双向（PASS）：
+  初始/冷启动 day=true：14_B6_light_reader.png / 15_B4_light_cold_reader.png
+    背景 (255,152,0)，图标 (102,61,0)（深色图标，符合 day=true）
+  开→关：16_B1_light_panel_on.png（面板 switch checked）→ 17_B1_light_panel_off.png
+    prefs darkStatusIcon=false；
+    返回阅读页等动画结束：18_B1_light_day_off_reader.png
+    背景 (255,152,0)，图标 (255,255,255)（浅色图标，随开关改变）
+  关→开：21_B1_light_day_on_again_reader.png
+    背景 (255,152,0)，图标 (102,61,0)（恢复深色图标，随开关改变）
+    prefs darkStatusIcon=true
+
+B2 深色模式 夜间开关双向（PASS）：
+  初始 night=false 冷启动：03_B4_dark_cold_reader.png
+    背景 (0,121,107)，图标 (255,255,255)（浅色图标，符合 night=false）
+  关→开：04_B2_dark_panel_off.png → 05_B2_dark_panel_on.png（prefs darkStatusIconNight=true）
+    返回等动画结束：06_B2_dark_night_on_reader.png
+    背景 (0,121,107)，图标 (0,48,43)（深色图标，随开关改变）
+  开→关：07_B2_dark_panel_off_again.png（prefs darkStatusIconNight=false）
+    返回等动画结束：08_B2_dark_night_off_reader.png
+    背景 (0,121,107)，图标 (255,255,255)（浅色图标，随开关改变）
+
+B3 目录页统一样式 + 返回恢复（PASS，浅/深各一次）：
+  深色模式（先设 night=true）：
+    阅读页前：09_B3_dark_reader_pre_toc.png bg(0,121,107) 图标 (0,48,43)
+    目录页：10_B3_dark_toc.png bg(16,20,24) 图标 (255,255,255)（app 深色统一浅色图标）
+    返回阅读页：11_B3_dark_after_toc_reader.png bg(76,94,92) 图标 (30,38,37)（深色，恢复主题设置）
+  浅色模式（先设 day=false）：
+    目录页：19_B3_light_toc.png bg(245,245,245) 图标 (98,98,98)（app 浅色统一深色图标）
+    返回阅读页：20_B3_light_after_toc_reader.png bg(235,220,197) 图标 (255,255,255)（浅色，恢复主题设置）
+
+B4 冷启动直入阅读页（force-stop → am start → 点书架卡片）（PASS，浅/深各一次）：
+  深色（night=false）：03_B4_dark_cold_reader.png bg(0,121,107) 图标 (255,255,255) 符合设置
+  浅色（day=true）：15_B4_light_cold_reader.png bg(255,152,0) 图标 (102,61,0) 符合设置
+
+B5 HOME 返回与翻页后保持（PASS，深色 night=true）：
+  返回后：12_B5_after_home_reader.png bg(0,121,107) 图标 (0,48,43)（保持深色图标）
+  翻一页后：13_B5_after_flip_page.png bg(0,121,107) 图标 (0,48,43)（保持深色图标；dump 2/5 5.0%）
+
+B6 设置中切换深浅模式后进入阅读页（PASS，浅/深各一次）：
+  深色→浅色：设置外观切浅色（prefs app_theme_mode=light）→ 进阅读页
+    14_B6_light_reader.png bg(255,152,0) 图标 (102,61,0)（与 dayStatusIcon=true 一致）
+  浅色→深色：设置外观切深色（prefs app_theme_mode=dark）→ 进阅读页
+    22_B6_dark_reader.png bg(0,121,107) 图标 (0,48,43)（与 nightStatusIcon=true 一致）
+
+B7 连续进出阅读页 5 次（PASS）：
+  logcat -c 后执行 5 轮“菜单→退出阅读→书架点卡片重开”；结束后读者页保持第1章第2页 2/5 5.0%，
+  进程 pid 仍存活；logcat grep -iE "E/flutter|FATAL EXCEPTION|Assertion|deactivated|Looking up|Unhandled" 0 条；
+  crash buffer 无被测应用记录。
+
+B8 附加观察（记录实际现象）：
+  操作：阅读页 设置→更多→滚动→开启「隐藏状态栏」Switch（prefs flutter.hideStatusBar=true，开关 checked），
+  关闭菜单/重进阅读页/切换深色状态栏图标（夜间 true→false）/从目录页返回。
+  实际现象：状态栏在全部阶段都仍然显示（截图顶部时间 06:19/06:20/06:21/06:22/06:23 与电池图标可见），
+  未出现“隐藏后保持隐藏”的效果：
+    - 24_B8_reader_hidden_statusbar.png：关闭菜单后 bg(0,121,107) 顶部仍见时间/电池，图标 (140,195,188)（半透明白色）
+    - 25_B8_reader_hidden_status_active.png：退出重进阅读页后（hideStatusBar=true 已落盘）仍显示状态栏，图标 (140,195,188)
+    - 26_B8_after_close_menu_hidden.png：再次关闭菜单后仍显示，图标 (140,195,188)
+    - 27_B8_toggle_icon_reader.png：开启隐藏状态栏时切换夜间图标 true→false 并返回，状态栏仍可见，图标 (140,195,188)
+    - 28_B8_after_toc_reader.png：从目录页返回阅读页，状态栏仍可见（阅读菜单浮层打开，背景 (76,94,92)，图标白色 (255,255,255)）
+    - 前置 23_B8_more_hide_status_on.png：更多弹层中「隐藏状态栏」开关已开
+  结论（仅记录现象，不评判）：本机 2.0.537 上开启「隐藏状态栏」未能让系统状态栏隐藏；
+  因此“切换图标开关/从目录返回后是否仍保持隐藏”无从表现为隐藏，实际一直是可见状态且图标颜色仍能随主题/页面切换。
+  （此前已在退出重进阅读页、以及清空 logcat 的常规状态下验证 B1-B7 全部通过；B8 仅记录此附加现象。）
+
+B9 可选嵌套阅读页（未验证）：
+  检查阅读页顶栏、右上「更多」菜单（添加书签/高亮规则/替换规则/重新分段/管理替换规则/文字处理/有效替换规则/
+  查看目录/目录显示反转/界面设置/日/夜切换/上一章）及设置面板，界面中没有“在阅读页之上打开另一本书阅读页”的入口，
+  无法执行，记为未验证。

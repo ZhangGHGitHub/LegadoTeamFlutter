@@ -1,0 +1,18 @@
+D 组回归证据（2.0.537）
+
+D1 阅读位置保持（PASS）：
+  1) 翻页：第1章第2页（2/5 5.0%，DB 0|第1章|1）→ 右点翻页 → 3/5 5.0%（dump 一致）。
+  2) 切章：目录选择第6章 → 阅读页第6章 1/5 30.0%；DB 5|第6章|0。
+  3) 切深浅模式：退出阅读→设置外观切浅色（app_theme_mode=light）→重开书：
+     仍第6章 1/5 30.0%，DB 5|第6章|0；截图 29_D1_D3_light_qa_reader.png。
+  4) 应用预设1（浅色）后仍第6章 1/3 30.0%（30_D3_preset1_light.png）；
+     退出→设置外观切深色（app_theme_mode=dark）→重开书：
+     仍第6章 1/3 30.0%，DB 5|第6章|0（31_D3_preset1_dark.png）。
+D2 无「上次运行发生崩溃」提示（PASS）：
+  多次 force-stop/重开；清理完成后 force-stop→am start，dump 为书架空态（32_cleanup_bookshelf_baseline.png），
+  无崩溃/停止运行提示；prefs crash_last_crash=false；crash buffer 无被测应用记录；logcat 无 Flutter 错误/断言。
+D3 日/夜背景颜色切换正常（PASS，应用内置预设1）：
+  浅色：30_D3_preset1_light.png 主背景 (255,255,255)=#FFFFFF，文字 (0,0,0)=#000000；图标 (102,102,102)
+  深色：31_D3_preset1_dark.png 主背景 (0,0,0)=#000000，文字 (255,255,255)=#FFFFFF；图标 (255,255,255)
+
+其余截图：29_D1_D3_light_qa_reader.png（主题 QA537 日图浅色：bg(255,152,0) 图标(102,61,0)）

@@ -1,0 +1,23 @@
+[2.0.537 基线快照] 2026-12-28（验证前，供清理恢复对照）
+原始 prefs 全量：02_baseline_prefs.xml
+关键设置（FlutterSharedPreferences.xml）：
+flutter.app_theme_mode = dark
+flutter.reader_theme_current_id = builtin-preset-1
+flutter.reader_theme_list = []
+flutter.reader_layout_is_night = true
+flutter.shareLayout = false
+flutter.reader_bg_color_index = 0
+flutter.reader_bg_use_custom = false
+flutter.reader_bg_follow_theme = true
+flutter.reader_adv_custom_text_color = 4278190080
+flutter.reader_layout_day_custom_text_color = 4278190080
+flutter.reader_layout_night_custom_text_color = 4294967295
+flutter.reader_layout_share_custom_text_color = 4278190080
+flutter.reader_custom_bg_color = 4278190080
+flutter.reader_font_size = 28.0
+flutter.reader_line_height = 1.7
+flutter.deleteBookOriginal = true
+flutter.crash_last_crash = false
+flutter.themeAmoled = (absent)
+flutter.preDownloadNum = (absent)
+DB: books=0 book_sources=0 cached_chapters=0 book_groups=5 rssSources=4 caches=3 chapters=8(历史) readRecord=2(历史)

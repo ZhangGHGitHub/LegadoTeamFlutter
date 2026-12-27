@@ -1,0 +1,10 @@
+[2.0.537 构建与安装] 2026-12-28（UTC+8）
+设备：MuMu 模拟器「Test测试」实例（index 1），SM-G9900，Android 15，1080x1920 density 480
+端点探测：MuMuManager info -v all → index 1 is_android_started=true；MuMuManager sh -v 1 -c "ip addr show" → wlan0 192.168.100.62/24；adb connect 192.168.100.62:5555 成功；adb shell id → uid=2000(shell)
+源码状态：HEAD d6eae42d52（工作区干净；修复提交 618e12df95，版本提交 d6eae42d52）
+构建前进程检查：cargo.exe/rustc.exe/dart.exe/flutter_tester.exe 均无运行
+.so 指纹：三 ABI .meta rustFingerprint 一致 b7562c049f84e0a4bf25d1ea96b015daad01267fa47ef704b50424c345d3ed4e（与任务书一致，未重编 Rust）
+构建：flutter build apk --debug → EXIT=0，Gradle 14.5s，APK 335,924,308 字节；构建日志 grep cargo|rustc = 0 次命中（00_build_log.txt）
+安装：adb install -r → Success (streamed 335924308 bytes)
+版本确认：dumpsys package io.legado.flutter_legado → versionCode=538 versionName=2.0.537
+素材：/sdcard/Pictures/qa537_day_bg.png（橙底+蓝块+绿带）、qa537_night_bg.png（青底+品红块+黄带）、/sdcard/Download/qa_book_537.txt（20 章，每章 6 段）
