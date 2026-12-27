@@ -1,0 +1,20 @@
+清理记录（2.0.534 批）
+======================
+
+| 项 | 操作 | 复核结果 |
+|---|---|---|
+| 书籍 | 书架选择模式删除 QA测试书一 | books=0 |
+| 书源 | 书源管理批量模式删除「QA网络-基本UTF8」 | book_sources=0 |
+| RSS 源 | 订阅源管理删除「QA-RSS-脚本源」（A1/A3 后）与「QA-RSS-原始源」（A2 后） | rssSources=4（使用说明/小说拾遗/Meow云/烏雲净化，默认源） |
+| RSS 数据 | 删除源后 rssArticles 残留 6 行、rssReadRecords 1 行（无级联），SQL 按 origin/record LIKE %18934% 清除 | rssArticles=0、rssReadRecords=0、rssStars=0 |
+| 分组 | 面板内删除测试分组「QA数量分组」 | book_groups=5 伴生（order -30..-26），books.group=0 |
+| 预下载缓存 | D2 阅读触发「预下载 10 章」写入 cached_chapters 2 行（book/1.html），SQL 清除 | cached_chapters=0 |
+| 搜索历史 | 搜索页「清空」删除关键词 QA | search_keywords=0、searchBooks=0 |
+| Web 书源访问令牌 | 其他设置令牌框清空保存（UI 恢复「未配置」文案）；保存后 caches 留有 key=config:jsSourceApiToken 空值行（length=0），SQL 删除该行 | caches=3（threadCount=16/recordHttpLog=false/webService=true），与基线一致 |
+| Web 服务 | B 组期间经「我的 → Web 服务」启动；D 组强停后再开已回到 stopped；终态确认设备 1122/1123 无监听 | /proc/net/tcp* 无 0462/0463 端口；「启动应用时打开Web服务」开关未动（false） |
+| 端口转发 | adb reverse --remove tcp:18931 / tcp:18934 | reverse --list 为空 |
+| 后台服务 | TaskStop 主站 18931（exec_7b9296c9…）与 RSS 站 18934（exec_19cbd338…） | 均已停止；仓库内 scripts/booksource_test_site 无文件改动（git status 干净） |
+| 临时文件 | 删除 qa_helper/qa_rss_server.py、qa_ws_client.py、b1.xml 与 /sdcard/b1.xml | 历史批次文件未动 |
+| 终态冷启动 | force-stop 后重开：书架空态正常、无「上次运行发生崩溃」提示、logcat crash 缓冲区 0 条 legado 记录 | PASS |
+
+未清除应用数据、未卸载应用；本批无 commit、无 push。

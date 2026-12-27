@@ -1,0 +1,55 @@
+A 组 · RSS 请求的网页脚本可以使用 RSS 源相关的变量 —— A1/A2/A3 全 PASS，缺陷 0
+==================================================================================
+
+素材（仓库外，qa_helper/qa_rss_server.py，端口 18934，adb reverse 映射）：
+- /rss/feed.xml：RSS 2.0，channel「QA RSS 测试订阅」，3 篇文章（文章一/二/三）；
+  文章一的 <link> 尾部带地址选项 {"bodyJs":"result.replace('正文一', '正文加工:' + source.sourceName + '@' + source.sourceUrl)"}
+- /rss/article1.html：div.content 内「正文一 这是文章一的正文段落…」
+- /rss/sources.json：RSS 源 S1「QA-RSS-脚本源」
+  sortUrl = QA脚本分类::http://127.0.0.1:18934/rss/feed.xml,{"bodyJs":"result.replace('文章一', source.sourceName + ' | ' + source.sourceUrl)"}
+  ruleContent = .content
+- /rss/sources_plain.json：RSS 源 S2「QA-RSS-原始源」，sourceUrl 与 S1 相同，不配置 sortUrl/bodyJs
+- 地址选项写法与脚本变量依据：rust/legado-fetcher/src/rss/request.rs 注释与测试
+  （fetch_list_body_js_sees_rss_source_variables 等）：sortUrl/正文地址尾部
+  `,{"bodyJs":"…"}`，脚本可用 source.sourceName/source.sourceUrl/源方法、
+  result（返回内容）、infoMap（null）、jsLib；返回值即处理后内容。
+
+A1 带脚本 RSS 源刷新订阅 —— PASS
+--------------------------------
+订阅源管理 → 网络导入 /rss/sources.json → 确认导入 S1（DB rssSources：
+sortUrl 原样入库）。订阅页打开「QA-RSS-脚本源」→ 自动刷新列表：
+第一篇文章标题显示为
+  「QA-RSS-脚本源 | http://127.0.0.1:18934/rss/feed.xml」
+（= source.sourceName + ' | ' + source.sourceUrl，即脚本读到了 RSS 源变量并
+修改了返回内容；文章二/三标题保持原始）。分类页签显示 sortUrl 的分类名
+「QA脚本分类」。
+截图：02_A1_script_source_list.png
+
+A2 不带脚本的同地址 RSS 源 —— PASS
+--------------------------------
+rssSources 主键为 sourceUrl（schema.rs），同地址两源无法共存（导入确认页会
+标记「存在」并排除），故按任务顺序：验证完 S1 后经管理页删除 S1，再网络导入
+S2（sourceUrl 与 S1 完全相同，无 sortUrl/bodyJs）。打开「QA-RSS-原始源」：
+文章列表标题为原始内容「文章一/文章二/文章三」，3 篇订阅正常。
+截图：04_A2_plain_source_list.png
+
+A3 正文地址脚本 —— PASS（素材已构造，完成验证）
+--------------------------------------------
+文章一的 <link> 尾部配置了 bodyJs 地址选项（见上）。首次打开文章详情时正文
+未抓取——排查为 App 设计行为：详情页仅在 description 为空且源配置 ruleContent
+时才经 rssFetchContent 抓正文（flutter_legado/lib/src/screens/
+rss_article_detail_screen.dart:291-295，对齐原版 ReadRssViewModel.loadContent；
+rust/legado-fetcher/src/rss/content.rs 同口径）。素材首版 feed 带 description，
+故不触发抓取；将 feed 的文章 description 置空后刷新订阅、重开文章一：
+正文显示
+  「正文加工:QA-RSS-脚本源@http://127.0.0.1:18934/rss/feed.xml 这是文章一的正文段落，用于 A3 正文地址脚本验证。」
+即「正文一」被正文地址的 bodyJs 脚本替换，脚本读到 source.sourceName 与
+source.sourceUrl；站点日志记录 GET /rss/article1.html（选项已被消费，请求行
+不带选项后缀）。
+截图：03_A3_article_body_script.png
+
+备注（非缺陷）：
+- 正文地址选项生效前提是 description 为空 + ruleContent 非空（对齐原版），
+  首版素材带 description 导致首次未抓正文，调整素材后验证通过。
+- 站点日志（qa_rss_server.py stdout）：feed.xml/sources.json/article1.html
+  请求均 200。

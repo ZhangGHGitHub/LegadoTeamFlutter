@@ -1,0 +1,6 @@
+[2.0.534 安装冒烟] 2026-12-27 17:27:12
+APK: flutter_legado/build/app/outputs/flutter-apk/app-debug.apk (flutter build apk --debug, EXIT=0)
+    versionCode=535 minSdk=24 targetSdk=36
+    versionName=2.0.534
+启动: monkey LAUNCHER, topResumedActivity=io.legado.flutter_legado/.MainActivity, visible=true
+logcat -b crash: 空（无崩溃）
