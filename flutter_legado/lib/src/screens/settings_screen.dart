@@ -17,6 +17,7 @@ import '../utils/error_message.dart';
 import '../services/auto_task_scheduler.dart';
 import '../services/web_keep_alive_service.dart';
 import '../services/web_service_address_resolver.dart';
+import '../services/web_service_auto_start.dart';
 import '../services/web_service_foreground_service.dart';
 import '../services/web_service_wake_lock_service.dart';
 import '../providers/providers.dart';
@@ -123,6 +124,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   /// （对齐原版：原版无开机/启动自拉起，见调研报告 §二.4）：App 进程重启后
   /// 进程内 Rust server 并不存在，此处也**不**自动 `startServer`、**不**启动
   /// 后台保活（没有服务可保；保活生命周期严格绑定 startServer 成功）。
+  ///
+  /// [D5 Web 服务自启 | 2026-12-27] 冷启动自启已由 main.dart 启动步骤 5g
+  /// 接线（`autoStartWebServiceOnStartup`，按偏好 `webServiceAutoStart`
+  /// 决定是否走 [startWebServiceHeadless]）；本页初始化仍只做镜像对账，
+  /// **不**重复自动 `startServer`（避免双路径竞态）。
   Future<void> _initServiceStates() async {
     final api = ref.read(bookApiProvider);
     try {
@@ -309,21 +315,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     }
   }
 
-  /// 批9b-6c 审查回修 P2：启动后校验失败的回滚（best-effort，逐项容错）
-  ///
-  /// 顺序：撤前台服务 → 释放唤醒锁 → 停 Rust server。停 server 失败只记
-  /// 日志——回滚本身已在错误路径，不能让二次失败覆盖对用户的原始提示。
-  Future<void> _rollbackWebStart(Future<void> Function() stopServer) async {
-    await WebServiceForegroundService.instance.stop();
-    await WebServiceWakeLockService.instance.onServiceStopped();
-    try {
-      await stopServer();
-    } catch (e) {
-      debugPrint('Web 服务启动回滚停服失败（忽略）：$e');
-    }
-  }
-
   /// Web 服务开关（对标原版 pref_main SwitchPreference）
+  ///
+  /// [D5 Web 服务自启 | 2026-12-27] 开启分支的启动序列已抽取为
+  /// `startWebServiceHeadless`（web_service_auto_start.dart），与冷启动自启
+  /// 共用同一实现；本页保留 busy 态、SnackBar 提示与开关/状态落定等 UI 职责。
   ///
   /// [iOS Web 服务后台保活 | 2026-10-07 用户批准方案 C+A] iOS 无前台服务，
   /// 平台等价物是 `UIBackgroundModes: audio` + 近静音音频会话（对应原版
@@ -358,76 +354,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final api = ref.read(bookApiProvider);
     try {
       if (v) {
-        // 启动端口取用户配置（PrefKeys.webPort），越界按 1122 兜底
-        final port = await _readWebPort();
-        // 批9b-6：启动前读唤醒锁偏好；运行中切换由其他设置页负责
-        final keepAwake = await ref
-            .read(settingsProvider)
-            .getBoolPref(PrefKeys.webServiceWakeLock, defaultValue: false);
-        // 批9b-6c 审查回修 P2：先取通知权限（可能弹框）再启动 server/FGS。
-        // 若放在 startServer 之后，权限框 pending 期间 server 已运行却没有
-        // FGS/唤醒锁，锁屏后 LAN 会短暂不可达；先拿结果再启动，拒绝也继续。
-        final notificationGranted = await WebServiceForegroundService.instance
-            .ensureNotificationPermission();
-        await api.startServer(port: port);
-        // 批9b-6c：服务启动成功即起前台服务（与唤醒锁偏好解耦；非 Android no-op）。
-        // 失败仅静默记日志，由原生按「仅前台可用」降级，不阻断开关。
-        await WebServiceForegroundService.instance.start();
-        // 服务已启动：Android 按偏好持唤醒锁（非 Android 内部不触平台通道）
-        await WebServiceWakeLockService.instance.onServiceStarted(
-          keepAwake: keepAwake,
+        // [D5 Web 服务自启 | 2026-12-27] 启动序列抽取为 startWebServiceHeadless
+        //（web_service_auto_start.dart，与冷启动自启共用同一实现）：端口读取
+        //（越界回落 1122）→ 通知权限（批9b-6c 审查回修 P2：先权限后启动）→
+        // startServer → 前台服务 → 唤醒锁 → 状态校验（失败已在序列内回滚：
+        // 撤 FGS/释放锁/best-effort 停 server，不留孤儿态）→ iOS 保活 →
+        // webService 镜像写入。本页只负责 UI 反馈（提示/开关状态落定）。
+        final outcome = await startWebServiceHeadless(
+          api: api,
+          settings: ref.read(settingsProvider),
         );
-        final String status;
-        try {
-          status = await api.getServerStatus();
-        } catch (e) {
-          // 批9b-6 边界回修：启动后状态查询失败 → 回滚释放唤醒锁并提示，
-          // 不留在「已 acquire 但状态未知」
-          // 批9b-6c 审查回修：回滚同时停前台服务并 best-effort 停 server，
-          // 不留下「server 在跑、开关却是关」的孤儿态
-          await _rollbackWebStart(api.stopServer);
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                AppStrings.webServiceStartUnknown(errorMessage(e)),
+        switch (outcome) {
+          case WebServiceStartSuccess(
+            :final status,
+            :final notificationGranted,
+            :final keepAliveUnavailable,
+          ):
+            if (!mounted) return;
+            // [M1 复核 P1-3 | 2026-11-03] 先落定开关/状态（并结束 busy spinner），
+            // 地址解析改为异步刷新：网卡枚举慢或永不完成时，开关已开启、
+            // 无 spinner，仅操作按钮晚到，不把「启动成功」表现成卡住/未开启。
+            setState(() {
+              _webService = true;
+              _webServiceStatus = status;
+              _webServiceAddress = '';
+              _webKeepAliveUnavailable = keepAliveUnavailable;
+              _webNotificationDegraded = !notificationGranted;
+            });
+            unawaited(_refreshWebAddress(status));
+            if (!notificationGranted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(AppStrings.webServiceNotifyMissing)),
+              );
+            }
+          case WebServiceStartStatusUnknown(:final error):
+            // 批9b-6 边界回修：启动后状态查询失败（序列内已回滚）→ 提示，
+            // 不留在「已 acquire 但状态未知」
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  AppStrings.webServiceStartUnknown(errorMessage(error)),
+                ),
               ),
-            ),
-          );
-          return;
-        }
-        if (!_isServerRunning(status)) {
-          // 批9b-6 审查回修：启动「假成功」（状态仍 stopped）时回滚唤醒锁，
-          // 不把开关置为开，也不接保活/写 webService=true
-          // 批9b-6c 审查回修：同时停前台服务并 best-effort 停 server
-          await _rollbackWebStart(api.stopServer);
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(AppStrings.webServiceStartBadStatus(status)),
-            ),
-          );
-          return;
-        }
-        // 服务成功即接保活（iOS 专用；其它平台 no-op）
-        final keepAlive = await WebKeepAliveService.instance.start();
-        await api.setConfig('webService', 'true');
-        if (!mounted) return;
-        // [M1 复核 P1-3 | 2026-11-03] 先落定开关/状态（并结束 busy spinner），
-        // 地址解析改为异步刷新：网卡枚举慢或永不完成时，开关已开启、
-        // 无 spinner，仅操作按钮晚到，不把「启动成功」表现成卡住/未开启。
-        setState(() {
-          _webService = true;
-          _webServiceStatus = status;
-          _webServiceAddress = '';
-          _webKeepAliveUnavailable = keepAlive == WebKeepAliveStatus.failed;
-          _webNotificationDegraded = !notificationGranted;
-        });
-        unawaited(_refreshWebAddress(status));
-        if (!notificationGranted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(AppStrings.webServiceNotifyMissing)),
-          );
+            );
+          case WebServiceStartBadStatus(:final status):
+            // 批9b-6 审查回修：启动「假成功」（状态仍 stopped；序列内已回滚、
+            // 未写镜像）→ 不把开关置为开
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(AppStrings.webServiceStartBadStatus(status)),
+              ),
+            );
         }
       } else {
         try {

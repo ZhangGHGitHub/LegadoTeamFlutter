@@ -783,6 +783,18 @@ class PrefKeys {
   /// Web 服务端口（默认 1122，1024~60000）
   static const webPort = 'webPort';
 
+  /// 启动应用时打开 Web 服务（默认 false；键名逐字对齐参考版
+  /// `PreferKey.webServiceAutoStart`）
+  ///
+  /// 开启后冷启动自动启动 Web 服务（[main] 启动步骤 5g，复用与「我的」页
+  /// 手动开关相同的无头启动序列，见 `web_service_auto_start.dart`）；
+  /// 后台恢复（暖启动）不自动启动。切换本开关只写设置，不即时启停服务
+  /// （对齐参考版 `OtherConfigViewModel.WebServiceAutoStartChanged`）。
+  /// 随备份 `appPrefs` 往返——参考版 `BackupConfig.alwaysIgnoredPreferenceKeys`
+  /// 未收录本键（同组仅 `webServiceWakeLock` 被排除），故本键**刻意不加入**
+  /// [RestoreIgnorePrefs] 的任何忽略清单。
+  static const webServiceAutoStart = 'webServiceAutoStart';
+
   /// 更新/搜索/下载线程数（默认 16，UI 1~256；批9b-2）
   ///
   /// SharedPreferences 为 UI 真源，保存与启动/恢复时同步 Rust caches

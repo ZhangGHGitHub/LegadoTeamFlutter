@@ -18,6 +18,7 @@ import 'src/services/replace_default_sync.dart';
 import 'src/services/rust_api.dart';
 import 'src/services/server_service.dart';
 import 'src/services/settings_service.dart';
+import 'src/services/web_service_auto_start.dart';
 import 'src/utils/book_open_utils.dart';
 import 'src/utils/image_paint_utils.dart';
 
@@ -132,6 +133,16 @@ void main() {
     sw = Stopwatch()..start();
     await syncReplaceEnableDefaultOnStartup(startupApi, useMock: useMock);
     debugPrint('[启动] 替换净化默认开关同步耗时：${sw.elapsedMilliseconds}ms');
+
+    // 5g. Web 服务自启（D5，对齐参考版 `MainActivity.onCreate` 「智能自启」，
+    // MainActivity.kt:391-397）：「其他设置 → 启动应用时打开Web服务」开关
+    // （PrefKeys.webServiceAutoStart，默认关）开启时，冷启动自动启动 Web 服务
+    // ——复用与「我的」页手动开关完全相同的无头启动序列（通知权限/前台服务/
+    // 唤醒锁/iOS 保活/webService 镜像写入，见 web_service_auto_start.dart）。
+    // 仅冷启动触发；后台恢复（onResume 对账）不自启。fire-and-forget（同 5c
+    // 口径）：不 await、不延迟首帧，也避免通知权限框挂起阻塞 runApp；
+    // USE_MOCK（模拟实现模式）跳过；任何失败静默只记日志，不影响应用正常启动。
+    unawaited(autoStartWebServiceOnStartup(startupApi, useMock: useMock));
 
     // 6. 冷启动始终经闪屏路由（对齐 WelcomeActivity；时长 0 则立即进主页）
     const initialRoute = AppRoutes.welcome;

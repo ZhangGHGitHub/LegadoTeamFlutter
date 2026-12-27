@@ -93,6 +93,10 @@ class _OtherSettingsScreenState extends ConsumerState<OtherSettingsScreen> {
   bool _showMangaUi = true;
   String _jsSourceApiToken = '';
   int _webPort = 1122;
+
+  /// [D5 Web 服务自启 | 2026-12-27] 「启动应用时打开Web服务」开关
+  /// （参考版 `webServiceAutoStart`，默认关）：只写偏好，冷启动生效
+  bool _webServiceAutoStart = false;
   int _threadCount = 16;
   bool _processText = true;
 
@@ -177,6 +181,11 @@ class _OtherSettingsScreenState extends ConsumerState<OtherSettingsScreen> {
     _showMangaUi =
         await s.getBoolPref(PrefKeys.showMangaUi, defaultValue: true);
     _webPort = await s.getIntPref(PrefKeys.webPort, defaultValue: 1122);
+    // [D5] 「启动应用时打开Web服务」（默认关；随备份 appPrefs 往返）
+    _webServiceAutoStart = await s.getBoolPref(
+      PrefKeys.webServiceAutoStart,
+      defaultValue: false,
+    );
     // 批9b-2 审查回修：缺省 16（对齐参考版）；存量 >256 仅夹逼显示（见下）
     final rawThreadCount =
         await s.getIntPref(PrefKeys.threadCount, defaultValue: 16);
@@ -522,6 +531,24 @@ class _OtherSettingsScreenState extends ConsumerState<OtherSettingsScreen> {
                 title: AppStrings.webPortLabel,
                 subtitle: AppStrings.currentPort(_webPort),
                 onTap: _showWebPortDialog,
+              ),
+              // [D5 Web 服务自启 | 2026-12-27] 「启动应用时打开Web服务」
+              // （对齐参考版 `OtherConfigScreen.kt:78-82` web_service_auto_start
+              // 开关：仅标题、无副题）。切换只写设置（对齐参考版
+              // `OtherConfigViewModel.WebServiceAutoStartChanged`：不即时启停
+              // Web 服务），下次冷启动生效（main.dart 启动步骤 5g）；
+              // 「我的」页手动开关与本开关相互独立（我方无通知停止入口，
+              // 参考版「我的」页开关停止同样不清自启标志）。
+              SettingSwitchRow(
+                title: AppStrings.webServiceAutoStartLabel,
+                value: _webServiceAutoStart,
+                onChanged: (v) {
+                  setState(() => _webServiceAutoStart = v);
+                  _settingsService.setBoolPref(
+                    PrefKeys.webServiceAutoStart,
+                    v,
+                  );
+                },
               ),
               IosListTile(
                 title: AppStrings.mcpPortLabel,
