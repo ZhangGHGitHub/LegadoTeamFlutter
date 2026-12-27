@@ -18,6 +18,7 @@ import '../routes.dart';
 import '../services/privacy_record_alias_store.dart';
 import '../utils/error_message.dart';
 import '../widgets/batch_progress_dialog.dart';
+import '../widgets/bookshelf/group_select_sheet.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/error_view.dart';
 import '../widgets/export_file_sheet.dart';
@@ -197,55 +198,26 @@ class _BookshelfManageScreenState extends ConsumerState<BookshelfManageScreen> {
     }
   }
 
+  /// [智能伴生分组 D3 | 2026-12-27]「移动到分组」改用与书架多选**同一个**
+  /// 分组选择面板（`widgets/bookshelf/group_select_sheet.dart`），替换原
+  /// 单选 SimpleDialog（旧实现未过滤分组列表，会把伴生分组 -20..-24 也列
+  /// 出来，选中即把负数编号写进 books.group）。
+  ///
+  /// 面板行为与书架多选一致：`groupId > 0` 过滤（伴生分组/合成组不入列，
+  /// 对齐参考版 BookshelfManageScreen.kt:216 `userGroups = groupList.filter
+  /// { it.groupId > 0 }`）+ 位掩码多选 + 面板内新建/编辑分组；确认后逐本
+  /// `setBookGroup(url, 掩码)`（替换语义），选中清空由 notifier `load()`
+  /// 承担（对齐参考版 onConfirm → MoveBooksToGroup + clearSelection，
+  /// BookshelfManageScreen.kt:974-993）；成功无提示、失败经 `state.error`
+  /// 整页错误视图提示（与本页删除/置顶等既有动作同口径）。
   Future<void> _showGroupPicker(BookshelfManageState state) async {
-    List<BookGroup> groups;
-    try {
-      groups = await ref.read(bookApiProvider).getBookGroups();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppStrings.loadGroupsFailed(errorMessage(e)))),
-        );
-      }
-      return;
-    }
-    if (!mounted || groups.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppStrings.noAvailableGroup)),
-        );
-      }
-      return;
-    }
-    if (!mounted) return;
-    final groupId = await showDialog<int>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        title: Text(AppStrings.moveToGroup),
-        children: [
-          for (final g in groups)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialogContext, g.groupId),
-              child: Text(
-                g.groupName.isEmpty ? AppStrings.unnamedGroup : g.groupName,
-              ),
-            ),
-        ],
-      ),
-    );
-    if (groupId != null && mounted) {
-      await _notifier.moveSelectedToGroup(groupId);
-      // [幽灵书修复 | 20261227] 分组归属已变化：同步刷新书架侧
-      await _refreshBookshelfNotifier();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(AppStrings.movedToGroup),
-            duration: const Duration(seconds: 1),
-          ),
-        );
-      }
-    }
+    // 对齐参考版/书架多选：选中为空点击无动作
+    if (state.selectedUrls.isEmpty) return;
+    final mask = await showGroupSelectSheet(context, ref);
+    if (mask == null || !mounted) return;
+    await _notifier.moveSelectedToGroup(mask);
+    // [幽灵书修复 | 20261227] 分组归属已变化：同步刷新书架侧
+    await _refreshBookshelfNotifier();
   }
 
   Future<void> _pinSelected() async {

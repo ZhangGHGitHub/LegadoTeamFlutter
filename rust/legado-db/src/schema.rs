@@ -114,7 +114,16 @@ use legado_core::{LegadoError, LegadoResult};
 ///   `enabled` INTEGER NOT NULL DEFAULT 1（仅 highlight_tag_rules）、
 ///   `"order"` INTEGER NOT NULL DEFAULT 0（SQLite 关键字列名加引号）。
 ///   Migration120To121 幂等建表，并纳入开库自愈 `repair_legacy_columns`。
-pub const SCHEMA_VERSION: u32 = 121;
+/// - v122：播种五条智能伴生分组行（智能伴生分组 D3，对齐参考版
+///   `AppDatabase.kt` onOpen 种子与 `BookGroup.kt:30-44` 常量）：
+///   `book_groups` 表插入 groupId -20..-24（在读/未读/已读/连载已读/
+///   完本已读）、`"order"` -30..-26、`show` 0（默认隐藏），仅插
+///   `groupId`/`groupName`/`"order"`/`show` 四列（其余列走表默认，
+///   `isPrivate` 0 = UI 禁设私密）。成员按阅读进度判定（参考版
+///   `BookDao.kt` 四条 SQL），不走 `books.group` 字段。无 DDL。
+///   Migration121To122 幂等播种（`INSERT OR IGNORE`，不覆盖用户
+///   改名/显隐/排序），并纳入开库自愈 `repair_legacy_columns`。
+pub const SCHEMA_VERSION: u32 = 122;
 
 /// 初始化全部 Schema（创建所有表）
 pub fn init_schema(conn: &Connection) -> LegadoResult<()> {

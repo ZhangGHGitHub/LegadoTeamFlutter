@@ -23,7 +23,64 @@ class BookGroupId {
   static const int netNone = -4; // 网络未分组
   static const int localNone = -5; // 本地未分组
   static const int video = -6; // 视频
+
+  // [智能伴生分组 D3 | 2026-12-27] 伴生分组（对齐参考版 BookGroup.kt:30-44
+  // 常量；行由 Rust 侧开库播种，见 legado-db companion_groups_v122）：
+  // 成员按阅读进度判定，不走 books.group 字段，UI 移入分组入口均过滤
+  // groupId > 0（负数编号永不写入书籍分组位掩码）。
+  static const int reading = -20; // 在读
+  static const int unread = -21; // 未读
+  static const int readFinished = -22; // 已读
+  static const int readFinishedUpdate = -23; // 连载已读
+  static const int readFinishedComplete = -24; // 完本已读
 }
+
+/// [智能伴生分组 D3 | 2026-12-27] 是否伴生分组 ID
+/// （在读/未读/已读/连载已读/完本已读，-20..-24）
+bool isCompanionGroupId(int groupId) => switch (groupId) {
+  BookGroupId.reading ||
+  BookGroupId.unread ||
+  BookGroupId.readFinished ||
+  BookGroupId.readFinishedUpdate ||
+  BookGroupId.readFinishedComplete =>
+    true,
+  _ => false,
+};
+
+/// [智能伴生分组 D3 | 2026-12-27] 伴生分组成员判定（纯函数）
+///
+/// 逐条对齐参考版 `BookDao.kt` 五条 SQL（flowUnread / flowReading /
+/// flowReadFinished / flowReadFinishedUpdate / flowReadFinishedComplete）：
+/// - 未读：`durChapterIndex = 0 AND durChapterPos = 0`
+///   （参考版未读**不要求** `totalChapterNum > 0`，勿收紧——调研报告 R4）；
+/// - 在读：`totalChapterNum > 0 AND durChapterIndex > 0
+///   AND durChapterIndex < totalChapterNum - 1`；
+/// - 已读：`totalChapterNum > 0 AND durChapterIndex >= totalChapterNum - 1`
+///   （恰在最后一章 = 已读，边界含等号）；
+/// - 连载已读：已读 且 `canUpdate`（连载中）；
+/// - 完本已读：已读 且 `!canUpdate`（已完结）。
+///
+/// [groupId] 非伴生分组 ID 时返回 false。
+bool companionGroupMatches(Book book, int groupId) => switch (groupId) {
+  BookGroupId.unread =>
+    book.durChapterIndex == 0 && book.durChapterPos == 0,
+  BookGroupId.reading =>
+    book.totalChapterNum > 0 &&
+        book.durChapterIndex > 0 &&
+        book.durChapterIndex < book.totalChapterNum - 1,
+  BookGroupId.readFinished =>
+    book.totalChapterNum > 0 &&
+        book.durChapterIndex >= book.totalChapterNum - 1,
+  BookGroupId.readFinishedUpdate =>
+    book.totalChapterNum > 0 &&
+        book.durChapterIndex >= book.totalChapterNum - 1 &&
+        book.canUpdate,
+  BookGroupId.readFinishedComplete =>
+    book.totalChapterNum > 0 &&
+        book.durChapterIndex >= book.totalChapterNum - 1 &&
+        !book.canUpdate,
+  _ => false,
+};
 
 /// 书架 UI 状态（immutable）
 ///
@@ -213,6 +270,23 @@ extension BookshelfStateGrouping on BookshelfState {
         return books
             .where(
               (b) => _isLocal(b) && b.group == 0 && !isBookInPrivateGroup(b),
+            )
+            .toList();
+      // [智能伴生分组 D3 | 2026-12-27] 伴生分组：成员按阅读进度判定
+      // （companionGroupMatches，逐条对齐参考版 BookDao.kt 五条 SQL），
+      // 不走 books.group；公开视图同口径剔除私密分组书（对齐参考版
+      // PUBLIC_BOOK_FILTER）。伴生组不可设私密（UI 禁），无「私密组
+      // 自己的 Tab 保留组内书」分支。
+      case BookGroupId.reading:
+      case BookGroupId.unread:
+      case BookGroupId.readFinished:
+      case BookGroupId.readFinishedUpdate:
+      case BookGroupId.readFinishedComplete:
+        return books
+            .where(
+              (b) =>
+                  companionGroupMatches(b, groupId) &&
+                  !isBookInPrivateGroup(b),
             )
             .toList();
       default:

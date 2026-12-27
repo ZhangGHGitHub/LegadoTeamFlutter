@@ -162,6 +162,12 @@ pub fn repair_legacy_columns(conn: &Connection) -> LegadoResult<()> {
     // 「user_version 已到 121 但缺表」场景（v121 迁移同用该函数）。
     super::tag_rules_v121::ensure_tag_rules_v121(conn)?;
 
+    // [智能伴生分组 D3 | 2026-12-27] 播种五条伴生分组行（幂等，函数内部
+    // 自检 book_groups 表存在）：兜住「新库首开」（本函数在 init_schema
+    // 之后的 ensure_schema_integrity 第二轮执行时补种）、「user_version
+    // 已到 122 但缺行」（手工构造的旧备份恢复等）场景（v122 迁移同用该函数）。
+    super::companion_groups_v122::ensure_companion_groups_v122(conn)?;
+
     Ok(())
 }
 

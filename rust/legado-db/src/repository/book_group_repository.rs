@@ -123,13 +123,19 @@ impl<'a> BookGroupRepository<'a> {
     /// 对齐参考版 `BookGroupDao.getByName`）
     ///
     /// 同名多行时取 `groupId` 升序首行（存量脏数据容错，正常唯一）。
+    ///
+    /// [伴生分组审查修正 | 20261227] 与参考版的有意差异：只匹配
+    /// `groupId > 0` 的行。伴生分组（-20..-24）成员按阅读进度判定、
+    /// 不走 `books.group` 位掩码，不得被按名解析为归组目标（否则调用方
+    /// 会把负数 OR 进书籍分组位）；与伴生分组重名时按未命中处理，由
+    /// 调用方新建正数编号分组。
     pub fn find_by_name(&self, name: &str) -> LegadoResult<Option<BookGroup>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT groupId, groupName, cover, \"order\", enableRefresh,
                         show, bookSort, onlyUpdateRead, isPrivate
-                 FROM book_groups WHERE groupName = ?1
+                 FROM book_groups WHERE groupName = ?1 AND groupId > 0
                  ORDER BY groupId ASC LIMIT 1",
             )
             .map_err(|e| LegadoError::Database(format!("准备查询失败: {e}")))?;
@@ -232,10 +238,17 @@ impl<'a> BookGroupRepository<'a> {
     /// 全部私密分组 ID（批9a，契约 §2.53 `getPrivateGroupIds`）
     ///
     /// 按 `groupId` 升序稳定输出。
+    ///
+    /// [伴生分组审查修正 | 20261227] 限定 `groupId > 0`：伴生分组
+    /// （-20..-24）成员按阅读进度判定、不走 `books.group` 位掩码，
+    /// 即使负数行被外部误置 `isPrivate=1`，也不进入私密分组列表。
     pub fn private_group_ids(&self) -> LegadoResult<Vec<i64>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT groupId FROM book_groups WHERE isPrivate = 1 ORDER BY groupId ASC")
+            .prepare(
+                "SELECT groupId FROM book_groups
+             WHERE isPrivate = 1 AND groupId > 0 ORDER BY groupId ASC",
+            )
             .map_err(|e| LegadoError::Database(format!("准备私密分组查询失败: {e}")))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, i64>(0))
@@ -331,9 +344,14 @@ mod tests {
         repo.insert(&make_group(2, "玄幻", 1)).unwrap();
 
         let all = repo.find_all().unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].group_name, "科幻");
-        assert_eq!(all[1].group_name, "玄幻");
+        // [智能伴生分组 D3 | v122] 开库播种 5 行伴生分组（order -30..-26，
+        // ORDER BY "order" 升序排在用户组之前）：5 伴生组 + 2 用户组
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[0].group_id, -20, "首行应为「在读」（order -30 最小）");
+        let user_groups: Vec<_> = all.iter().filter(|g| g.group_id > 0).collect();
+        assert_eq!(user_groups.len(), 2);
+        assert_eq!(user_groups[0].group_name, "科幻");
+        assert_eq!(user_groups[1].group_name, "玄幻");
     }
 
     #[test]
@@ -382,7 +400,8 @@ mod tests {
 
         assert!(repo.delete(1).unwrap());
         assert!(!repo.delete(1).unwrap());
-        assert_eq!(repo.count().unwrap(), 1);
+        // [智能伴生分组 D3 | v122] 基线含 5 行伴生分组：插入 2 - 删除 1 + 5 = 6
+        assert_eq!(repo.count().unwrap(), 6);
     }
 
     #[test]
@@ -406,12 +425,13 @@ mod tests {
     fn test_count() {
         let db = crate::init_in_memory_database().unwrap();
         let repo = BookGroupRepository::new(db.connection());
-        assert_eq!(repo.count().unwrap(), 0);
+        // [智能伴生分组 D3 | v122] 开库播种 5 行伴生分组 → 基线计数 5
+        assert_eq!(repo.count().unwrap(), 5);
         repo.insert(&make_group(1, "A", 0)).unwrap();
         repo.insert(&make_group(2, "B", 1)).unwrap();
-        assert_eq!(repo.count().unwrap(), 2);
+        assert_eq!(repo.count().unwrap(), 7);
         repo.delete(1).unwrap();
-        assert_eq!(repo.count().unwrap(), 1);
+        assert_eq!(repo.count().unwrap(), 6);
     }
 
     /// 恢复路径全列 upsert：主键冲突整行替换，全 8 列逐列读回
@@ -447,7 +467,8 @@ mod tests {
         let mut again = group.clone();
         again.group_name = "改后".to_string();
         repo.upsert(&again).unwrap();
-        assert_eq!(repo.count().unwrap(), 1);
+        // [智能伴生分组 D3 | v122] 5 行伴生分组 + 1 恢复分组
+        assert_eq!(repo.count().unwrap(), 6);
         assert_eq!(repo.find_by_id(42).unwrap().unwrap().group_name, "改后");
     }
 
@@ -470,6 +491,17 @@ mod tests {
         assert_eq!(repo.private_group_ids().unwrap(), vec![4]);
         assert!(!repo.find_by_id(1).unwrap().unwrap().is_private);
         assert!(repo.find_by_id(4).unwrap().unwrap().is_private);
+
+        // [伴生分组审查修正 | 20261227] 负数伴生分组不进入私密分组列表：
+        // 即使被误置 isPrivate=1（外部写入/脏数据），private_group_ids
+        // 的 groupId > 0 过滤也会排除（开库已播种五行伴生分组）
+        assert!(repo.set_private(-22, true).unwrap());
+        let ids = repo.private_group_ids().unwrap();
+        assert!(
+            !ids.contains(&-22),
+            "负数伴生分组不应进入私密分组列表: {ids:?}"
+        );
+        repo.set_private(-22, false).unwrap();
     }
 
     #[test]

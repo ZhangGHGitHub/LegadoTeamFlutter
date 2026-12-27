@@ -78,14 +78,17 @@ class BookshelfManageNotifier extends Notifier<BookshelfManageState> {
   }
 
   /// 将已勾选书籍移动到指定分组（成功后重新拉取列表）
-  Future<void> moveSelectedToGroup(int groupId) async {
+  ///
+  /// [groupMask] 为分组位掩码（GroupSelectSheet 多选叠加结果，恒为正数
+  /// 2^n 组合位；伴生分组 -20..-24 已被面板过滤、不会出现在此）。
+  Future<void> moveSelectedToGroup(int groupMask) async {
     final urls = state.selectedUrls.toList();
     if (urls.isEmpty) return;
     state = state.copyWith(isBusy: true, error: null);
     try {
       final api = ref.read(bookApiProvider);
       for (final url in urls) {
-        await api.setBookGroup(url, groupId);
+        await api.setBookGroup(url, groupMask);
       }
       state = state.copyWith(isBusy: false);
       await load();

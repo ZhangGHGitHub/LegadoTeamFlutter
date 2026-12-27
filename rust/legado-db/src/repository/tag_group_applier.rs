@@ -221,8 +221,14 @@ fn compile_rules(conn: &Connection, rules: &[TagGroupRule]) -> LegadoResult<Vec<
     Ok(out)
 }
 
-/// groupName → groupId：按名命中已有组，否则 `get_unused_id()` 建新组
-/// （组默认列对齐参考版 `BookGroup` 实体默认值）
+/// groupName → groupId：按名命中已有组（仅 `groupId > 0`），否则
+/// `get_unused_id()` 建新组（组默认列对齐参考版 `BookGroup` 实体默认值）
+///
+/// [伴生分组审查修正 | 20261227] 按名解析只匹配正数编号：伴生分组
+/// （-20..-24，「在读/未读/已读/连载已读/完本已读」）成员按阅读进度
+/// 判定、不走 `books.group` 位掩码。规则分组名若与伴生分组重名，命中
+/// 负数行按「没有找到分组」处理（新建正数编号组），否则负数会被 OR 进
+/// 书籍 `group`——负数不是合法组位，会污染所有自建分组判定。
 fn resolve_group_id(
     _conn: &Connection,
     group_repo: &BookGroupRepository<'_>,
@@ -233,8 +239,8 @@ fn resolve_group_id(
         return Ok(*id);
     }
     let id = match group_repo.find_by_name(name)? {
-        Some(group) => group.group_id,
-        None => {
+        Some(group) if group.group_id > 0 => group.group_id,
+        _ => {
             let new_id = group_repo.get_unused_id()?;
             group_repo.insert(&BookGroup {
                 group_id: new_id,
@@ -344,6 +350,66 @@ mod tests {
             1,
             "同名组应复用不重建"
         );
+    }
+
+    /// [伴生分组审查修正 | 20261227] 规则分组名与伴生分组重名（「已读」=
+    /// -22）：按「没有找到分组」处理、新建正数编号分组；书籍 `group`
+    /// 永不写入负数（伴生组成员按阅读进度判定、不走 books.group，
+    /// 负数会污染所有自建分组判定）；二次应用复用同名正数组不重建。
+    #[test]
+    fn test_rule_named_like_companion_group_never_writes_negative_id() {
+        let conn = setup();
+        // 播种五条伴生分组行（init_schema 本身不播种，对齐真实开库形态）
+        crate::migration::companion_groups_v122::ensure_companion_groups_v122(&conn).unwrap();
+        insert_book(&conn, "b1", "玄幻", "", 0);
+        insert_rule(&conn, "玄幻", "已读", 0);
+
+        let changed = apply_tag_group_rules_to_all(&conn).unwrap();
+        assert_eq!(changed, 1);
+        let group = book_group(&conn, "b1");
+        assert!(group > 0, "规则命中应 OR 入正数组位，实际: {group}");
+
+        // 新建了正数「已读」分组，且书命中该组
+        let new_gid: i64 = conn
+            .query_row(
+                "SELECT groupId FROM book_groups WHERE groupName = '已读' AND groupId > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(group, new_gid);
+        // 伴生分组种子行完好（名称未被改写、五行齐全）
+        let companion_name: String = conn
+            .query_row(
+                "SELECT groupName FROM book_groups WHERE groupId = -22",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(companion_name, "已读", "伴生分组行不应被规则解析改写");
+        let companion_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM book_groups WHERE groupId < 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(companion_count, 5);
+
+        // 二次应用：find_by_name 只匹配正数 → 复用同名正数组，不重建
+        assert_eq!(
+            apply_tag_group_rules_to_all(&conn).unwrap(),
+            0,
+            "二次应用无变化（组位已存在）"
+        );
+        let positive_named: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM book_groups WHERE groupName = '已读' AND groupId > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(positive_named, 1, "同名正数组应复用不重建");
     }
 
     #[test]

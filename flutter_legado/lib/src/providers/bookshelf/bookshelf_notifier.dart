@@ -148,7 +148,7 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
       final groups = await api.getBookGroups();
       final visible = groups.where((g) => g.show).toList()
         ..sort((a, b) => a.order.compareTo(b.order));
-      // 对标原版 upGroup：始终保证「全部」组存在并置顶；
+      // 对标原版 upGroup：始终保证「全部」组存在；
       // 无自定义分组时仅单一「全部」组（此时 UI 不显示 TabBar）
       // 合成组 order=-10 对齐原版种子（AppDatabase.kt:206-208），确保早于
       // 视频组（order=-5，AppDatabase.kt:241-244）与自定义组（order≥0）
@@ -158,7 +158,13 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
         order: -10,
       );
       final hasAll = visible.any((g) => g.groupId == BookGroupId.all);
-      final list = hasAll ? visible : [allGroup, ...visible];
+      // [智能伴生分组 D3 | 2026-12-27] 合成「全部」也参与 order 排序：
+      // 伴生分组 order=-30..-26 早于「全部」（-10），显示时排在「全部」
+      // 之前（对齐参考版 BookshelfViewModel.groupsFlow = flowShow()
+      // ORDER BY "order" ASC，参考版种子：在读 -30 < 全部 -10）。
+      // 无伴生组行时排序结果与原「全部置顶」写法一致（其余组 order≥-5）。
+      final list = (hasAll ? visible : [allGroup, ...visible])
+        ..sort((a, b) => a.order.compareTo(b.order));
       final lastIndex = await _settings.getBookshelfTabPosition();
       final nextIndex = lastIndex.clamp(0, list.length - 1);
       // P0-1：刷新后选中组变化（组被删除/重排）也要撤销旧组授权
@@ -512,21 +518,22 @@ class BookshelfNotifier extends Notifier<BookshelfState> {
   /// `BookshelfViewModel.moveBooksToGroup` → `replaceGroup` 替换语义）
   ///
   /// - 只处理「当前可见 ∩ 已选」（[visibleSelectedUrls]）；
-  /// - [groupId] 为分组位掩码（GroupSelectSheet 可多选叠加）或单个分组 ID，
-  ///   逐本 `BookApi.setBookGroup(url, groupId)`（与管理页同一写入口，
+  /// - [groupMask] 为分组位掩码（GroupSelectSheet 多选叠加结果，恒为
+  ///   正数 2^n 组合位；伴生分组 -20..-24 已被面板过滤、不会出现在此），
+  ///   逐本 `BookApi.setBookGroup(url, groupMask)`（与管理页同一写入口，
   ///   Rust 侧替换语义：直接写入传入值）；
   /// - 成功后重拉书籍列表并**清空选中但保持选择模式**（对齐参考版
   ///   onConfirm → MoveBooksToGroup + clearSelection，不退出编辑态）；
   /// - 失败也先重拉一次书籍列表再置 `state.error` 向上抛出（审查修复
   ///   2026-12-27：出错前逐本写入可能已部分落库，不重拉会让 UI 列表与
   ///   数据库不一致直到下一次刷新；选中集合保留，便于用户修正后重试）。
-  Future<void> moveSelectedToGroup(int groupId) async {
+  Future<void> moveSelectedToGroup(int groupMask) async {
     final urls = visibleSelectedUrls.toList();
     if (urls.isEmpty) return;
     final api = ref.read(bookApiProvider);
     try {
       for (final url in urls) {
-        await api.setBookGroup(url, groupId);
+        await api.setBookGroup(url, groupMask);
       }
       await _loadBooks();
       state = state.copyWith(selectedUrls: const <String>{});

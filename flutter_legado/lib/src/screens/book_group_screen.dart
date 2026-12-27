@@ -79,9 +79,24 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
   }
 
   /// 某分组内的书籍数量（2^n 位掩码 / 旧时间戳 exact 混合语义）
+  ///
+  /// [智能伴生分组 D3 | 2026-12-27] 伴生分组（-20..-24）不走 books.group，
+  /// 计数改按阅读进度成员判定（与书架页签 `booksInGroup` 同口径：
+  /// companionGroupMatches + 剔除私密分组书），否则恒显 0 本误导用户。
   int _bookCountOf(int groupId) {
-    final books = ref.read(bookshelfNotifierProvider).books;
-    return books.where((b) => bookBelongsToCustomGroup(b, groupId)).length;
+    final state = ref.read(bookshelfNotifierProvider);
+    if (isCompanionGroupId(groupId)) {
+      return state.books
+          .where(
+            (b) =>
+                companionGroupMatches(b, groupId) &&
+                !state.isBookInPrivateGroup(b),
+          )
+          .length;
+    }
+    return state.books
+        .where((b) => bookBelongsToCustomGroup(b, groupId))
+        .length;
   }
 
   List<BookGroup> get _sortedGroups {
@@ -314,6 +329,19 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
 
   Widget _buildGroupTile(BookGroup group, {required bool draggable}) {
     final count = _bookCountOf(group.groupId);
+    // [智能伴生分组 D3 | 2026-12-27] 伴生/系统组（groupId <= 0，当前库中
+    // 负数编号行即五个伴生分组）：
+    // - 禁「删除」：对齐参考版 GroupManageSheet.kt:131-146（删除按钮仅
+    //   groupId > 0 显示）；
+    // - 禁「分配书籍」：成员按阅读进度判定、不走 books.group，分配是
+    //   无意义操作（参考版管理页本就没有分配动作）；
+    // - 点按卡片改为「编辑」（改名）：对齐参考版卡片点击 = 编辑语义
+    //   （GroupManageSheet onClickEdit）；
+    // - 改名/显隐开关/拖拽排序照常可用（update_book_group /
+    //   bookGroupSetShow 对负数 id 同样生效）。
+    // 禁「设为私密」由 group_edit_dialog.dart 的 canSetPrivate（groupId > 0）
+    // 承担，对齐参考版 GroupEditSheet.kt:119。
+    final protectedGroup = group.groupId <= 0;
     final privacy = ref.watch(privacyNotifierProvider);
     // 与书架 locked 同口径：仅“已启用 + 有密码 + 开启进入分组验证”时隐藏
     final hideCount =
@@ -379,36 +407,49 @@ class _BookGroupScreenState extends ConsumerState<BookGroupScreen> {
             PopupMenuButton<String>(
               onSelected: (action) => _handleAction(action, group),
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'assign',
-                  child: Text(AppStrings.assignBooks),
-                ),
+                // [智能伴生分组 D3] 伴生/系统组隐藏「分配书籍」「删除」
+                if (!protectedGroup)
+                  PopupMenuItem(
+                    value: 'assign',
+                    child: Text(AppStrings.assignBooks),
+                  ),
                 PopupMenuItem(value: 'edit', child: Text(AppStrings.edit)),
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Text(
-                    AppStrings.delete,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+                if (!protectedGroup)
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      AppStrings.delete,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           ],
         ),
-        onTap: () => _assignBooks(group),
+        // [智能伴生分组 D3] 伴生/系统组点按 = 编辑（改名）；普通组保持
+        // 原有「分配书籍」点按语义
+        onTap: () =>
+            protectedGroup ? _showEditDialog(group: group) : _assignBooks(group),
       ),
     );
   }
 
   void _handleAction(String action, BookGroup group) {
+    // [伴生分组审查修正 | 20261227] 伴生/系统组（groupId <= 0）不执行
+    // 「分配书籍」「删除」：菜单已对其隐藏这两项，处理函数内再挡一道
+    // （防御纵深——伴生组成员按阅读进度判定、不走 books.group，分配是
+    // 无意义操作；删除对齐参考版 GroupManageSheet.kt:131-146 禁删语义）
+    final protectedGroup = group.groupId <= 0;
     switch (action) {
       case 'assign':
+        if (protectedGroup) return;
         _assignBooks(group);
       case 'edit':
         _showEditDialog(group: group);
       case 'delete':
+        if (protectedGroup) return;
         _deleteGroup(group);
     }
   }
