@@ -17,15 +17,22 @@
 // 为 null = 未设置，生效值继承日间（旧主题迁移语义：显示效果与单色时代
 // 完全一致，见 `ReaderThemeStyleApply.effectiveNightBackgroundColor`）。
 //
-// 背景图说明：参考版 Config 支持 `bgType=2` 背景图，我方阅读页当前没有
-// 背景图能力（仅有背景色），故 `bgImage` 字段仅做导入/导出透传占位，
-// 应用主题时忽略（本批登记为未做项）。后续实现背景图片/背景透明度时：
-// 图片按 [backgroundColor]/[nightBackgroundColor] 同款「日/夜成对」模式
-// 扩展（dayBgImage/nightBgImage + bgType/bgTypeNight，键名对齐参考版），
-// 透明度直接启用已预留的 [bgAlpha] 字段（0–100，默认 100，参考版
-// `ReadBookConfig.kt:548` 同语义），均无需推翻本结构。
+// 背景图说明（[背景图片/背景透明度 | 2026-12-27] 已实现）：参考版 Config
+// 的 `bgType`（0:颜色, 1:assets图片, 2其它图片）+ `bgStr`/`bgStrNight`
+// （颜色串或图片路径按 bgType 解释）+ `bgAlpha`（0–100）语义。我方把
+// 「颜色」与「图片」拆成独立字段：颜色仍走 [backgroundColor]/
+// [nightBackgroundColor]；图片走 [bgImage]（日，沿用既有 JSON 键，兼容
+// v2 透传占位文件）/ [nightBgImage]（夜）+ [bgType]/[bgTypeNight]
+// （0=颜色，2=文件图片；1=assets 为参考版语义保留，我方无 assets 图，
+// 解析不到文件时按纯色回落）。图片标识存**相对应用 Support 目录的可迁移
+// 标识**（`reader_backgrounds/<md5>.<ext>`，见
+// `services/reader_background_image_store.dart`），不存绝对路径。
+// [bgAlpha] 由预留转为启用（0–100，默认 100，只作用于图片层——参考版/
+// 上游 alpha 语义一致：纯色背景不受透明度影响）。旧格式文件缺新字段时
+// 按默认值回落（bgType=0 颜色模式），显示效果与迁移前完全一致。
 //
 // 编写：全栈工程师（批38） ｜ 2026-10-29
+// 背景图片/背景透明度扩展：全栈工程师 ｜ 2026-12-27
 import 'dart:convert';
 import 'dart:ui' show Brightness, Color;
 
@@ -37,7 +44,11 @@ import '../l10n/app_strings.dart';
 ///
 /// v2：新增夜间背景色/夜间文字色/深色状态栏图标（日夜成对）与背景透明度
 /// 预留字段；旧版本文件缺这些字段时按默认值回落（夜间色继承日间色）。
-const int kReaderThemeSchemaVersion = 2;
+/// v3：背景图片落地——新增 `bgType`/`bgTypeNight`（0=颜色, 2=文件图片）
+/// 与 `nightBgImage`（夜图片标识），`bgAlpha` 由预留转为启用；`bgImage`
+/// 键沿用（日图片标识）。旧版本文件缺这些字段时按默认值回落（颜色模式、
+/// 透明度 100），显示效果不变。
+const int kReaderThemeSchemaVersion = 3;
 
 /// 颜色编码为 `#AARRGGBB`（对齐参考版 Config 的 `#ffc0edc6` 形态）
 ///
@@ -105,6 +116,9 @@ class ReaderThemeStyle {
     this.textBold = 0,
     this.italic = false,
     this.bgImage = '',
+    this.bgType = 0,
+    this.nightBgImage = '',
+    this.bgTypeNight = 0,
     this.bgAlpha = 100,
     this.darkStatusIcon = true,
     this.darkStatusIconNight = false,
@@ -158,15 +172,32 @@ class ReaderThemeStyle {
   /// 正文斜体（参考版行内字体面板开关）
   final bool italic;
 
-  /// 背景图路径（预留：我方阅读页暂无背景图能力，仅导入/导出透传；
-  /// 后续背景图片能力按日/夜成对扩展，见文件头说明）
+  /// 日间背景图标识（参考版 `bgStr` 的图片形态语义；我方颜色与图片分
+  /// 字段存储——本字段只承载图片）。
+  ///
+  /// 取值为相对应用 Support 目录的可迁移标识
+  /// （`reader_backgrounds/<md5>.<ext>`，见
+  /// `services/reader_background_image_store.dart`）；空串 = 未设置。
+  /// 绝对路径原样透传兼容（参考版设备路径/旧备份），文件缺失时按
+  /// 「无图」回落纯色。
   final String bgImage;
+
+  /// 日间背景类型（参考版 `ReadBookConfig.bgType` 同取值域：
+  /// 0=颜色，1=assets 图片（参考版语义保留；我方无 assets 背景图，
+  /// 解析不到文件时按纯色回落），2=文件图片）；默认 0
+  final int bgType;
+
+  /// 夜间背景图标识（[bgImage] 的夜间对应，参考版 `bgStrNight` 图片
+  /// 形态语义；空串 = 未设置）
+  final String nightBgImage;
+
+  /// 夜间背景类型（参考版 `bgTypeNight` 同取值域；默认 0）
+  final int bgTypeNight;
 
   /// 背景透明度（0–100，默认 100；参考版 `bgAlpha` 同语义同取值域）。
   ///
-  /// 预留字段（背景透明度项未实现）：参考版/上游的 alpha 只作用于背景图
-  /// 层，我方暂无背景图能力，故本字段仅随主题保存/导出/导入往返，不参与
-  /// 渲染。
+  /// 只作用于背景图**图片层**（参考版 `readerBackgroundAlpha` / 上游
+  /// `upBgAlpha` 同语义：alpha 施加在图片层上，纯色背景不受影响）。
   final int bgAlpha;
 
   /// 日间状态栏图标是否深色（true = 深色图标配浅色背景；参考版
@@ -197,6 +228,9 @@ class ReaderThemeStyle {
       textBold: textBold.clamp(0, 2),
       italic: italic,
       bgImage: bgImage.trim(),
+      bgType: bgType,
+      nightBgImage: nightBgImage.trim(),
+      bgTypeNight: bgTypeNight,
       bgAlpha: bgAlpha.clamp(0, 100),
       darkStatusIcon: darkStatusIcon,
       darkStatusIconNight: darkStatusIconNight,
@@ -222,6 +256,9 @@ class ReaderThemeStyle {
     int? textBold,
     bool? italic,
     String? bgImage,
+    int? bgType,
+    String? nightBgImage,
+    int? bgTypeNight,
     int? bgAlpha,
     bool? darkStatusIcon,
     bool? darkStatusIconNight,
@@ -245,6 +282,9 @@ class ReaderThemeStyle {
       textBold: textBold ?? this.textBold,
       italic: italic ?? this.italic,
       bgImage: bgImage ?? this.bgImage,
+      bgType: bgType ?? this.bgType,
+      nightBgImage: nightBgImage ?? this.nightBgImage,
+      bgTypeNight: bgTypeNight ?? this.bgTypeNight,
       bgAlpha: bgAlpha ?? this.bgAlpha,
       darkStatusIcon: darkStatusIcon ?? this.darkStatusIcon,
       darkStatusIconNight: darkStatusIconNight ?? this.darkStatusIconNight,
@@ -276,6 +316,9 @@ class ReaderThemeStyle {
     'textBold': textBold,
     'italic': italic,
     'bgImage': bgImage,
+    'bgType': bgType,
+    'nightBgImage': nightBgImage,
+    'bgTypeNight': bgTypeNight,
     'bgAlpha': bgAlpha,
     'darkStatusIcon': darkStatusIcon,
     'darkStatusIconNight': darkStatusIconNight,
@@ -342,7 +385,12 @@ class ReaderThemeStyle {
       marginRight: readDouble('marginRight', 20.0),
       textBold: readInt('textBold', 0),
       italic: readBool('italic', false),
+      // 旧格式（v2 及更早）：bgType/nightBgImage 缺失 → 0/''（颜色模式，
+      // 显示效果与迁移前一致）
       bgImage: readString('bgImage', ''),
+      bgType: readInt('bgType', 0),
+      nightBgImage: readString('nightBgImage', ''),
+      bgTypeNight: readInt('bgTypeNight', 0),
       bgAlpha: readInt('bgAlpha', 100),
       darkStatusIcon: readBool('darkStatusIcon', true),
       darkStatusIconNight: readBool('darkStatusIconNight', false),
@@ -370,6 +418,9 @@ class ReaderThemeStyle {
         other.textBold == textBold &&
         other.italic == italic &&
         other.bgImage == bgImage &&
+        other.bgType == bgType &&
+        other.nightBgImage == nightBgImage &&
+        other.bgTypeNight == bgTypeNight &&
         other.bgAlpha == bgAlpha &&
         other.darkStatusIcon == darkStatusIcon &&
         other.darkStatusIconNight == darkStatusIconNight;
@@ -395,6 +446,9 @@ class ReaderThemeStyle {
     textBold,
     italic,
     bgImage,
+    bgType,
+    nightBgImage,
+    bgTypeNight,
     bgAlpha,
     darkStatusIcon,
     darkStatusIconNight,
@@ -419,6 +473,28 @@ extension ReaderThemeStyleApply on ReaderThemeStyle {
         ? effectiveNightBackgroundColor
         : backgroundColor,
   );
+
+  /// 当前日夜模式下的背景类型（参考版 `bgType`/`bgTypeNight` 语义：
+  /// 0=颜色，1=assets 图片，2=文件图片）
+  int bgTypeFor(Brightness brightness) =>
+      brightness == Brightness.dark ? bgTypeNight : bgType;
+
+  /// 当前日夜模式下的背景图标识（空串 = 未设置）
+  String bgImageFor(Brightness brightness) =>
+      brightness == Brightness.dark ? nightBgImage : bgImage;
+
+  /// 当前日夜模式下是否使用图片背景（参考版 `usesImageBackground =
+  /// backgroundType != 0`；我方额外要求图片标识非空——标识为空按纯色
+  /// 回落，不绘制空图片层）
+  bool usesImageBackgroundFor(Brightness brightness) =>
+      brightness == Brightness.dark
+      ? (bgTypeNight != 0 && nightBgImage.trim().isNotEmpty)
+      : (bgType != 0 && bgImage.trim().isNotEmpty);
+
+  /// 日或夜任一模式引用了背景图（导出/分享是否需要打包图片的判定）
+  bool get usesAnyBackgroundImage =>
+      (bgType != 0 && bgImage.trim().isNotEmpty) ||
+      (bgTypeNight != 0 && nightBgImage.trim().isNotEmpty);
 
   /// 当前日夜模式下状态栏图标是否深色（参考版 `curStatusIconDark` 语义：
   /// 日间 [darkStatusIcon] / 夜间 [darkStatusIconNight]）

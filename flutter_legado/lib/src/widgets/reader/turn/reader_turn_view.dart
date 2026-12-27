@@ -39,6 +39,7 @@ class ReaderTurnView extends StatefulWidget {
     this.onToggleBookmark,
     this.bookmarkHintTop = 0,
     this.selectionActive,
+    this.backgroundImageIdentity,
   });
 
   final PageTurnMode mode;
@@ -80,6 +81,12 @@ class ReaderTurnView extends StatefulWidget {
   /// 裸 Listener 不属于手势竞技场：选区手柄拖拽产生的原始指针移动会
   /// 同时到达本层。选区活跃时必须显式短路翻页/下滑书签判定。
   final ValueListenable<bool>? selectionActive;
+
+  /// [背景图片] 页内背景图身份（作用域解码出的 `ui.Image` 对象；null =
+  /// 无图）。快照烘焙了页内背景图像素：身份变化（增/删/换图/尺寸重解码）
+  /// 即作废重抓。透明度不入身份——拖动发生在面板开启期，下一次翻页
+  /// （pageIndex 变化）必重抓，避免逐 tick 重抓卡顿。
+  final Object? backgroundImageIdentity;
 
   @override
   State<ReaderTurnView> createState() => ReaderTurnViewState();
@@ -216,6 +223,8 @@ class ReaderTurnViewState extends State<ReaderTurnView>
         oldWidget.pageCount != widget.pageCount ||
         oldWidget.mode != widget.mode ||
         oldWidget.backPageColor != widget.backPageColor ||
+        // [背景图片] 页内背景图身份变化 → 快照位图作废重抓
+        !identical(oldWidget.backgroundImageIdentity, widget.backgroundImageIdentity) ||
         oldWidget.chapterNextPage != widget.chapterNextPage ||
         oldWidget.chapterPrevPage != widget.chapterPrevPage) {
       _scheduleWarmSnapshots();

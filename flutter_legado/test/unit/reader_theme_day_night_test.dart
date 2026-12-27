@@ -245,14 +245,16 @@ void main() {
       expect(decoded.single.style, themes.single.style);
     });
 
-    test('导出文件 schema 版本升到 2', () {
+    test('导出文件 schema 版本升到 3（背景图片落地）', () {
       const theme = ReaderTheme(
         id: 'x',
         name: 'X',
         style: ReaderThemeStyle(backgroundColor: 0xFFEEEEEE),
       );
       expect(theme.toJson()['schema'], kReaderThemeSchemaVersion);
-      expect(kReaderThemeSchemaVersion, 2);
+      // v3：新增 bgType/bgTypeNight/nightBgImage，bgAlpha 由预留转为启用
+      // （旧版本文件缺字段按默认值回落，显示不变——见常量文档）
+      expect(kReaderThemeSchemaVersion, 3);
     });
 
     test('备份忽略清单：阅读配置组登记主题背景通道键', () {

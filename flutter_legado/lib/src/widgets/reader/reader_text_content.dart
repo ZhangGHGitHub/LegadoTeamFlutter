@@ -13,6 +13,7 @@ import '../../screens/reader_config_panel.dart' show readerAdvConfigProvider;
 import '../../utils/reader_inline_image.dart';
 import '../../widgets/paragraph_layout_engine.dart';
 import 'highlight_span_builder.dart';
+import 'reader_background_image.dart';
 import 'reader_bookmark_badge.dart';
 import 'reader_inline_image_widget.dart';
 import 'reader_text_selection.dart';
@@ -99,6 +100,12 @@ class ReaderTypographicPage extends StatelessWidget {
   final ReaderImageRenderConfig imageConfig;
   final ReaderImageLayout? titleImageLayout;
 
+  /// [背景图片/背景透明度] 本页背景图绘制 spec（null = 无图，仅纯色渲染，
+  /// 与迁移前行为一致）。绘制次序：纯色底 → 背景图（整幅拉伸、透明度
+  /// 只作用于图片层）→ 文字；每页自绘保证翻页快照不透明（参考版
+  /// `drawPageBackgroundImage` 同语义）
+  final ReaderBackgroundImageSpec? backgroundImageSpec;
+
   const ReaderTypographicPage({
     super.key,
     required this.pageInfo,
@@ -133,6 +140,7 @@ class ReaderTypographicPage extends StatelessWidget {
     this.bookmarkBadgeSize = 10,
     this.imageConfig = const ReaderImageRenderConfig(),
     this.titleImageLayout,
+    this.backgroundImageSpec,
     this.onSelectionActiveChanged,
     this.selectionClearSignal,
     this.onSelectionPointerDown,
@@ -144,13 +152,25 @@ class ReaderTypographicPage extends StatelessWidget {
     // 分页结果尚未就绪时显示加载状态
     final info = pageInfo;
     if (info == null) {
-      return Center(
+      final hint = Center(
         child: Text(
           AppStrings.noContent,
           style: TextStyle(
             fontSize: fontSize,
             color: textColor.withValues(alpha: 0.5),
           ),
+        ),
+      );
+      // [背景图片] 空内容页同样自绘背景（分页模式下翻页视图的
+      // backPageColor 底不透明、固定层被其遮挡，须页内自绘）；无图保持
+      // 原结构（裸 Center）
+      final spec = backgroundImageSpec;
+      if (spec == null) return hint;
+      return Container(
+        color: backgroundColor,
+        child: CustomPaint(
+          painter: ReaderBackgroundImagePainter(spec),
+          child: hint,
         ),
       );
     }
@@ -167,140 +187,150 @@ class ReaderTypographicPage extends StatelessWidget {
       _ => TextAlign.start,
     };
 
-    final pageContent = Container(
-      color: backgroundColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showHeader)
-            ReaderPageTipBar(
-              padding: EdgeInsets.fromLTRB(
-                chrome.headerPaddingLeft,
-                chrome.headerPaddingTop,
-                chrome.headerPaddingRight,
-                chrome.headerPaddingBottom,
-              ),
-              leftTip: chrome.tipHeaderLeft,
-              middleTip: chrome.tipHeaderMiddle,
-              rightTip: chrome.tipHeaderRight,
-              tipContext: tipContext,
-              textColor: textColor,
-              showDivider: chrome.showHeaderLine,
-              dividerOnTop: false,
+    final pageColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeader)
+          ReaderPageTipBar(
+            padding: EdgeInsets.fromLTRB(
+              chrome.headerPaddingLeft,
+              chrome.headerPaddingTop,
+              chrome.headerPaddingRight,
+              chrome.headerPaddingBottom,
             ),
-          Expanded(
-            child: Padding(
-              padding: contentPadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showTitle)
-                    Padding(
-                      padding: EdgeInsets.only(
-                        top: chrome.titleTopSpacing.toDouble(),
-                        bottom: chrome.titleBottomSpacing.toDouble(),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Align(
-                            alignment: titleAlign == TextAlign.center
-                                ? Alignment.center
-                                : Alignment.centerLeft,
-                            child: Text(
-                              chapterTitle!,
-                              textAlign: titleAlign,
-                              style: TextStyle(
-                                fontSize: fontSize + chrome.titleSize,
-                                fontWeight: FontWeight.bold,
-                                color: textColor,
-                                // [C3 标题字体] 与测量侧同参（effectiveTitleFontFamily
-                                // 单源）；同时修复既有偏差：空=跟随正文字体，标题
-                                // 随自定义正文自定义字体生效 — full-stack-engineer
-                                fontFamily: effectiveTitleFontFamily(
-                                  chrome,
-                                  fontFamily,
-                                ),
+            leftTip: chrome.tipHeaderLeft,
+            middleTip: chrome.tipHeaderMiddle,
+            rightTip: chrome.tipHeaderRight,
+            tipContext: tipContext,
+            textColor: textColor,
+            showDivider: chrome.showHeaderLine,
+            dividerOnTop: false,
+          ),
+        Expanded(
+          child: Padding(
+            padding: contentPadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (showTitle)
+                  Padding(
+                    padding: EdgeInsets.only(
+                      top: chrome.titleTopSpacing.toDouble(),
+                      bottom: chrome.titleBottomSpacing.toDouble(),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: titleAlign == TextAlign.center
+                              ? Alignment.center
+                              : Alignment.centerLeft,
+                          child: Text(
+                            chapterTitle!,
+                            textAlign: titleAlign,
+                            style: TextStyle(
+                              fontSize: fontSize + chrome.titleSize,
+                              fontWeight: FontWeight.bold,
+                              color: textColor,
+                              // [C3 标题字体] 与测量侧同参（effectiveTitleFontFamily
+                              // 单源）；同时修复既有偏差：空=跟随正文字体，标题
+                              // 随自定义正文自定义字体生效 — full-stack-engineer
+                              fontFamily: effectiveTitleFontFamily(
+                                chrome,
+                                fontFamily,
                               ),
                             ),
                           ),
-                          // [批16] 章节标题图（`BookChapter.imgUrl`）：对齐上游
-                          // TextChapterLayout.kt:326-380，首屏标题下方展示；
-                          // 高度已由阅读页计入首页分页容量（同一布局单源）。
-                          if (titleImageLayout != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: ReaderImageLineWidget(
-                                layout: titleImageLayout!,
-                                config: imageConfig,
-                              ),
+                        ),
+                        // [批16] 章节标题图（`BookChapter.imgUrl`）：对齐上游
+                        // TextChapterLayout.kt:326-380，首屏标题下方展示；
+                        // 高度已由阅读页计入首页分页容量（同一布局单源）。
+                        if (titleImageLayout != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: ReaderImageLineWidget(
+                              layout: titleImageLayout!,
+                              config: imageConfig,
                             ),
-                        ],
-                      ),
-                    ),
-                  Expanded(
-                    child: ClipRect(
-                      // 防分页测量与渲染亚像素差导致的行溢出条纹
-                      child: ReaderTextContent(
-                        pageInfo: info,
-                        fontSize: fontSize,
-                        lineHeight: lineHeight,
-                        paragraphSpacing: paragraphSpacing,
-                        textColor: textColor,
-                        selectText: selectText,
-                        letterSpacing: letterSpacing,
-                        fontFamily: fontFamily,
-                        justify: justify,
-                        fontWeight: fontWeight,
-                        fontStyle: fontStyle,
-                        reviewCounts: reviewCounts,
-                        onReviewTap: onReviewTap,
-                        highlightMatches: highlightMatches,
-                        chapterIndex: chapterIndex,
-                        chapterTitle: chapterTitle,
-                        imageConfig: imageConfig,
-                        onSelectionActiveChanged: onSelectionActiveChanged,
-                        selectionClearSignal: selectionClearSignal,
-                        onSelectionPointerDown: onSelectionPointerDown,
-                        onSelectionStartRequested: onSelectionStartRequested,
-                      ),
+                          ),
+                      ],
                     ),
                   ),
-                  if (!showFooter)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Center(
-                        child: Text(
-                          _buildPageIndicator(),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: textColor.withValues(alpha: 0.4),
-                          ),
+                Expanded(
+                  child: ClipRect(
+                    // 防分页测量与渲染亚像素差导致的行溢出条纹
+                    child: ReaderTextContent(
+                      pageInfo: info,
+                      fontSize: fontSize,
+                      lineHeight: lineHeight,
+                      paragraphSpacing: paragraphSpacing,
+                      textColor: textColor,
+                      selectText: selectText,
+                      letterSpacing: letterSpacing,
+                      fontFamily: fontFamily,
+                      justify: justify,
+                      fontWeight: fontWeight,
+                      fontStyle: fontStyle,
+                      reviewCounts: reviewCounts,
+                      onReviewTap: onReviewTap,
+                      highlightMatches: highlightMatches,
+                      chapterIndex: chapterIndex,
+                      chapterTitle: chapterTitle,
+                      imageConfig: imageConfig,
+                      onSelectionActiveChanged: onSelectionActiveChanged,
+                      selectionClearSignal: selectionClearSignal,
+                      onSelectionPointerDown: onSelectionPointerDown,
+                      onSelectionStartRequested: onSelectionStartRequested,
+                    ),
+                  ),
+                ),
+                if (!showFooter)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Center(
+                      child: Text(
+                        _buildPageIndicator(),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: textColor.withValues(alpha: 0.4),
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
-          if (showFooter)
-            ReaderPageTipBar(
-              padding: EdgeInsets.fromLTRB(
-                chrome.footerPaddingLeft,
-                chrome.footerPaddingTop,
-                chrome.footerPaddingRight,
-                chrome.footerPaddingBottom,
-              ),
-              leftTip: chrome.tipFooterLeft,
-              middleTip: chrome.tipFooterMiddle,
-              rightTip: chrome.tipFooterRight,
-              tipContext: tipContext,
-              textColor: textColor,
-              showDivider: chrome.showFooterLine,
-              dividerOnTop: true,
+        ),
+        if (showFooter)
+          ReaderPageTipBar(
+            padding: EdgeInsets.fromLTRB(
+              chrome.footerPaddingLeft,
+              chrome.footerPaddingTop,
+              chrome.footerPaddingRight,
+              chrome.footerPaddingBottom,
             ),
-        ],
-      ),
+            leftTip: chrome.tipFooterLeft,
+            middleTip: chrome.tipFooterMiddle,
+            rightTip: chrome.tipFooterRight,
+            tipContext: tipContext,
+            textColor: textColor,
+            showDivider: chrome.showFooterLine,
+            dividerOnTop: true,
+          ),
+      ],
+    );
+    // [背景图片/背景透明度] 绘制次序：纯色底（Container color）→ 背景图
+    //（CustomPaint 的 painter 先于 child 绘制）→ 正文 Column；无图时
+    // Container 结构与迁移前完全一致（既有路径零影响）
+    final bgSpec = backgroundImageSpec;
+    final pageContent = Container(
+      color: backgroundColor,
+      child: bgSpec == null
+          ? pageColumn
+          : CustomPaint(
+              painter: ReaderBackgroundImagePainter(bgSpec),
+              child: pageColumn,
+            ),
     );
     // [批4d] 角标叠在整页内容上：顶部 = 页眉块高 + 正文 contentTop + 内缩
     // （path 自带顶部内缩，topInset 现为 0）；右侧 = 正文 right padding+6dp。

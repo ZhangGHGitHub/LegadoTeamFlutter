@@ -6,11 +6,14 @@
 //   `ReaderThemeScreen` 编排，调用既有 ReaderNotifier / ReaderAdvancedConfig
 //
 // 编写：全栈工程师（批38） ｜ 2026-10-29
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide Provider, ChangeNotifierProvider;
 
 import '../../models/reader_theme.dart';
+import '../../services/reader_background_image_store.dart';
 import '../../services/reader_theme_service.dart';
 
 /// 主题列表状态（不可变）
@@ -189,6 +192,29 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
         builtinOverrides: state.builtinOverrides,
       );
 
+  /// [背景图片] 当前主题库仍引用的背景图存储值（日/夜，去空）
+  Iterable<String> get _referencedBackgroundImages => <String>{
+    for (final theme in state.themes) ...<String>[
+      if (theme.style.bgImage.trim().isNotEmpty) theme.style.bgImage.trim(),
+      if (theme.style.nightBgImage.trim().isNotEmpty)
+        theme.style.nightBgImage.trim(),
+    ],
+  };
+
+  /// [背景图片] 主题库变更后回收孤儿图片（尽力而为：基目录不可得/删除失败
+  /// 均静默，不阻断主流程）。只扫自有目录 `reader_backgrounds/`，不触碰
+  /// 容器背景槽位（[ReaderBackgroundImageStore.cleanupOrphansSync]）。
+  Future<void> _cleanupBackgroundImages() async {
+    try {
+      await ReaderBackgroundImageStore.ensureWarm();
+      ReaderBackgroundImageStore.cleanupOrphansSync(
+        keep: _referencedBackgroundImages,
+      );
+    } catch (_) {
+      // 清理失败不影响主题库主流程
+    }
+  }
+
   /// 应用主题后记录当前 id
   Future<void> markCurrent(String id) async {
     await _ensureLoaded();
@@ -256,6 +282,12 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     final customs = state.customThemes;
     final index = customs.indexWhere((theme) => theme.id == id);
     if (index < 0) return false;
+    // [背景图片] 仅日/夜图片引用变化时回收孤儿（透明度/颜色滑条逐 tick
+    // 调用本方法，引用未变时跳过目录扫描）
+    final oldStyle = customs[index].style;
+    final imageRefsChanged =
+        oldStyle.bgImage != style.bgImage ||
+        oldStyle.nightBgImage != style.nightBgImage;
     _generation++;
     final updated = <ReaderTheme>[
       for (var i = 0; i < customs.length; i++)
@@ -263,6 +295,7 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
     ];
     state = state.copyWith(themes: _merged(updated));
     await _persist();
+    if (imageRefsChanged) unawaited(_cleanupBackgroundImages());
     return true;
   }
 
@@ -285,6 +318,8 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       currentId: currentRemoved ? '' : state.currentId,
     );
     await _persist();
+    // [背景图片] 被删主题独占的图片随之成为孤儿，回收
+    unawaited(_cleanupBackgroundImages());
     return targets.length;
   }
 
@@ -339,6 +374,8 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       loaded: true,
     );
     await _persist();
+    // [背景图片] 导入主题可能替换/新增图片引用，回收不再被引用的旧图
+    unawaited(_cleanupBackgroundImages());
     return imported;
   }
 
@@ -388,6 +425,8 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       loaded: true,
     );
     await _persist();
+    // [背景图片] 预设整份替换样式，日/夜图片引用可能变化，回收孤儿
+    unawaited(_cleanupBackgroundImages());
     for (final theme in state.themes) {
       if (theme.id == id) return theme;
     }
@@ -410,6 +449,8 @@ class ReaderThemeNotifier extends Notifier<ReaderThemeState> {
       builtinOverrides: const <String, ReaderTheme>{},
     );
     await _persist();
+    // [背景图片] 自建主题全部清空，其独占图片随之回收（内置主题无图）
+    unawaited(_cleanupBackgroundImages());
   }
 
   /// 设置网格列数（2..6，持久化）

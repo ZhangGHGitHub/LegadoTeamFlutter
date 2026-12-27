@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +34,8 @@ import '../../widgets/error_view.dart';
 import '../../widgets/loading_indicator.dart';
 import '../../widgets/paragraph_layout_engine.dart';
 import 'highlight_span_builder.dart';
+// [背景图片/背景透明度] 分页逐页背景图绘制（spec/painter）与作用域查询
+import 'reader_background_image.dart';
 import 'reader_bookmark_policy.dart';
 import 'reader_inline_image_widget.dart';
 import 'reader_page_chrome.dart';
@@ -205,6 +208,15 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   Widget? _prevChapterPreview;
   bool _preloadingNext = false;
   bool _preloadingPrev = false;
+
+  /// [背景图片] 当前预载预览页构建时固化的作用域背景图身份
+  ///
+  /// 预载页把当时的 ui.Image 保存在 `ReaderTypographicPage
+  /// .backgroundImageSpec` 中；换图/清除背景图时作用域会释放旧图，旧
+  /// 预载页若继续持有会在章边界翻页/快照时绘制已释放图片（调试断言、
+  /// 正式版显示错乱）。本字段记录预载页所用图，与作用域当前图不一致
+  /// 即作废重建（见 [_syncPreviewBackground]）。
+  ui.Image? _previewBgImageForPages;
 
   /// 最近一次分页参数（相邻章预载复用同参；翻页回调触发预载时也需读取）
   ParagraphConfig? _pagedConfig;
@@ -1299,10 +1311,80 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     _maybePreloadAdjacent(state, eager: true);
   }
 
+  // [背景图片/背景透明度] build 期捕获的背景图绘制输入：
+  // - [_bgImageForPages]：作用域解码结果（build 内查询注册依赖，图变化
+  //   同帧重建；分页/滚动/预览构建经该字段取图，避免在 buildPage 回调
+  //   （他元素 build 期）里注册跨元素依赖）
+  // - [_bgTopInsetForPages]：状态栏条带高度（与 [_contentViewport] 同源，
+  //   页图向上延伸条带与固定层全幅拉伸对齐，无缝隙）
+  ui.Image? _bgImageForPages;
+  double _bgTopInsetForPages = 0;
+
+  /// [背景图片] 单页背景绘制 spec（无图返回 null → 页仅纯色，与迁移前
+  /// 一致）。[spreadSide]：0=单页，-1=双页左半，+1=双页右半。
+  ReaderBackgroundImageSpec? _pageBackgroundSpec({
+    required ReaderState state,
+    required int spreadSide,
+  }) {
+    final image = _bgImageForPages;
+    if (image == null) return null;
+    return ReaderBackgroundImageSpec(
+      image: image,
+      alphaPercent: state.backgroundAlpha,
+      topInset: _bgTopInsetForPages,
+      spreadSide: spreadSide,
+    );
+  }
+
+  /// [背景图片] 背景图身份变化 → 作废相邻章预载页并重新预载
+  ///
+  /// 预载页把构建时的 `ui.Image` 固化在 `ReaderTypographicPage
+  /// .backgroundImageSpec` 中；换图/清图/尺寸重解码时作用域释放旧图
+  /// （post-frame dispose），旧预载页若继续持有会在章边界翻页与快照
+  /// 抓取时绘制已释放图片（调试断言 / 正式版显示错乱）。build 期比较
+  /// 作用域当前图与预载页所用图（同一对象即未变），不同则清空预载页并
+  /// 触发重新预载：旧预载页元素随本次重建移出组件树，旧图本帧末释放前
+  /// 已无引用；在途预载完成时按最新 [_bgImageForPages] 构建预览（不会
+  /// 回写旧图），无需打断在途协程。
+  ///
+  /// 仅比较图对象身份：纯色/透明度变化不触发（避免滑条拖动逐 tick 重建
+  /// 预览页）。
+  ///
+  /// 只重新加载**原本已有预载**的方向（原先只有下一章预载的不凭空补载
+  /// 上一章，反之亦然）；在途预载（_preloading* 为真）完成时会按最新图
+  /// 构建，不重复发起。
+  void _syncPreviewBackground(ReaderState state) {
+    if (identical(_previewBgImageForPages, _bgImageForPages)) return;
+    _previewBgImageForPages = _bgImageForPages;
+    final hadNext = _nextChapterPreview != null;
+    final hadPrev = _prevChapterPreview != null;
+    if (!hadNext && !hadPrev) return;
+    _nextChapterPreview = null;
+    _prevChapterPreview = null;
+    if (_paginatedPages.isEmpty || state.currentBook == null) return;
+    if (hadNext && state.hasNextChapter && !_preloadingNext) {
+      unawaited(_preloadAdjacent(state, 1));
+    }
+    if (hadPrev && state.hasPreviousChapter && !_preloadingPrev) {
+      unawaited(_preloadAdjacent(state, -1));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(readerNotifierProvider);
     final notifier = ref.read(readerNotifierProvider.notifier);
+    // [背景图片/背景透明度] build 期捕获作用域图 + 条带高度（见字段注释）
+    _bgImageForPages = ReaderBackgroundScopeData.maybeOf(context);
+    _bgTopInsetForPages = _bgImageForPages == null
+        ? 0
+        : readerContentStatusBarInset(
+            context,
+            hideStatusBar: widget.pageChrome.hideStatusBar,
+            readBodyToLh: widget.readBodyToLh,
+          );
+    // [背景图片] 图身份变化 → 相邻章预载页作废并重新预载
+    _syncPreviewBackground(state);
     // [批34] 订阅高亮规则修订号：规则页保存/删除后重建，并让文本匹配缓存失效
     ref.watch(highlightRulesRevisionProvider);
     // [批16 三审 P2-4] 切章即取消旧章测量（loading 冻结期 build 仍会执行，
@@ -2417,6 +2499,14 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
       lineHeight: state.lineHeight,
       paragraphSpacing: widget.paragraphSpacing,
       backgroundColor: state.backgroundColor,
+      // [背景图片] 章边界预览页与正文页同源绘制（双页形态为左半页）。
+      // 预载时固化 spec；背景图身份变化即整页作废重载（见
+      // [_syncPreviewBackground]，防持有已释放旧图）。颜色/透明度仍为
+      // 预载期取值（登记差异：下次预载时刷新，与既有固化色参数同口径）
+      backgroundImageSpec: _pageBackgroundSpec(
+        state: state,
+        spreadSide: _isDoublePage ? -1 : 0,
+      ),
       textColor: _resolveTextColor(state),
       letterSpacing: widget.letterSpacing * state.fontSize,
       fontFamily: _resolveReaderFontFamily(context),
@@ -2469,6 +2559,11 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
         pageIndex: screenIndex,
         pageCount: screenCount,
         backPageColor: state.backgroundColor,
+        // [背景图片] 快照身份：作用域图变化（增/删/换图/尺寸重解码）即
+        // 作废并重抓翻页快照（快照烘焙了页内背景图像素）。透明度不入
+        // 身份——拖动发生在面板开启期，下一次翻页（pageIndex 变化）必
+        // 重抓，避免逐 tick 重抓快照卡顿
+        backgroundImageIdentity: _bgImageForPages,
         // [R49 阶段C] 选区活跃 → 裸 Listener 短路翻页/书签
         // [R49 回修] 传门控而非裸选区值：正文按下清选区后，本次手势剩余
         // 位移仍不得翻页（锁存到 pointerUp/pointerCancel）。
@@ -2729,6 +2824,16 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
       lineHeight: state.lineHeight,
       paragraphSpacing: widget.paragraphSpacing,
       backgroundColor: state.backgroundColor,
+      // [背景图片/背景透明度] 本页自绘背景图（纯色之上、文字之下；每页
+      // 自绘保证翻页快照不透明）。双页排版整幅跨两页拉伸（左 -1/右 +1）
+      backgroundImageSpec: _pageBackgroundSpec(
+        state: state,
+        spreadSide: switch (doublePageSide) {
+          'left' => -1,
+          'right' => 1,
+          _ => 0,
+        },
+      ),
       // [UI-fix v2.0.4 | 2026-08-08] 文字色经自定义配色解析；字距/字体/
       // 对齐/字重透传到分页页渲染（与测量同参）— Qoder
       textColor: _resolveTextColor(state),

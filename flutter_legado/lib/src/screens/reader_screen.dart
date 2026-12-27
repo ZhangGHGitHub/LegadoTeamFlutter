@@ -31,6 +31,8 @@ import '../utils/app_route_observer.dart';
 import '../utils/book_open_utils.dart';
 import '../widgets/reader/read_aloud_bar.dart';
 import '../widgets/reader/auto_turn_panel.dart';
+// [背景图片/背景透明度] 背景图作用域 + 固定层（滚动/瞬态/状态栏条带兜底）
+import '../widgets/reader/reader_background_image.dart';
 import '../widgets/reader/reader_page_chrome.dart';
 import '../widgets/reader/reader_image_dominant_body.dart';
 import '../widgets/reader/reader_action_helpers.dart';
@@ -252,6 +254,27 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// 避免每次关闭弹窗都多一次 DB 读。
   bool _tocRouteOpen = false;
 
+  /// [深色状态栏图标] 本页之上是否存在**不透明页面级路由**
+  /// （由 [_onRouteStackChanged] 按 `opaquePageRouteObserver.routeStack`
+  /// 完整路由栈计算置位/复位）。
+  ///
+  /// 覆盖期间（目录页、搜索页等压栈，含从阅读页浮层中再打开的整页）
+  /// 暂时清空阅读主题的状态栏图标覆盖值，让上层页面使用应用全局状态栏
+  /// 样式（防浅色页面配浅色图标看不清）；返回本页时按当前主题恢复覆盖
+  /// （见 [_syncReaderStatusBarIcon]）。对话框/底部面板/弹出菜单等浮层
+  /// 不改变本标记（保持阅读主题值）。
+  bool _coveredByOtherRoute = false;
+
+  /// [深色状态栏图标] 全局覆盖值的持有者（最后设置它的阅读页 State）。
+  ///
+  /// 阅读页之上再打开阅读页、或新阅读页替换旧阅读页时，每个实例只在
+  /// 自己仍是持有者时才清除覆盖值（置回 null），避免新阅读页关闭/旧的
+  /// 被销毁时把仍在屏幕上的阅读页的设置清掉。
+  static Object? _statusBarOverrideOwner;
+
+  /// [深色状态栏图标] 本页所属的 ModalRoute（didChangeDependencies 捕获）
+  ModalRoute<void>? _pageRoute;
+
   // ===== [批1b-1 审查回修 P1-2] keepLight 屏幕超时定时器 =====
 
   /// 保持亮屏超时定时器（keepLight>0 档：到点清 flag 恢复系统息屏；
@@ -316,6 +339,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   @override
   void initState() {
     super.initState();
+    // [深色状态栏图标] 监听路由栈变化（不透明页面级路由覆盖/回归判定）
+    opaquePageRouteObserver.revision.addListener(_onRouteStackChanged);
     // [批9c] 提前取私密 Notifier（dispose 时不能再读 ref）
     _privacyNotifier = ref.read(privacyNotifierProvider.notifier);
     // [TTS P3 | 2026-11-11] 同理由：dispose 兜底停止朗读只使用该引用
@@ -366,6 +391,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // 时重读 DB 书籍快照。RouteObserver.subscribe 对同一路由幂等，重复
     // didChangeDependencies 不会重复登记。
     final route = ModalRoute.of(context);
+    _pageRoute = route;
     if (route != null) {
       appRouteObserver.subscribe(this, route);
     }
@@ -381,6 +407,69 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     });
   }
 
+  /// [深色状态栏图标] 设置覆盖值并登记本页为当前持有者
+  void _setReaderStatusBarOverride(bool dark) {
+    _statusBarOverrideOwner = this;
+    SystemBarService.readerStatusBarIconDark.value = dark;
+  }
+
+  /// [深色状态栏图标] 仅当当前覆盖值仍由本页持有时清除（置回 null）。
+  ///
+  /// 嵌套阅读页/替换阅读页场景：新阅读页关闭时其 dispose 不得清掉仍在
+  /// 屏幕上的旧阅读页设置的覆盖值；旧阅读页被替换销毁时同理不清新页的。
+  void _clearReaderStatusBarOverrideIfOwned() {
+    if (!identical(_statusBarOverrideOwner, this)) return;
+    _statusBarOverrideOwner = null;
+    SystemBarService.readerStatusBarIconDark.value = null;
+  }
+
+  /// [深色状态栏图标] 上层打开了不透明页面级路由（目录/搜索等）：清除
+  /// 本页的状态栏图标覆盖，让上层页面使用应用全局状态栏样式
+  void _onOpaqueRouteCovered() {
+    _coveredByOtherRoute = true;
+    _clearReaderStatusBarOverrideIfOwned();
+  }
+
+  /// [深色状态栏图标] 上层不透明页面级路由退出：按当前主题恢复本页覆盖
+  void _onOpaqueRouteRevealed() {
+    _coveredByOtherRoute = false;
+    _syncReaderStatusBarIcon();
+  }
+
+  /// [深色状态栏图标] 路由栈变化：按「本页之上是否存在不透明页面级路由」
+  /// 判定覆盖/恢复（`opaquePageRouteObserver.routeStack` 维护完整路由栈）。
+  ///
+  /// 相比 RouteAware 的直接 didPushNext：从阅读页的浮层（设置面板/对话框）
+  /// 中再打开一个不透明页面时，阅读页收不到通知——经完整路由栈仍可感知
+  /// 该整页并清除覆盖；仅浮层（非不透明 PageRoute）在栈顶时保持阅读主题值。
+  void _onRouteStackChanged() {
+    if (!mounted) return;
+    final route = _pageRoute;
+    if (route == null) return;
+    final routes = opaquePageRouteObserver.routeStack;
+    if (routes.isEmpty || !routes.contains(route)) return; // 未跟踪/本页已移除
+    if (_hasOpaquePageAbove) {
+      _onOpaqueRouteCovered();
+    } else {
+      _onOpaqueRouteRevealed();
+    }
+  }
+
+  /// [深色状态栏图标] 本页之上是否存在不透明页面级路由（或本页已不在路由
+  /// 栈内——被替换/移除）。路由栈未跟踪（宿主未注册观察器）时退回
+  /// `isCurrent` 判断。
+  bool get _hasOpaquePageAbove {
+    final route = _pageRoute;
+    if (route == null) return false;
+    final routes = opaquePageRouteObserver.routeStack;
+    if (routes.isEmpty) return !route.isCurrent;
+    final index = routes.indexOf(route);
+    if (index < 0) return true;
+    return routes
+        .skip(index + 1)
+        .any((r) => r is PageRoute<dynamic> && r.opaque);
+  }
+
   /// [深色状态栏图标] 按当前命名主题设置状态栏图标深浅（对齐参考版
   /// ReadBookController 生效路径：工具栏隐藏时用当前模式的
   /// `curStatusIconDark()`）
@@ -388,15 +477,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// 日取主题 `darkStatusIcon`、夜取 `darkStatusIconNight`（参考版
   /// ReadBookConfig 默认 日=true/夜=false）；未应用命名主题时按默认
   /// 日=深色图标/夜=浅色图标。经 [SystemBarService.readerStatusBarIconDark]
-  /// 覆盖由 SystemBarBinder 统一重应用，退出阅读页 dispose 置回 null
-  /// 恢复全局推算。
+  /// 覆盖由 SystemBarBinder 统一重应用，退出阅读页 dispose 仅清除自己
+  /// 设置的值（见 [_clearReaderStatusBarOverrideIfOwned]）。
+  ///
+  /// [深色状态栏图标] 本页之上有其它不透明页面级路由覆盖
+  /// （[_coveredByOtherRoute]）时不置覆盖值：上层页面使用应用全局状态栏
+  /// 样式；返回本页（[_onOpaqueRouteRevealed]）复位标记后再按当前主题恢复。
   void _syncReaderStatusBarIcon() {
     if (!mounted) return;
+    if (_coveredByOtherRoute) return;
+    // 本页之上存在不透明页面级路由、或本页已被替换/移除时不重设覆盖值：
+    // 防被替换/被覆盖的旧阅读页在重建回调里重新抢占所有权；仅浮层
+    // （对话框/底部面板）在上时仍可按当前主题设置（浮层不切换状态栏）
+    if (_hasOpaquePageAbove) return;
     final isNight = Theme.of(context).brightness == Brightness.dark;
     final brightness = isNight ? Brightness.dark : Brightness.light;
     final style = ref.read(readerThemeProvider).currentTheme?.style;
-    SystemBarService.readerStatusBarIconDark.value =
-        style?.statusIconDarkFor(brightness) ?? !isNight;
+    _setReaderStatusBarOverride(
+      style?.statusIconDarkFor(brightness) ?? !isNight,
+    );
   }
 
   @override
@@ -421,6 +520,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // [批31b P1-1] 注销路由观察（与 didChangeDependencies 配对，
     // 防销毁后回调泄漏）
     appRouteObserver.unsubscribe(this);
+    opaquePageRouteObserver.revision.removeListener(_onRouteStackChanged);
     _autoTimer?.cancel();
     // [审查 P2-1] 段评摘要失败退避定时器随页面销毁取消（防销毁后回调）
     _reviewRetryTimer?.cancel();
@@ -432,9 +532,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // 对标原版 ReadBookActivity 退出时 upSystemUiMode 还原）— Qoder
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(const []);
-    // [深色状态栏图标] 清除阅读页覆盖：SystemBarBinder 监听置回 null
-    // 即重应用全局推算的状态栏图标样式（防污染其它页面）
-    SystemBarService.readerStatusBarIconDark.value = null;
+    // [深色状态栏图标] 仅当覆盖值仍由本页持有（当前值是自己设置的那个）
+    // 才清回 null：嵌套阅读页/替换阅读页时不得清掉其它仍在显示的阅读页
+    // 的设置；SystemBarBinder 监听到置 null 即重应用全局推算样式
+    _clearReaderStatusBarOverrideIfOwned();
     // [批1b-1 审查回修 P1-2] 退出阅读器：取消超时定时器 + 清除保持亮屏
     // flag，恢复系统息屏策略（对齐参考版销毁路径
     // restoreActivityWindowState → keepScreenOn(originalKeepScreenOn)）—
@@ -525,6 +626,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // [批9b-5 回修] 路由被覆盖（目录/设置/听书页等）时注销耳机键处理器：
     // 不可见页面不再接收媒体键；didPopNext 恢复
     _headsetMediaButtonService?.detachActivityHandler(this);
+    // 注：[深色状态栏图标] 覆盖值切换不在此处理——本回调对对话框/底部
+    // 面板/弹出菜单等浮层同样触发；状态栏图标只在打开「不透明页面级
+    // 路由」时切换，见 [_onRouteStackChanged] / [_onOpaqueRouteCovered]。
   }
 
   /// [批31b P1-1] 目录页返回：重读 DB 书籍快照并同步 `currentBook`
@@ -544,6 +648,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     });
     // [批9b-5 回修] 上层路由退出 → 重新登记耳机键处理器
     _attachHeadsetHandler();
+    // 注：[深色状态栏图标] 覆盖值恢复见 [_onRouteStackChanged] /
+    // [_onOpaqueRouteRevealed]（按完整路由栈判定不透明页面级路由）。
     if (!_tocRouteOpen) return;
     _tocRouteOpen = false;
     unawaited(_refreshCurrentBookFromDb());
@@ -1457,6 +1563,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     },
               child: Stack(
                 children: [
+                  // [背景图片/背景透明度] 固定背景图层（Stack 最底、文字
+                  // 之下）：承载滚动模式、加载/错误/空内容态与状态栏条带
+                  // 的背景图；分页模式下由每页自绘背景图（保证翻页快照
+                  // 不透明），本层仍兜底条带与瞬态。参考版语义：背景由
+                  // 画布自己负责，根层纯色（Scaffold.backgroundColor）恒
+                  // 先行，图后到（无白屏闪烁）。
+                  if (state.backgroundImage.isNotEmpty)
+                    Positioned.fill(
+                      child: ReaderBackgroundFixedLayer(
+                        alphaPercent: state.backgroundAlpha,
+                      ),
+                    ),
                   if (imageDominant)
                     ReaderImageDominantBody(
                       content: state.chapterContent,
@@ -1659,7 +1777,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 child: body,
               );
             }
-            return body;
+            // [背景图片/背景透明度] 整页背景图作用域：按屏幕尺寸解码一次，
+            // 固定层与分页视图（经 ReaderBackgroundScopeData.maybeOf）共享
+            // 同一解码结果；路径为空时下游按纯色渲染（与迁移前一致）。
+            return ReaderBackgroundImageScope(
+              path: state.backgroundImage,
+              child: body,
+            );
           },
         ),
       ),

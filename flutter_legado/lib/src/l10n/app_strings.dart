@@ -7202,4 +7202,30 @@ class AppStrings {
   // 「深色状态栏图标」；背景色行复用既有 bgColor「背景色」，日/夜胶囊
   // 为纯图标切换无文字） -----
   static String get darkStatusIcon => _get('深色状态栏图标', 'Dark status bar icon');
+
+  // ----- [背景图片/背景透明度 | 2026-12-27] 长按背景样式配置面板：背景
+  // 图片行（参考版 TinyBgImageModeSettingItem，日/夜双卡）与背景透明度行
+  // （TinySliderSettingItem 0–100）文案。中文对齐参考版 values-zh-rCN
+  // strings.xml：bg_alpha「背景透明度」、day「白天」、night「夜间」；
+  // 行标签复用既有 backgroundImages「背景图片」（= 参考版 bg_image），
+  // 选图/清除复用既有 pickImage「选择图片」/clearImage「清除图片」，
+  // 存储校验失败复用既有 imageContentEmpty/imageTooLarge/imageUndecodable -----
+  static String get bgAlphaLabel => _get('背景透明度', 'Background alpha');
+  static String get bgImageDayLabel => _get('白天', 'Day');
+  static String get bgImageNightLabel => _get('夜间', 'Night');
+  static String get bgImagePickFailed =>
+      _get('设置背景图片失败', 'Failed to set the background image');
+  static String get readerBackgroundWebUnsupported => _get(
+      'Web 端不支持阅读背景图片',
+      'Reader background images are not supported on the web');
+  static String get readerThemePackageInvalid => _get(
+      '主题包损坏或格式不正确',
+      'The theme package is corrupt or has an invalid format');
+
+  // [背景图片 | 2026-12-28 复审] 网页平台不支持导入主题包 zip（解压库在
+  // 网页上会先把整条数据解压到内存再交给限长输出，解压限额无法约束内存
+  // 占用）——与阅读背景图存储的 web 口径一致，导入时给出明确原因
+  static String get readerThemePackageWebUnsupported => _get(
+      'Web 端不支持导入主题包（压缩包），请改用 JSON 导入',
+      'Importing theme packages (zip) is not supported on the web; use JSON import instead');
 }

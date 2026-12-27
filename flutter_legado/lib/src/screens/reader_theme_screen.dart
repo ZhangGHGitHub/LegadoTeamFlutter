@@ -20,9 +20,12 @@
 //   审查轮二第一项）；参考版的日夜双色背景/深色状态栏图标已实现
 //   （2026-12-27 批「阅读主题四项设置」第 1/4 项：面板日/夜胶囊色块 +
 //   深色状态栏图标开关，交互对齐参考版 TinyColorModeSettingItem/
-//   TinySwitchSettingItem）；背景图/背景透明度仍未实现（模型 bgAlpha
-//   字段已预留、面板次序已留位，见 _showBgTextConfig 注释）；日夜
-//   切换钮未实现；
+//   TinySwitchSettingItem）；背景图片/背景透明度已实现（2026-12-27 批
+//   「背景图片/背景透明度」：日/夜双卡片选图/清除 + 0..100 透明度滑条，
+//   交互对齐参考版 TinyBgImageModeSettingItem/TinySliderSettingItem；
+//   引用背景图的主题导出/分享打包为 zip 主题包（config.json + 图片裸
+//   文件名），导入按 PK 头识别 zip 解包恢复图片；纯 JSON 旧格式仍可
+//   导入）；日夜切换钮未实现；
 // - 内置主题不可重命名/删除/排序/改背景色（与参考版预设钉死一致）；
 //   例外：「恢复 → 应用预设」按参考版语义可整份替换内置主题内容
 //   （内容级覆盖单独持久化，id/列表位置/钉死属性不变）。
@@ -47,7 +50,11 @@ import '../l10n/app_strings.dart';
 import '../models/reader_theme.dart';
 import '../providers/reader/reader_notifier.dart';
 import '../providers/reader/reader_theme_notifier.dart';
+// [背景图片/背景透明度] 选图/图片落盘/主题包 zip 编解码
+import '../services/container_image_picker.dart';
 import '../services/export_file_service.dart';
+import '../services/reader_background_image_store.dart';
+import '../services/reader_theme_package.dart';
 import '../services/reader_theme_service.dart';
 import 'reader_config_panel.dart';
 import '../utils/error_message.dart';
@@ -74,6 +81,12 @@ const List<Color> _themeBgPalette = <Color>[
   Color(0xFF1A1A1A),
   Color(0xFF000000),
 ];
+
+/// 清除背景图时恢复的默认背景色（参考版 BgTextConfigSheet onClearImage：
+/// 清日图写 `BgStr("#EEEEEE")`、清夜图写 `BgStrNight("#000000")`，与
+/// ReadBookConfig 默认值 `bgStr`/`bgStrNight` 一致）
+const int _defaultDayBgColor = 0xFFEEEEEE;
+const int _defaultNightBgColor = 0xFF000000;
 
 /// 阅读主题列表页
 class ReaderThemeScreen extends ConsumerStatefulWidget {
@@ -109,6 +122,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
   void initState() {
     super.initState();
     unawaited(_ensureConfigLoaded());
+    // [背景图片] 预热图片基目录缓存：面板卡片预览经 resolveSync 同步
+    // 解析相对标识（失败静默，预览回落「无图」图标）
+    unawaited(ReaderBackgroundImageStore.ensureWarm());
   }
 
   @override
@@ -399,20 +415,95 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
 
   Future<void> _importFromFile() async {
     try {
+      // [背景图片 | 复审] 统一网页平台判断（在读取文件之前生效）：
+      // - 网页平台不要求选择器返回内容时，返回的「路径」是 data: 数据
+      //   地址（非文件路径），按路径读取会失败——故网页平台要求选择器
+      //   直接返回文件内容（纯文本主题文件很小，无内存问题）；
+      // - 主题包（zip）网页平台不支持：选中 zip 文件时直接给出明确提示，
+      //   不读取文件内容。
+      final isWeb = ReaderThemePackage.isWebPlatform;
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['json'],
-        withData: true,
+        // [背景图片] 主题包（zip：config.json + 背景图）与既有纯 JSON
+        // 双形态均可选；zip 按 PK 魔数头识别（见 _isZipBytes）
+        allowedExtensions: const ['json', 'zip'],
+        // 原生平台不预读整文件字节（先按平台文件大小做上限拦截）；
+        // 网页平台由选择器直接返回文件内容（withData）
+        withData: isWeb,
       );
       if (!mounted) return;
       if (result == null || result.files.isEmpty) return;
       final file = result.files.single;
-      final bytes =
-          file.bytes ??
-          (file.path == null ? null : await File(file.path!).readAsBytes());
+      // [背景图片] 网页平台：主题包（zip）在读取文件之前拦截（仅按文件
+      // 名判断，不读取文件内容），给出与解包入口一致的「不支持」提示
+      if (isWeb && ReaderThemePackage.isZipFileName(file.name)) {
+        _showSnack(
+          AppStrings.importFailedShortWithReason(
+            AppStrings.readerThemePackageWebUnsupported,
+          ),
+        );
+        return;
+      }
+      // [背景图片] 导入前文件大小上限（主题包 zip ≤ 128MB；超限按主题包
+      // 无效提示，不读入内存）
+      if (file.size > ReaderThemePackage.maxArchiveBytes) {
+        _showSnack(
+          AppStrings.importFailedShortWithReason(
+            AppStrings.readerThemePackageInvalid,
+          ),
+        );
+        return;
+      }
+      final bytes = await _readPickedFileBytes(file);
       if (!mounted) return;
       if (bytes == null) {
         _showSnack(AppStrings.readFileFailed);
+        return;
+      }
+      if (bytes.length > ReaderThemePackage.maxArchiveBytes) {
+        _showSnack(
+          AppStrings.importFailedShortWithReason(
+            AppStrings.readerThemePackageInvalid,
+          ),
+        );
+        return;
+      }
+      // [背景图片] zip 主题包：解包（图片经 ReaderBackgroundImageStore
+      // 落盘为可迁移标识、缺失实体回落纯色；解压限额见
+      // ReaderThemePackage）→ 还原 JSON 走既有导入链路；导入失败时回收
+      // 本次新落盘的图片
+      if (_isZipBytes(bytes)) {
+        final ReaderThemeImportPackage package;
+        try {
+          package = await ReaderThemePackage.decodeZipToImportJson(bytes);
+        } on UnsupportedError catch (e) {
+          // 网页平台不支持 zip 主题包（解压限额在网页上无效）：给出明确
+          // 原因（JSON 主题导入不受影响）
+          if (mounted) {
+            _showSnack(
+              AppStrings.importFailedShortWithReason(e.message ?? ''),
+            );
+          }
+          return;
+        } on FormatException catch (e) {
+          if (mounted) {
+            _showSnack(AppStrings.importFailedShortWithReason(e.message));
+          }
+          return;
+        } catch (_) {
+          if (mounted) {
+            _showSnack(
+              AppStrings.importFailedShortWithReason(
+                AppStrings.readerThemePackageInvalid,
+              ),
+            );
+          }
+          return;
+        }
+        await _doImport(
+          package.json,
+          rollbackImageIds: package.storedImageIds,
+        );
         return;
       }
       await _doImport(utf8.decode(bytes, allowMalformed: true));
@@ -422,6 +513,46 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
       }
     }
   }
+
+  /// 读取已选文件字节（兼容网页平台）：
+  ///
+  /// - 选择器已返回文件内容（网页平台 `withData: true` / 测试桩）→ 直接使用；
+  /// - 网页平台未返回内容时 `path` 是 `data:` 数据地址（不是文件路径）→
+  ///   解码 data URL；`blob:` 等地址无法在 Dart 侧读取 → null；
+  /// - 原生平台按文件路径读取。
+  Future<Uint8List?> _readPickedFileBytes(PlatformFile file) async {
+    final bytes = file.bytes;
+    if (bytes != null) return bytes;
+    final path = file.path;
+    if (path == null || path.isEmpty) return null;
+    if (path.startsWith('data:')) return _decodeDataUrl(path);
+    if (ReaderThemePackage.isWebPlatform) return null;
+    return File(path).readAsBytes();
+  }
+
+  /// 解码 `data:` URL（网页平台选择器未返回内容时的 path 形态）
+  Uint8List? _decodeDataUrl(String url) {
+    final comma = url.indexOf(',');
+    if (comma < 0) return null;
+    final meta = url.substring(5, comma);
+    final data = url.substring(comma + 1);
+    try {
+      if (meta.toLowerCase().contains(';base64')) {
+        return base64Decode(data);
+      }
+      return Uint8List.fromList(utf8.encode(Uri.decodeComponent(data)));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// zip 魔数头（`PK\x03\x04`）：区分主题包与纯 JSON 文本
+  bool _isZipBytes(Uint8List bytes) =>
+      bytes.length >= 4 &&
+      bytes[0] == 0x50 &&
+      bytes[1] == 0x4B &&
+      bytes[2] == 0x03 &&
+      bytes[3] == 0x04;
 
   Future<void> _importFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
@@ -434,7 +565,10 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     await _doImport(text);
   }
 
-  Future<void> _doImport(String raw) async {
+  Future<void> _doImport(
+    String raw, {
+    List<String> rollbackImageIds = const <String>[],
+  }) async {
     try {
       final imported = await ref
           .read(readerThemeProvider.notifier)
@@ -443,27 +577,84 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
       _showSnack(AppStrings.themesImported(imported.length));
       _scrollToBottomSoon();
     } on FormatException catch (e) {
+      await _rollbackStoredImages(rollbackImageIds);
       if (mounted) {
         _showSnack(AppStrings.importFailedShortWithReason(e.message));
       }
     } catch (e) {
+      await _rollbackStoredImages(rollbackImageIds);
       if (mounted) {
         _showSnack(AppStrings.importFailedShortWithReason(errorMessage(e)));
       }
     }
   }
 
+  /// [背景图片] 主题包导入失败：回收本次解包新落盘、未被任何主题引用的
+  /// 图片（成功导入的图片已随主题入库，不回收）
+  Future<void> _rollbackStoredImages(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final referenced = <String>{};
+    try {
+      for (final theme in ref.read(readerThemeProvider).themes) {
+        final day = theme.style.bgImage.trim();
+        final night = theme.style.nightBgImage.trim();
+        if (day.isNotEmpty) referenced.add(day);
+        if (night.isNotEmpty) referenced.add(night);
+      }
+    } catch (_) {
+      // 页面已关闭/引用不可读：新写入且尚未入库的图片仍可回收
+    }
+    for (final id in ids) {
+      if (referenced.contains(id)) continue;
+      await ReaderBackgroundImageStore.deleteOwned(id);
+    }
+  }
+
   Future<void> _exportThemes(List<ReaderTheme> themes) async {
     if (themes.isEmpty) return;
-    final content = themes.length == 1
-        ? ReaderThemeCodec.encode(themes.single)
-        : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
-            for (final theme in themes) theme.toJson(),
-          ]);
     final name = themes.length == 1
         ? themes.single.name
         : AppStrings.readingTheme;
     try {
+      // [背景图片] 引用背景图的主题 → zip 主题包（config.json + 图片裸
+      // 文件名，图片字段改写为包内裸名；对齐参考版 ReadStyleRepository
+      // .export/addBackgroundFile 语义）；纯主题保持既有 JSON 直存链路
+      if (ReaderThemePackage.needsPackage(themes)) {
+        // [背景图片 | 复审] 网页平台不支持主题包（导出）：给出与导入一致
+        // 的「不支持」提示，不生成不完整的主题包
+        if (ReaderThemePackage.isWebPlatform) {
+          _showSnack(
+            AppStrings.exportFailedWithReason(
+              AppStrings.readerThemePackageWebUnsupported,
+            ),
+          );
+          return;
+        }
+        final zipBytes = await ReaderThemePackage.buildZip(themes);
+        final service = const ExportFileService();
+        final fileName = '${_safeFileName(name)}.zip';
+        final tempPath = await service.writeTempFileBytes(
+          fileName: fileName,
+          bytes: zipBytes,
+        );
+        try {
+          final saved = await service.saveExistingFile(
+            sourcePath: tempPath,
+            fileName: fileName,
+          );
+          if (!mounted) return;
+          if (saved == null) return; // 用户取消
+          _showSnack(AppStrings.themeExported(name));
+        } finally {
+          await service.deleteTemporaryFile(tempPath);
+        }
+        return;
+      }
+      final content = themes.length == 1
+          ? ReaderThemeCodec.encode(themes.single)
+          : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
+              for (final theme in themes) theme.toJson(),
+            ]);
       final saved = await const ExportFileService().saveToLocal(
         fileName: '${_safeFileName(name)}.json',
         content: content,
@@ -480,15 +671,42 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
 
   Future<void> _shareThemes(List<ReaderTheme> themes) async {
     if (themes.isEmpty) return;
-    final content = themes.length == 1
-        ? ReaderThemeCodec.encode(themes.single)
-        : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
-            for (final theme in themes) theme.toJson(),
-          ]);
     final name = themes.length == 1
         ? themes.single.name
         : AppStrings.readingTheme;
     try {
+      // [背景图片] 引用背景图的主题 → 分享 zip 主题包（与导出同打包：
+      // config.json + 图片裸文件名；接收方按导入链路解包恢复图片）
+      if (ReaderThemePackage.needsPackage(themes)) {
+        // [背景图片 | 复审] 网页平台不支持主题包（分享）：给出与导入一致
+        // 的「不支持」提示，不生成不完整的主题包
+        if (ReaderThemePackage.isWebPlatform) {
+          _showSnack(
+            AppStrings.shareFailed(AppStrings.readerThemePackageWebUnsupported),
+          );
+          return;
+        }
+        final zipBytes = await ReaderThemePackage.buildZip(themes);
+        final service = const ExportFileService();
+        final tempPath = await service.writeTempFileBytes(
+          fileName: '${_safeFileName(name)}.zip',
+          bytes: zipBytes,
+        );
+        try {
+          await Share.shareXFiles(<XFile>[
+            XFile(tempPath, mimeType: 'application/zip'),
+          ], subject: name);
+        } finally {
+          // 分享结束即清理临时文件；删除失败不影响分享结果
+          await service.deleteTemporaryFile(tempPath);
+        }
+        return;
+      }
+      final content = themes.length == 1
+          ? ReaderThemeCodec.encode(themes.single)
+          : const JsonEncoder.withIndent('  ').convert(<Map<String, dynamic>>[
+              for (final theme in themes) theme.toJson(),
+            ]);
       final dir = await getTemporaryDirectory();
       final file = File(
         '${dir.path}${Platform.pathSeparator}${_safeFileName(name)}.json',
@@ -725,9 +943,11 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
   ///   面板无此项，按用户要求保留，置于导出之后——与旧长按面板「导出、
   ///   分享」相邻次序一致）；六卡定宽 + 横向滚动，窄屏不挤压不溢出
   ///   （与参考版/我方管理态底栏处理密集操作条的做法一致）；
-  /// - 设置区 = 深色状态栏图标开关 + 背景颜色日/夜胶囊行（对齐参考版
-  ///   BgTextConfigSheet 设置次序；背景图/背景透明度未实现、次序已留位，
-  ///   见文件头差异说明与行内注释）。
+  /// - 设置区 = 深色状态栏图标开关 + 背景颜色日/夜胶囊行 + 背景图片日/夜
+  ///   双卡片行 + 背景透明度滑条（次序对齐参考版 BgTextConfigSheet：
+  ///   TinySwitchSettingItem → TinyColorModeSettingItem →
+  ///   TinyBgImageModeSettingItem → TinySliderSettingItem；2026-12-27 批
+  ///   「背景图片/背景透明度」实现，见文件头差异说明与行内注释）。
   ///
   /// 「恢复」对齐参考版：面板保持打开，弹预设选择列表对话框（见
   /// [_showPresetRestore]）；编辑/删除仍先关面板再走既有对话框流程
@@ -742,6 +962,9 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     // remember(currentDarkMode) 语义）。闭包变量跨 StatefulBuilder
     // 重建持续，切日/夜后 setSheetState 重建即按新模式显示色块
     var capsuleIsNight = Theme.of(context).brightness == Brightness.dark;
+    // [背景透明度] 滑条拖动草稿值（非 null = 正在拖动：面板显示草稿、阅读页
+    // 预览草稿，松手落盘成功后才清回主题样式值）
+    int? alphaDraft;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -880,12 +1103,10 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
                     ),
                     const SizedBox(height: 4),
                     // [日夜双色背景] 背景颜色行（日/夜胶囊 + 色块；内置
-                    // 主题钉死不可改）。
-                    // 预留位置：参考版在本行之后依次是「背景图片」
-                    // （TinyBgImageModeSettingItem）与「背景透明度」
-                    // （TinySliderSettingItem）——本次两项不实现，后续
-                    // 在此处插入对应行即可，模型/通道/面板结构无需推翻
-                    //（bgAlpha 字段已预留，bgImage 沿用透传占位）。
+                    // 主题钉死不可改）。面板次序对齐参考版 BgTextConfig-
+                    // Sheet：动作行 → 深色状态栏图标 → 背景颜色 → 背景
+                    // 图片（TinyBgImageModeSettingItem）→ 背景透明度
+                    // （TinySliderSettingItem），见下方两行。
                     _buildBgColorModeRow(
                       context,
                       live.style,
@@ -899,7 +1120,8 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
                       onPickColor: (color) async {
                         // 以最新样式为底只改对应模式的背景色（应用预设后
                         // 的字号/文字色/行距等设置原样保留），落盘后重建
-                        // 面板刷新色块
+                        // 面板刷新色块。[背景图片] 选色即回颜色模式：
+                        // 同时清空该模式图片引用（参考版 onColorSelected）
                         await _updateThemeBackground(
                           latest(),
                           color,
@@ -907,6 +1129,57 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
                         );
                         if (sheetContext.mounted) {
                           setSheetState(() {});
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    // [背景图片] 日/夜双卡片行（参考版 TinyBgImageMode-
+                    // SettingItem：卡片高 56、预览图 + 日/夜标注 + 清除
+                    // 圆钮；空态显示添加图标）。内置主题钉死不可点。
+                    _buildBgImageRow(
+                      context,
+                      live.style,
+                      editable: !live.builtIn,
+                      onPick: (isNight) async {
+                        await _pickBackgroundImage(
+                          latest(),
+                          isNight: isNight,
+                        );
+                        if (sheetContext.mounted) {
+                          setSheetState(() {});
+                        }
+                      },
+                      onClear: (isNight) async {
+                        await _clearBackgroundImage(
+                          latest(),
+                          isNight: isNight,
+                        );
+                        if (sheetContext.mounted) {
+                          setSheetState(() {});
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    // [背景透明度] 0..100 滑条（参考版 TinySliderSetting-
+                    // Item；默认 100；只作用于图片层，纯色背景不受影响）。
+                    // 拖动中只预览（面板数值 + 阅读页显示，不落盘），松手
+                    // 才写主题并应用（避免逐 tick 写 SharedPreferences）
+                    _buildBgAlphaRow(
+                      context,
+                      displayAlpha: alphaDraft ?? live.style.bgAlpha,
+                      editable: !live.builtIn,
+                      onChanged: (alpha) {
+                        setSheetState(() {
+                          alphaDraft = alpha;
+                        });
+                        _previewBackgroundAlpha(alpha);
+                      },
+                      onChangeEnd: (alpha) async {
+                        await _updateThemeAlpha(latest(), alpha);
+                        if (sheetContext.mounted) {
+                          setSheetState(() {
+                            alphaDraft = null;
+                          });
                         }
                       },
                     ),
@@ -1162,6 +1435,196 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     );
   }
 
+  /// [背景图片] 面板背景图行：标签 + 日/夜双卡片
+  ///（参考版 TinyBgImageModeSettingItem：两枚等宽卡片并排，日/夜各一；
+  /// 点卡片选图（替换该模式图片）、点清除圆钮回纯色；内置主题钉死）
+  Widget _buildBgImageRow(
+    BuildContext context,
+    ReaderThemeStyle style, {
+    required bool editable,
+    required ValueChanged<bool> onPick,
+    required ValueChanged<bool> onClear,
+  }) {
+    return Column(
+      key: const ValueKey('bg-config-image-row'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(AppStrings.backgroundImages),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _buildBgImageCard(
+                context,
+                label: AppStrings.bgImageDayLabel,
+                stored: style.bgImage,
+                hasImage: style.usesImageBackgroundFor(Brightness.light),
+                editable: editable,
+                onPick: () => onPick(false),
+                onClear: () => onClear(false),
+                cardKey: const ValueKey('bg-config-image-card-day'),
+                clearKey: const ValueKey('bg-config-image-clear-day'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildBgImageCard(
+                context,
+                label: AppStrings.bgImageNightLabel,
+                stored: style.nightBgImage,
+                hasImage: style.usesImageBackgroundFor(Brightness.dark),
+                editable: editable,
+                onPick: () => onPick(true),
+                onClear: () => onClear(true),
+                cardKey: const ValueKey('bg-config-image-card-night'),
+                clearKey: const ValueKey('bg-config-image-clear-night'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// [背景图片] 日/夜单卡（参考版 BgImageCard：高 56、surfaceContainerHigh
+  /// 圆角底、预览图（解码宽封顶 240px，控内存）+ 左下白色阴影标注、右上
+  /// 24dp 圆形清除钮；空态/文件缺失显示添加图标）
+  ///
+  /// 预览路径经 [ReaderBackgroundImageStore.isUsableSync] 校验（与保存、
+  /// 导入、渲染同一「可用图片路径」口径，缺失/穿越路径不渲染）；空态时
+  /// 标注改用主题 onSurfaceVariant 色（原白色标注在浅色面板底上看不清）。
+  Widget _buildBgImageCard(
+    BuildContext context, {
+    required String label,
+    required String stored,
+    required bool hasImage,
+    required bool editable,
+    required VoidCallback onPick,
+    required VoidCallback onClear,
+    required Key cardKey,
+    required Key clearKey,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final usable = hasImage && ReaderBackgroundImageStore.isUsableSync(stored);
+    // 相对标识 → 绝对路径（[isUsableSync] 已校验存在/非空/无 `..` 穿越）
+    final path = usable ? ReaderBackgroundImageStore.resolveSync(stored) : '';
+    final labelStyle = usable
+        ? const TextStyle(
+            fontSize: 11,
+            color: Colors.white,
+            shadows: <Shadow>[
+              Shadow(
+                color: Colors.black54,
+                blurRadius: 2,
+                offset: Offset(0, 1),
+              ),
+            ],
+          )
+        : TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant);
+    return GestureDetector(
+      key: cardKey,
+      behavior: HitTestBehavior.opaque,
+      onTap: editable ? onPick : null,
+      child: Container(
+        height: 56,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            if (usable && path.isNotEmpty)
+              Image.file(
+                File(path),
+                width: double.infinity,
+                height: 56,
+                fit: BoxFit.cover,
+                cacheWidth: 240,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              )
+            else
+              Icon(Icons.add, size: 20, color: colorScheme.onSurfaceVariant),
+            // 标注（有图：参考版白字 + 阴影叠预览图左下；无图：主题色）
+            Positioned(
+              left: 6,
+              bottom: 4,
+              child: Text(label, style: labelStyle),
+            ),
+            // 清除圆钮（参考版 24dp；仅有图且可编辑时显示）
+            if (hasImage && editable)
+              Positioned(
+                right: 4,
+                top: 4,
+                child: GestureDetector(
+                  key: clearKey,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onClear,
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: const BoxDecoration(
+                      color: Colors.black38,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.close,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// [背景透明度] 面板滑条行（参考版 TinySliderSettingItem：0..100、默认
+  /// 100、右侧数值标注；内置主题钉死禁拖）。只影响图片层，纯色背景
+  /// 不受影响（上游 upBg 顶层 alpha 同语义）。
+  ///
+  /// [displayAlpha]：当前显示值（拖动中为草稿值，松手后回落到主题样式
+  /// 值）；[onChanged] 拖动过程中触发（只预览不落盘）；[onChangeEnd]
+  /// 松手时触发（落盘 + 应用）。
+  Widget _buildBgAlphaRow(
+    BuildContext context, {
+    required int displayAlpha,
+    required bool editable,
+    required ValueChanged<int> onChanged,
+    required ValueChanged<int> onChangeEnd,
+  }) {
+    final alpha = displayAlpha.clamp(0, 100);
+    return Column(
+      key: const ValueKey('bg-config-alpha-row'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(child: Text(AppStrings.bgAlphaLabel)),
+            Text(
+              '$alpha',
+              key: const ValueKey('bg-config-alpha-value'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+        Slider(
+          key: const ValueKey('bg-config-alpha-slider'),
+          value: alpha.toDouble(),
+          min: 0,
+          max: 100,
+          divisions: 100,
+          label: '$alpha',
+          onChanged: editable ? (v) => onChanged(v.round()) : null,
+          onChangeEnd: editable ? (v) => onChangeEnd(v.round()) : null,
+        ),
+      ],
+    );
+  }
+
   /// 主题背景色板对话框（自绘色块，形态与阅读设置「自定义配色」一致）
   Future<void> _showThemeColorPicker(
     BuildContext context,
@@ -1244,6 +1707,8 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
   /// [theme] 须为最新内容（面板经 [_liveThemeById] 按 id 重读后传入，
   /// 审查轮三第一项）；[isNight] 决定写入夜间还是日间背景色字段
   /// （参考版 TinyColorModeSettingItem 胶囊语义：选色即写当前模式字段）。
+  /// [背景图片] 选色即回颜色模式（参考版 `onColorSelected`：BgStr=色值 +
+  /// BgType(0)）：同时清空对应模式的图片引用与类型。
   /// 返回更新后的样式（内置主题原样返回）。
   Future<ReaderThemeStyle> _updateThemeBackground(
     ReaderTheme theme,
@@ -1251,14 +1716,152 @@ class _ReaderThemeScreenState extends ConsumerState<ReaderThemeScreen> {
     required bool isNight,
   }) async {
     final style = isNight
-        ? theme.style.copyWith(nightBackgroundColor: color.toARGB32())
-        : theme.style.copyWith(backgroundColor: color.toARGB32());
+        ? theme.style.copyWith(
+            nightBackgroundColor: color.toARGB32(),
+            nightBgImage: '',
+            bgTypeNight: 0,
+          )
+        : theme.style.copyWith(
+            backgroundColor: color.toARGB32(),
+            bgImage: '',
+            bgType: 0,
+          );
     final updated = await ref
         .read(readerThemeProvider.notifier)
         .updateThemeStyle(theme.id, style);
     if (!updated || !mounted) return theme.style;
     await _applyThemeBackgroundIfCurrent(theme.id, style);
     return style;
+  }
+
+  /// [背景图片] 为指定日/夜模式选择并落盘背景图（参考版
+  /// `saveBackgroundImage` → `setCurrentBackgroundImageForMode` 语义：
+  /// 复制到应用自有目录（内容哈希命名、可迁移），对应模式字段写
+  /// type=2（文件图片）+ 标识；孤儿文件由 [ReaderThemeNotifier] 清理
+  /// 钩子回收）
+  ///
+  /// 取消（选择器返回 null）静默；非法内容（空/超限/不可解码）提示
+  /// 具体原因并保留旧图；选择器异常提示通用文案。
+  /// 保存主题失败或页面已关闭时，回收本次新建（此前不存在）的图片文件，
+  /// 不留孤儿；同内容图已存在（非本次新建）时不动它，避免误删引用。
+  Future<void> _pickBackgroundImage(
+    ReaderTheme theme, {
+    required bool isNight,
+  }) async {
+    ContainerImagePick? pick;
+    try {
+      pick = await ContainerImagePicker.pick(
+        maxBytes: ReaderBackgroundImageStore.maxBytes,
+        dialogTitle: AppStrings.backgroundImages,
+      );
+    } on ContainerImagePickException catch (_) {
+      if (mounted) _showSnack(AppStrings.bgImagePickFailed);
+      return;
+    }
+    if (pick == null) return; // 用户取消：静默
+    if (!mounted) return;
+    final ({String id, bool created}) saved;
+    try {
+      saved = await ReaderBackgroundImageStore.storeBytesTracked(
+        pick.bytes,
+        originalName: pick.name,
+      );
+    } on FormatException catch (e) {
+      // 空内容/超限/不可解码：提示具体原因，旧图保留
+      if (mounted) _showSnack(e.message);
+      return;
+    } catch (e) {
+      if (mounted) _showSnack(AppStrings.bgImagePickFailed);
+      return;
+    }
+    final id = saved.id;
+    if (!mounted) {
+      // 落盘期间页面已关闭：主题不会更新，回收本次新建的图片
+      if (saved.created) {
+        await ReaderBackgroundImageStore.deleteOwned(id);
+      }
+      return;
+    }
+    // 选图期间主题库可能被其他入口变更：以最新内容为底写入
+    final live = _liveThemeById(theme.id) ?? theme;
+    final style = isNight
+        ? live.style.copyWith(nightBgImage: id, bgTypeNight: 2)
+        : live.style.copyWith(bgImage: id, bgType: 2);
+    final updated = await ref
+        .read(readerThemeProvider.notifier)
+        .updateThemeStyle(live.id, style);
+    if (!updated) {
+      // 保存主题失败（主题已被删除等）：回收本次新建且未被引用的图片
+      if (saved.created) await _discardNewImageIfUnreferenced(id);
+      return;
+    }
+    if (!mounted) return; // 主题已保存（图片已被引用），仅不再回写界面
+    await _applyThemeBackgroundIfCurrent(live.id, style);
+  }
+
+  /// [背景图片] 回收本次新建的图片（仅当未被任何主题引用；同内容图可能
+  /// 已被其它主题引用，不能盲删）
+  Future<void> _discardNewImageIfUnreferenced(String id) async {
+    try {
+      final themes = ref.read(readerThemeProvider).themes;
+      final referenced = themes.any(
+        (t) => t.style.bgImage.trim() == id || t.style.nightBgImage.trim() == id,
+      );
+      if (referenced) return;
+    } catch (_) {
+      // 页面已关闭/引用不可读：新建且未入库的图片直接回收
+    }
+    await ReaderBackgroundImageStore.deleteOwned(id);
+  }
+
+  /// [背景图片] 清除指定模式的背景图：回纯色模式（bgType=0、标识清空；
+  /// 参考版 clearBgAndCache 语义——文件回收经主题库变更后的孤儿清理钩子）
+  ///
+  /// [背景图片] 对齐参考版 BgTextConfigSheet 清图回调（2026-12-28 核实）：
+  /// 清日图同时把日间背景色恢复默认 `#EEEEEE`；清夜图把夜间背景色恢复
+  /// 默认 `#000000`（参考版两个 ConfigUpdate 同帧生效，我方合并为单次
+  /// 样式更新）。
+  Future<void> _clearBackgroundImage(
+    ReaderTheme theme, {
+    required bool isNight,
+  }) async {
+    final live = _liveThemeById(theme.id) ?? theme;
+    final style = isNight
+        ? live.style.copyWith(
+            nightBgImage: '',
+            bgTypeNight: 0,
+            nightBackgroundColor: _defaultNightBgColor,
+          )
+        : live.style.copyWith(
+            bgImage: '',
+            bgType: 0,
+            backgroundColor: _defaultDayBgColor,
+          );
+    final updated = await ref
+        .read(readerThemeProvider.notifier)
+        .updateThemeStyle(live.id, style);
+    if (!updated || !mounted) return;
+    await _applyThemeBackgroundIfCurrent(live.id, style);
+  }
+
+  /// [背景透明度] 滑条拖动中的预览：只更新阅读页显示的透明度，不写主题
+  /// /不落盘（松手后由 [_updateThemeAlpha] 保存并应用）
+  void _previewBackgroundAlpha(int alpha) {
+    ref.read(readerNotifierProvider.notifier).previewBackgroundAlpha(alpha);
+  }
+
+  /// [背景透明度] 更新主题 bgAlpha（0..100 钳制；参考版 BgAlpha 为日夜
+  /// 共享单字段，不随胶囊模式分写）。只影响图片层，纯色背景不受影响
+  /// （上游 upBg 顶层 alpha 同语义）。滑条松手（onChangeEnd）时写主题
+  /// 并应用到阅读页（拖动过程只预览，避免逐 tick 写 SharedPreferences）。
+  Future<void> _updateThemeAlpha(ReaderTheme theme, int alpha) async {
+    final live = _liveThemeById(theme.id) ?? theme;
+    final style = live.style.copyWith(bgAlpha: alpha.clamp(0, 100));
+    final updated = await ref
+        .read(readerThemeProvider.notifier)
+        .updateThemeStyle(live.id, style);
+    if (!updated || !mounted) return;
+    await _applyThemeBackgroundIfCurrent(live.id, style);
   }
 
   /// [深色状态栏图标] 更新主题状态栏图标设置（按胶囊当前模式写字段，
@@ -1887,12 +2490,16 @@ class ReaderThemeGrid extends StatelessWidget {
   }
 }
 
-/// 网格主题卡：背景色 + 文字色样张 + 名称
+/// 网格主题卡：背景图/背景色 + 文字色样张 + 名称
 ///
 /// [isNight]（[日夜双色背景]）：true 时样张按主题夜间取值渲染
 /// （背景 [ReaderThemeStyle.effectiveNightBackgroundColor]、文字
 /// [ReaderThemeStyle.effectiveNightTextColor]），对齐参考版网格卡
 /// 按当前模式渲染背景的行为。
+/// [背景图片] 主题当前模式使用背景图（bgType != 0 且实体可用）时，卡片
+/// 以该图作为背景样张（对齐参考版 `StyleCard`：`AsyncImage` 铺满卡片、
+/// 文字叠其上）；解码宽封顶 [_themeCardImageCacheWidth]、经 Flutter
+/// 图片缓存（[ImageCache] 按 文件+宽度 键）在列表重建/滚动间复用。
 class ReaderThemeCard extends StatelessWidget {
   const ReaderThemeCard({
     super.key,
@@ -1904,6 +2511,9 @@ class ReaderThemeCard extends StatelessWidget {
     required this.onTap,
     required this.onLongPress,
   });
+
+  /// 列表卡片背景图解码宽上限（小尺寸解码控内存；同一文件复用缓存）
+  static const int themeCardImageCacheWidth = 240;
 
   final ReaderTheme theme;
   final bool isCurrent;
@@ -1919,6 +2529,15 @@ class ReaderThemeCard extends StatelessWidget {
         ? theme.style.effectiveNightBackgroundColor
         : theme.style.backgroundColor,
   );
+
+  /// 当前模式背景图路径（未启用/标识为空/实体不可用 → 空串，按纯色渲染）
+  String get _backgroundImagePath {
+    final brightness = isNight ? Brightness.dark : Brightness.light;
+    if (!theme.style.usesImageBackgroundFor(brightness)) return '';
+    final stored = isNight ? theme.style.nightBgImage : theme.style.bgImage;
+    if (!ReaderBackgroundImageStore.isUsableSync(stored)) return '';
+    return ReaderBackgroundImageStore.resolveSync(stored);
+  }
 
   /// 样张文字色：主题文字色优先（夜间模式取夜文字色），0=自动时按
   /// 背景明暗取黑/白
@@ -1937,6 +2556,7 @@ class ReaderThemeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final background = _background;
+    final backgroundImagePath = _backgroundImagePath;
     final borderColor = isCurrent
         ? colorScheme.primary
         : colorScheme.outlineVariant;
@@ -1965,6 +2585,21 @@ class ReaderThemeCard extends StatelessWidget {
                   color: background,
                   child: Stack(
                     children: <Widget>[
+                      // [背景图片] 参考版 StyleCard：背景图铺满卡片、文字叠其上
+                      if (backgroundImagePath.isNotEmpty)
+                        Positioned.fill(
+                          child: Image.file(
+                            File(backgroundImagePath),
+                            key: ValueKey<String>(
+                              'theme-card-bg-${theme.id}-$backgroundImagePath',
+                            ),
+                            // 参考版网格卡 StyleCard 用 ContentScale.FillBounds
+                            //（整图拉伸铺满，不裁切）
+                            fit: BoxFit.fill,
+                            cacheWidth: themeCardImageCacheWidth,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
                       Center(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),

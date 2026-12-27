@@ -14,6 +14,7 @@ import '../../l10n/app_strings.dart';
 import '../../models/models.dart';
 import '../../models/reader_theme.dart';
 import '../../services/book_api.dart';
+import '../../services/reader_background_image_store.dart';
 import '../../services/rust_api.dart';
 import '../../services/settings_service.dart';
 import '../../utils/error_message.dart';
@@ -113,11 +114,18 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 语义——背景恒来自当前样式配置的日/夜字段），不受「用户显式选择
   /// 冻结」规则约束。
   ///
+  /// [背景图片/背景透明度] 通道携带的内容 = 背景色 + 背景图片标识 +
+  /// 透明度（`bgAlpha`）：当前模式 `bgType != 0` 且图片标识非空且实体
+  /// 可用时解析为图片绝对路径（[ReaderBackgroundImageStore]），否则
+  /// 纯色回落；透明度只作用于图片层。
+  ///
   /// 背景来源优先级：
-  /// 1. 主题通道置位且当前主题存在 → 主题日/夜色（随模式切换重解析）；
+  /// 1. 主题通道置位且当前主题存在 → 主题日/夜色与日/夜图片
+  ///    （随模式切换重解析）；
   /// 2. 用户显式背景（自定义色/预设索引）→ 保留不变（主题通道置位期间
   ///    的手动改色入口会清除本通道，见 [updateBackgroundColor] /
-  ///    [updateCustomBackgroundColor]）；
+  ///    [updateCustomBackgroundColor]；手动改色同时清空图片——参考版
+  ///    「选色即回颜色模式」语义）；
   /// 3. 都未设置 → 主题默认：深色纯黑 0xFF000000 / 亮色白
   ///    （[resolveReaderBackground]，纯黑模式不变）。
   static const String followThemeBgKey = 'reader_bg_follow_theme';
@@ -194,13 +202,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
     }
 
     // [日夜双色背景] 主题通道置位：等主题库就绪后按当前模式取主题日/夜色
-    // （主题不存在/库为空时回落下方既有解析，行为与现状一致）
+    // 与日/夜背景图片（主题不存在/库为空时回落下方既有解析，行为与现状
+    // 一致）
     final themed = await _resolveThemedBackgroundOrNull();
 
     // [M1 深色态默认修复] 背景默认解析：显式自定义 > 显式预设索引 > 主题默认
     // （深色 → 夜间预设；亮色 → 白色原默认不变；用户显式选择一律保留）
     final backgroundColor =
-        themed ??
+        themed?.color ??
         resolveReaderBackground(
           themeBrightness: await _effectiveThemeBrightness(),
           storedBgIndex: bgIndex,
@@ -211,6 +220,9 @@ class ReaderNotifier extends Notifier<ReaderState> {
       fontSize: fontSize,
       lineHeight: lineHeight,
       backgroundColor: backgroundColor,
+      // [背景图片] 通道未置位/主题无图 → 空串（纯色，与迁移前一致）
+      backgroundImage: themed?.image ?? '',
+      backgroundAlpha: themed?.alpha ?? 100,
       pageTurnMode: PageTurnMode.fromStorage(modeName, legacyIndex),
     );
   }
@@ -270,32 +282,74 @@ class ReaderNotifier extends Notifier<ReaderState> {
     final isNight =
         (await _effectiveThemeBrightness(mode: themeMode)) == Brightness.dark;
     _applyResolvedBackground(
-      theme.style.backgroundColorFor(
-        isNight ? Brightness.dark : Brightness.light,
-      ),
+      await _resolveStyleBackground(theme.style, isNight: isNight),
     );
   }
 
-  /// [日夜双色背景] 解析当前命名主题通道的背景色（未置位/主题不存在时
-  /// 返回 null，调用方回落既有解析链路）
-  Future<Color?> _resolveThemedBackgroundOrNull() async {
+  /// [日夜双色背景][背景图片] 解析当前命名主题通道的背景包（背景色 +
+  /// 图片 + 透明度；未置位/主题不存在时返回 null，调用方回落既有解析
+  /// 链路）
+  Future<({Color color, String image, int alpha})?>
+  _resolveThemedBackgroundOrNull({ThemeMode? mode}) async {
     if (!_followThemeBackground) return null;
     // 主题库异步加载可能晚于阅读器启动：等待就绪再解析，避免首帧回落
     // 默认色造成日/夜颜色闪烁
     await ref.read(readerThemeProvider.notifier).waitUntilLoaded();
     final theme = ref.read(readerThemeProvider).currentTheme;
     if (theme == null) return null;
-    final isNight = (await _effectiveThemeBrightness()) == Brightness.dark;
-    return theme.style.backgroundColorFor(
-      isNight ? Brightness.dark : Brightness.light,
+    final isNight =
+        (await _effectiveThemeBrightness(mode: mode)) == Brightness.dark;
+    return _resolveStyleBackground(theme.style, isNight: isNight);
+  }
+
+  /// [背景图片/背景透明度] 按日夜模式解析主题样式的背景包（参考版
+  /// `ReadStyleResolver.currentBackground` + `backgroundPath` 语义：
+  /// `bgType != 0` 且图片标识非空时解析图片实体，文件缺失/不可解码按
+  /// 纯色回落；透明度随主题携带，只作用于图片层）
+  Future<({Color color, String image, int alpha})> _resolveStyleBackground(
+    ReaderThemeStyle style, {
+    required bool isNight,
+  }) async {
+    final brightness = isNight ? Brightness.dark : Brightness.light;
+    final stored = brightness == Brightness.dark
+        ? style.nightBgImage
+        : style.bgImage;
+    final image = style.usesImageBackgroundFor(brightness)
+        ? await _resolveImageOrNull(stored)
+        : '';
+    return (
+      color: style.backgroundColorFor(brightness),
+      image: image,
+      // 状态不变量：backgroundAlpha 恒 0–100（样式常量可能越界，
+      // normalized/面板入口已钳制，此处兜底）
+      alpha: style.bgAlpha.clamp(0, 100),
     );
   }
 
-  /// [日夜双色背景] 应用已解析的背景色：更新状态 + 同步既有 chip 链路
-  /// （命中预设写索引、否则写自定义），不触碰主题通道标志
-  /// [followThemeBgKey]（手动改色入口负责清除）。
-  void _applyResolvedBackground(Color color) {
-    state = state.copyWith(backgroundColor: color);
+  /// [背景图片] 图片标识 → 可用绝对路径（空标识/基目录未就绪/文件缺失
+  /// → 空串，调用方按纯色回落）
+  Future<String> _resolveImageOrNull(String stored) async {
+    if (stored.trim().isEmpty) return '';
+    await ReaderBackgroundImageStore.ensureWarm();
+    final resolved = ReaderBackgroundImageStore.resolveSync(stored);
+    return ReaderBackgroundImageStore.isUsableSync(resolved)
+        ? resolved
+        : '';
+  }
+
+  /// [日夜双色背景] 应用已解析的背景包：单次状态更新（色/图/透明度同帧
+  /// 生效，无中间态）+ 同步既有 chip 链路（命中预设写索引、否则写自定义；
+  /// chip 链路只承载颜色），不触碰主题通道标志 [followThemeBgKey]
+  /// （手动改色入口负责清除）。
+  void _applyResolvedBackground(
+    ({Color color, String image, int alpha}) resolved,
+  ) {
+    state = state.copyWith(
+      backgroundColor: resolved.color,
+      backgroundImage: resolved.image,
+      backgroundAlpha: resolved.alpha,
+    );
+    final color = resolved.color;
     final index = ReaderBackground.presets.indexOf(color);
     if (index >= 0) {
       _settings.setBgColorIndex(index);
@@ -335,9 +389,16 @@ class ReaderNotifier extends Notifier<ReaderState> {
     }
     final isNight =
         (await _effectiveThemeBrightness(mode: themeMode)) == Brightness.dark;
-    _applyResolvedBackground(
-      style.backgroundColorFor(isNight ? Brightness.dark : Brightness.light),
-    );
+    _applyResolvedBackground(await _resolveStyleBackground(style, isNight: isNight));
+  }
+
+  /// [背景透明度] 滑条拖动中的预览：只更新阅读页显示的图片层透明度，
+  /// 不落盘、不动主题库（松手后由面板 `_updateThemeAlpha` 保存并应用）。
+  /// 仅当状态值实际变化才更新（拖动重复值不触发重建）。
+  void previewBackgroundAlpha(int alpha) {
+    final clamped = alpha.clamp(0, 100);
+    if (state.backgroundAlpha == clamped) return;
+    state = state.copyWith(backgroundAlpha: clamped);
   }
 
   /// [日夜双色背景] 清除主题通道标志（用户手动改色的入口调用：手动选择
@@ -581,12 +642,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   /// 更新背景色（预设）
   ///
-  /// [日夜双色背景] 手动改色入口：清除命名主题背景通道标志
+  /// [日夜双色背景][背景图片] 手动改色入口：清除命名主题背景通道标志
   /// （用户显式选择一律保留的既有规则优先；主题应用/面板改色走
-  /// [applyThemeBackground]，不清除）。
+  /// [applyThemeBackground]，不清除），同时清空已解析的背景图片——
+  /// 对齐参考版「选色即回颜色模式」（`onColorSelected` 写 BgStr +
+  /// BgType(0)）。
   void updateBackgroundColor(dynamic color) {
     unawaited(_clearFollowThemeBackground());
-    state = state.copyWith(backgroundColor: color);
+    state = state.copyWith(backgroundColor: color, backgroundImage: '');
     final index = ReaderBackground.presets.indexOf(color);
     if (index >= 0) {
       _settings.setBgColorIndex(index);
@@ -614,11 +677,11 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   // [UI-fix v2.0.4 | 2026-08-08] 自定义背景色（界面 Sheet 长按背景圆圈
   // 自定义配色）：即时应用并持久化，启动时经 _loadSettings 恢复 — Qoder
-  // [日夜双色背景] 手动改色入口：清除命名主题背景通道标志（同
-  // updateBackgroundColor）
+  // [日夜双色背景][背景图片] 手动改色入口：清除命名主题背景通道标志与
+  // 已解析背景图（同 updateBackgroundColor，「选色即回颜色模式」）
   Future<void> updateCustomBackgroundColor(Color color) async {
     await _clearFollowThemeBackground();
-    state = state.copyWith(backgroundColor: color);
+    state = state.copyWith(backgroundColor: color, backgroundImage: '');
     _useCustomBackground = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('reader_custom_bg_color', color.toARGB32());

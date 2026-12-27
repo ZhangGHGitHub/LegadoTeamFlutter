@@ -180,6 +180,17 @@ class ReaderState with _$ReaderState {
     /// 背景色
     @Default(ReaderBackground.white) Color backgroundColor,
 
+    /// 背景图片绝对路径（[背景图片/背景透明度] 当前日夜模式解析结果；
+    /// 空串 = 无图。命名主题背景通道置位且当前模式引用图片时由
+    /// ReaderNotifier 解析 `ReaderBackgroundImageStore` 标识填入；
+    /// 手动改色入口清空。渲染侧：固定层 + 分页模式逐页绘制，均位于
+    /// 文字层之下）
+    @Default('') String backgroundImage,
+
+    /// 背景图片透明度（0–100，默认 100；主题 `bgAlpha` 同语义——只作用
+    /// 于图片层，纯色背景不受影响）
+    @Default(100) int backgroundAlpha,
+
     /// 翻页模式
     @Default(PageTurnMode.cover) PageTurnMode pageTurnMode,
 

@@ -257,6 +257,11 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
 
   /// [更多全高形态 | Qoder UI] 「更多」全高独立弹层（对齐参考版形态：
   /// 把手 + 居中标题、无底部页签栏；关闭后回到页签弹层）
+  ///
+  /// [DEF-535-02] `showDragHandle: false` 显式关闭主题统一把手：本弹层自带
+  /// 把手，不关闭会被 BottomSheet 再套一层 `kMinInteractiveDimension`(48)
+  /// 顶部占位 + 主题把手（双把手），且 0.92×屏高 + 48 在小屏/横屏下超出
+  /// 屏幕被压缩，滚动区高度不可控。
   void _openMoreSheet(
     ReaderState state,
     ReaderNotifier notifier,
@@ -265,6 +270,7 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: false,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -300,8 +306,7 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
             const SizedBox(height: 8),
             const Divider(height: 1),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              child: _MoreSheetScrollView(
                 child: _buildMoreSheetContent(state, notifier, adv),
               ),
             ),
@@ -1073,6 +1078,77 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
                     ? Colors.black54
                     : Colors.white70)
             : null,
+      ),
+    );
+  }
+}
+
+/// 「更多」全高弹层滚动区：内容高度异步增长时保持底部锚定
+///
+/// [DEF-535-02] 弹层内容里的系统亮度信息（ReaderConfigPanel
+/// `_buildBrightnessControl` 的 FutureBuilder 链）首帧先显示加载占位，
+/// 异步完成后展开为完整控件，内容高度增加约一个卡片；Flutter 在内容变高
+/// （maxScrollExtent 增大）时不会调整当前 pixels——若此前已滚到底，新增
+/// 的底部高度落在可视区之外，最后一项「共用布局」无法完整滚入屏幕。
+/// 监听 [ScrollMetricsNotification]：维度变化前处于底部时跳到新的
+/// maxScrollExtent，保证底部最后一项始终完整可见。
+class _MoreSheetScrollView extends StatefulWidget {
+  final Widget child;
+
+  const _MoreSheetScrollView({required this.child});
+
+  @override
+  State<_MoreSheetScrollView> createState() => _MoreSheetScrollViewState();
+}
+
+class _MoreSheetScrollViewState extends State<_MoreSheetScrollView> {
+  final ScrollController _controller = ScrollController();
+
+  /// 上一次已知的 maxScrollExtent（null = 尚未收到首帧尺寸）
+  double? _lastMaxScrollExtent;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) {
+        if (!_controller.hasClients) return false;
+        final metrics = notification.metrics;
+        // 仅处理本滚动区自身（排除内容中可能出现的嵌套滚动视图）
+        final position = _controller.position;
+        if (metrics.axis != Axis.vertical ||
+            (metrics.maxScrollExtent - position.maxScrollExtent).abs() > 0.5 ||
+            (metrics.viewportDimension - position.viewportDimension).abs() >
+                0.5) {
+          return false;
+        }
+        final previousMax = _lastMaxScrollExtent;
+        _lastMaxScrollExtent = metrics.maxScrollExtent;
+        if (previousMax == null) return false;
+        // 仅当原本**可以滚动**（上一布局 maxScrollExtent > 0）且处于底部
+        // 时才底部锚定：内容原本不超过一屏时 maxScrollExtent 恒为 0，
+        // 「是否在底部」判断会恒真——之后内容超过一屏（亮度控件异步展开）
+        // 会把弹层错误滚到底部（用户并未滚动过）
+        final wasScrollable = previousMax > 0.5;
+        final wasAtBottom =
+            wasScrollable && metrics.pixels >= previousMax - 0.5;
+        if (wasAtBottom &&
+            metrics.maxScrollExtent > previousMax + 0.5 &&
+            metrics.pixels < metrics.maxScrollExtent) {
+          // 通知经 microtask 在帧后派发，可安全调整滚动位置
+          _controller.jumpTo(metrics.maxScrollExtent);
+        }
+        return false;
+      },
+      child: SingleChildScrollView(
+        controller: _controller,
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        child: widget.child,
       ),
     );
   }

@@ -21,6 +21,11 @@ class SystemBarService {
 
   static const MethodChannel _channel = MethodChannel('legado/system_bar');
 
+  /// [测试缝隙] 平台标志提供器（生产取 `Platform.isAndroid`；单元测试可
+  /// 覆写以模拟 Android 分支，测试后恢复）。
+  @visibleForTesting
+  static bool Function() platformIsAndroid = () => Platform.isAndroid;
+
   /// 原版 status_bar_bag（非沉浸式 + fullScreen 时的状态栏底色）
   static const Color statusBarBag = Color(0x19000000);
 
@@ -60,7 +65,7 @@ class SystemBarService {
     final lightNavIcons =
         ThemeData.estimateBrightnessForColor(navBarColor) == Brightness.light;
 
-    if (Platform.isAndroid) {
+    if (platformIsAndroid()) {
       if (transparentStatusBar) {
         await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       } else {
@@ -84,14 +89,18 @@ class SystemBarService {
 
     SystemChrome.setSystemUIOverlayStyle(overlayStyle);
 
-    if (Platform.isAndroid) {
+    if (platformIsAndroid()) {
       try {
         await _channel.invokeMethod<void>('apply', {
           'transparentStatusBar': transparentStatusBar,
           'immNavigationBar': immNavigationBar,
           'statusBarColor': statusBarColor.toARGB32(),
           'navigationBarColor': navBarColor.toARGB32(),
-          'lightStatusBarIcons': lightStatusBarIcons,
+          // [深色状态栏图标] 必须传覆盖后的 iconDark（语义：true = 浅色
+          // 状态栏 / 深色图标）：MainActivity 会按该值设置 window insets
+          // appearance（APPEARANCE_LIGHT_STATUS_BARS），覆盖 SystemChrome
+          // 的图标样式；传全局推算值会让阅读页覆盖值在 Android 上失效。
+          'lightStatusBarIcons': iconDark,
         });
       } catch (e) {
         debugPrint('SystemBarService.apply 原生通道异常: $e');

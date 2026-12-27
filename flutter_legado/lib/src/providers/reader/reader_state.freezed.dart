@@ -52,6 +52,17 @@ mixin _$ReaderState {
   /// 背景色
   Color get backgroundColor => throw _privateConstructorUsedError;
 
+  /// 背景图片绝对路径（[背景图片/背景透明度] 当前日夜模式解析结果；
+  /// 空串 = 无图。命名主题背景通道置位且当前模式引用图片时由
+  /// ReaderNotifier 解析 `ReaderBackgroundImageStore` 标识填入；
+  /// 手动改色入口清空。渲染侧：固定层 + 分页模式逐页绘制，均位于
+  /// 文字层之下）
+  String get backgroundImage => throw _privateConstructorUsedError;
+
+  /// 背景图片透明度（0–100，默认 100；主题 `bgAlpha` 同语义——只作用
+  /// 于图片层，纯色背景不受影响）
+  int get backgroundAlpha => throw _privateConstructorUsedError;
+
   /// 翻页模式
   PageTurnMode get pageTurnMode =>
       throw _privateConstructorUsedError; // ===== 跨章节连续分页 =====
@@ -84,6 +95,8 @@ abstract class $ReaderStateCopyWith<$Res> {
       double fontSize,
       double lineHeight,
       Color backgroundColor,
+      String backgroundImage,
+      int backgroundAlpha,
       PageTurnMode pageTurnMode,
       int globalPageIndex,
       int totalPages});
@@ -115,6 +128,8 @@ class _$ReaderStateCopyWithImpl<$Res, $Val extends ReaderState>
     Object? fontSize = null,
     Object? lineHeight = null,
     Object? backgroundColor = null,
+    Object? backgroundImage = null,
+    Object? backgroundAlpha = null,
     Object? pageTurnMode = null,
     Object? globalPageIndex = null,
     Object? totalPages = null,
@@ -164,6 +179,14 @@ class _$ReaderStateCopyWithImpl<$Res, $Val extends ReaderState>
           ? _value.backgroundColor
           : backgroundColor // ignore: cast_nullable_to_non_nullable
               as Color,
+      backgroundImage: null == backgroundImage
+          ? _value.backgroundImage
+          : backgroundImage // ignore: cast_nullable_to_non_nullable
+              as String,
+      backgroundAlpha: null == backgroundAlpha
+          ? _value.backgroundAlpha
+          : backgroundAlpha // ignore: cast_nullable_to_non_nullable
+              as int,
       pageTurnMode: null == pageTurnMode
           ? _value.pageTurnMode
           : pageTurnMode // ignore: cast_nullable_to_non_nullable
@@ -212,6 +235,8 @@ abstract class _$$ReaderStateImplCopyWith<$Res>
       double fontSize,
       double lineHeight,
       Color backgroundColor,
+      String backgroundImage,
+      int backgroundAlpha,
       PageTurnMode pageTurnMode,
       int globalPageIndex,
       int totalPages});
@@ -242,6 +267,8 @@ class __$$ReaderStateImplCopyWithImpl<$Res>
     Object? fontSize = null,
     Object? lineHeight = null,
     Object? backgroundColor = null,
+    Object? backgroundImage = null,
+    Object? backgroundAlpha = null,
     Object? pageTurnMode = null,
     Object? globalPageIndex = null,
     Object? totalPages = null,
@@ -291,6 +318,14 @@ class __$$ReaderStateImplCopyWithImpl<$Res>
           ? _value.backgroundColor
           : backgroundColor // ignore: cast_nullable_to_non_nullable
               as Color,
+      backgroundImage: null == backgroundImage
+          ? _value.backgroundImage
+          : backgroundImage // ignore: cast_nullable_to_non_nullable
+              as String,
+      backgroundAlpha: null == backgroundAlpha
+          ? _value.backgroundAlpha
+          : backgroundAlpha // ignore: cast_nullable_to_non_nullable
+              as int,
       pageTurnMode: null == pageTurnMode
           ? _value.pageTurnMode
           : pageTurnMode // ignore: cast_nullable_to_non_nullable
@@ -322,6 +357,8 @@ class _$ReaderStateImpl implements _ReaderState {
       this.fontSize = 20.0,
       this.lineHeight = 1.7,
       this.backgroundColor = ReaderBackground.white,
+      this.backgroundImage = '',
+      this.backgroundAlpha = 100,
       this.pageTurnMode = PageTurnMode.cover,
       this.globalPageIndex = 0,
       this.totalPages = 0})
@@ -390,6 +427,21 @@ class _$ReaderStateImpl implements _ReaderState {
   @JsonKey()
   final Color backgroundColor;
 
+  /// 背景图片绝对路径（[背景图片/背景透明度] 当前日夜模式解析结果；
+  /// 空串 = 无图。命名主题背景通道置位且当前模式引用图片时由
+  /// ReaderNotifier 解析 `ReaderBackgroundImageStore` 标识填入；
+  /// 手动改色入口清空。渲染侧：固定层 + 分页模式逐页绘制，均位于
+  /// 文字层之下）
+  @override
+  @JsonKey()
+  final String backgroundImage;
+
+  /// 背景图片透明度（0–100，默认 100；主题 `bgAlpha` 同语义——只作用
+  /// 于图片层，纯色背景不受影响）
+  @override
+  @JsonKey()
+  final int backgroundAlpha;
+
   /// 翻页模式
   @override
   @JsonKey()
@@ -407,7 +459,7 @@ class _$ReaderStateImpl implements _ReaderState {
 
   @override
   String toString() {
-    return 'ReaderState(currentBook: $currentBook, chapters: $chapters, currentChapterIndex: $currentChapterIndex, currentChapterPos: $currentChapterPos, chapterContent: $chapterContent, isLoading: $isLoading, error: $error, showControls: $showControls, fontSize: $fontSize, lineHeight: $lineHeight, backgroundColor: $backgroundColor, pageTurnMode: $pageTurnMode, globalPageIndex: $globalPageIndex, totalPages: $totalPages)';
+    return 'ReaderState(currentBook: $currentBook, chapters: $chapters, currentChapterIndex: $currentChapterIndex, currentChapterPos: $currentChapterPos, chapterContent: $chapterContent, isLoading: $isLoading, error: $error, showControls: $showControls, fontSize: $fontSize, lineHeight: $lineHeight, backgroundColor: $backgroundColor, backgroundImage: $backgroundImage, backgroundAlpha: $backgroundAlpha, pageTurnMode: $pageTurnMode, globalPageIndex: $globalPageIndex, totalPages: $totalPages)';
   }
 
   @override
@@ -435,6 +487,10 @@ class _$ReaderStateImpl implements _ReaderState {
                 other.lineHeight == lineHeight) &&
             (identical(other.backgroundColor, backgroundColor) ||
                 other.backgroundColor == backgroundColor) &&
+            (identical(other.backgroundImage, backgroundImage) ||
+                other.backgroundImage == backgroundImage) &&
+            (identical(other.backgroundAlpha, backgroundAlpha) ||
+                other.backgroundAlpha == backgroundAlpha) &&
             (identical(other.pageTurnMode, pageTurnMode) ||
                 other.pageTurnMode == pageTurnMode) &&
             (identical(other.globalPageIndex, globalPageIndex) ||
@@ -457,6 +513,8 @@ class _$ReaderStateImpl implements _ReaderState {
       fontSize,
       lineHeight,
       backgroundColor,
+      backgroundImage,
+      backgroundAlpha,
       pageTurnMode,
       globalPageIndex,
       totalPages);
@@ -481,6 +539,8 @@ abstract class _ReaderState implements ReaderState {
       final double fontSize,
       final double lineHeight,
       final Color backgroundColor,
+      final String backgroundImage,
+      final int backgroundAlpha,
       final PageTurnMode pageTurnMode,
       final int globalPageIndex,
       final int totalPages}) = _$ReaderStateImpl;
@@ -531,6 +591,19 @@ abstract class _ReaderState implements ReaderState {
 
   /// 背景色
   Color get backgroundColor;
+  @override
+
+  /// 背景图片绝对路径（[背景图片/背景透明度] 当前日夜模式解析结果；
+  /// 空串 = 无图。命名主题背景通道置位且当前模式引用图片时由
+  /// ReaderNotifier 解析 `ReaderBackgroundImageStore` 标识填入；
+  /// 手动改色入口清空。渲染侧：固定层 + 分页模式逐页绘制，均位于
+  /// 文字层之下）
+  String get backgroundImage;
+  @override
+
+  /// 背景图片透明度（0–100，默认 100；主题 `bgAlpha` 同语义——只作用
+  /// 于图片层，纯色背景不受影响）
+  int get backgroundAlpha;
   @override
 
   /// 翻页模式

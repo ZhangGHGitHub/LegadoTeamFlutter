@@ -673,9 +673,9 @@ void main() {
     await tester.tap(find.text(AppStrings.importLabel));
     await tester.pumpAndSettle();
 
-    // 文件选择器被调用一次（json 白名单）
+    // 文件选择器被调用一次（json/zip 白名单：主题包 zip 同样可导入）
     expect(fake.pickCalls, 1);
-    expect(fake.capturedAllowedExtensions, <String>['json']);
+    expect(fake.capturedAllowedExtensions, <String>['json', 'zip']);
     // 导入成功：新主题入库 + 提示；面板保持打开（导入不关面板）
     final themeState = container.read(readerThemeProvider);
     expect(themeState.themes.length, 8);
