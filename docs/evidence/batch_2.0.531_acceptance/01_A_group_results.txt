@@ -1,0 +1,57 @@
+# A 组 · 数据库升级后自动出现五个伴生分组（2.0.531 批）
+
+== 前置：构建与安装 ==
+- .so 指纹校验（pwsh rust/scripts/rust-fingerprint.ps1 -Check -Targets aarch64,armv7,x86_64）：
+  三 ABI 一致，指纹 **ebaa7e0d54400de4…**，DECISION=REUSE（未重编 Rust，符合任务书）。
+  （注：powershell 5.1 解析该 BOM-less UTF-8 脚本会乱码报错，脚本 shebang 本为 pwsh，用 pwsh 7.7.1 运行。）
+- 构建：MuMu 实例预处停止态 → flutter build apk --debug EXIT=0（Gradle assembleDebug 30.6s，
+  APK 335,370,720 字节）→ 构建日志 grep cargo|rustc 命中 **0** → gradlew --stop（1 Daemon）。
+- 安装：adb install -r Success（streamed 335,370,720 bytes）；
+  dumpsys → **versionCode=532 / versionName=2.0.531**（minSdk 24 / targetSdk 36）。
+- 证据：03_install_and_build.txt。
+
+== 升级前 DB 基线（安装前实测，530 轮清理后状态） ==
+PRAGMA user_version = **121**；book_groups=0；books=0；book_sources=0。
+（旧版本库 → 新版首开走迁移路径，正是任务书要求验证的场景。）
+
+== A1 五行伴生分组自动创建 —— PASS ==
+首次 am start（迁移 121→122 在开库时执行）后实测：
+- PRAGMA user_version = **122** ✓（121 升到 122）
+- book_groups 全表（ORDER BY groupId）：
+  | groupId | groupName | order | show |
+  |---|---|---|---|
+  | -20 | 在读 | -30 | 0 |
+  | -21 | 未读 | -29 | 0 |
+  | -22 | 已读 | -28 | 0 |
+  | -23 | 连载已读 | -27 | 0 |
+  | -24 | 完本已读 | -26 | 0 |
+- COUNT(*) 全表 = **5**（无其他行）✓
+→ 编号 -20..-24、名称依次「在读/未读/已读/连载已读/完本已读」、show=0、
+  排序值 -30..-26，与任务书判据逐项一致。
+- 机制实读（rust/legado-db/src/migration/companion_groups_v122.rs）：
+  种子表 COMPANION_GROUP_SEEDS 五行逐值对齐参考版 BookGroup.kt:30-44；
+  INSERT OR IGNORE 幂等（不覆盖用户改名/显隐/排序）；开库自愈
+  repair_legacy_columns 复用同一播种函数兜底。
+- 进程存活 pid 8665，无崩溃。
+
+== A2 分组管理页可见 / 书架页签默认不显示 —— PASS ==
+- 书架（首开后）：页签区仅「全部 Tab 1 of 1」单页签，扫描全节点文本
+  「在读/未读/已读/连载已读/完本已读」→ **零命中**（show=0 默认隐藏）✓。
+- 分组管理页（书架 → 更多 → 分组管理）：五行全部列出，顺序为
+  在读 → 未读 → 已读 → 连载已读 → 完本已读（order 升序 -30..-26）；
+  每行「N 本书」计数（当前 books=0 → 全部「0 本书」）+「在书架隐藏」
+  状态开关（show=0 态文案）+ Show menu。
+  行 bounds：在读 [48,240][1032,552]、未读 [48,552][1032,864]、
+  已读 [48,864][1032,1176]、连载已读 [48,1176][1032,1488]、
+  完本已读 [48,1488][1032,1800]；Show menu 中心 y=396/708/1020/1332/1644。
+- 截图：02_A2_group_screen_five_companions.png。
+
+== A3 强停后再开不重复 —— PASS ==
+- force-stop 前：groupId<0 行数=5、全表=5、user_version=122。
+- force-stop → am start → 新进程 **8876**（确系重启）后：
+  groupId<0 行数=**5**、全表=**5**、COUNT(DISTINCT groupId)=**5**。
+→ 五行仍各一条、无重复（INSERT OR IGNORE 幂等 + 自愈不重复播种）。
+
+== 结论 ==
+A1/A2/A3 全部 PASS。数据库升级路径（121→122）在旧库上实测有效：
+五行固定记录自动补齐、默认隐藏、管理页可见、重复开库不产生重复行。

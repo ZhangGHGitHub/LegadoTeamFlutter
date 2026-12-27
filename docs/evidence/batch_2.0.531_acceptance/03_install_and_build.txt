@@ -1,0 +1,9 @@
+== build_531 关键行 ==
+Running Gradle task 'assembleDebug'...                             30.6s
+√ Built build\app\outputs\flutter-apk\app-debug.apk
+0
+== fingerprint check ==
+arm64-v8a/armeabi-v7a/x86_64 一致 ebaa7e0d54400de4… DECISION=REUSE
+== install ==
+adb install -r → Success (streamed 335370720 bytes)
+versionCode=532 versionName=2.0.531

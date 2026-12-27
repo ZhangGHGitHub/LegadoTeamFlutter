@@ -1,0 +1,62 @@
+# 2.0.531 批清理与基线复原记录（任务书硬性要求逐项执行）
+
+原则：不修改应用源码与测试网站既有文件；**未清除应用数据、未卸载应用**；无 commit、无 push。
+
+== 1. UI 清理 ==
+- 书籍（3 本）：书架 → 更多 → 书架管理 → 勾选三行 CheckBox → 底部「删除」→ 确认框
+  「确定要删除选中的 3 本书吗？」→ 删除。DB 级联：books=0、chapters=0。
+- 标签分组规则（id=7，pattern=QA/groupName=已读）：分组管理 → 标签分组规则 → 规则行「删除」→
+  确认文案「确定删除分组规则「已读」吗？已创建的分组与书籍归属将保留。」→ 删除。
+  DB：tag_group_rules=0。
+- 普通分组（3 个）：分组管理页行 Show menu → 删除（菜单含 分配书籍/编辑/删除 三项，普通组专属）：
+  QA普通组一（id=1）→ QA普通组二（id=2）→ 已读（规则组 id=4，F1 新建）。各经确认框
+  「确定要删除分组「X」吗？分组内的书籍不会被删除。」
+  DB：book_groups 正数编号行=0。
+- 书源（14 个：13 主站 + 1 三章辅助）：我的 → 书源管理 → **长按书源行进入批量模式**
+  （顶栏「退出批量模式 / 已选择 1 项」，底栏 全选（1/14）/反选/删除/更多选项）→
+  「全选（14/14）」→「删除」→ 确认框「确定要删除选中的 14 个书源吗？」→ 删除。
+  DB 级联：book_sources=0、book_source_check_states=0。
+
+== 2. 伴生分组恢复默认（任务书判据） ==
+- 改名还原：分组管理点按「我正在读」行（伴生行点按=编辑）→ 名称清空重输「在读」→ 保存。
+- 显示开关还原：五行「在书架显示」开关逐一关闭。
+- DB 复核（恢复后终值，与种子逐值一致）：
+  -20|在读|-30|show=0|isPrivate=0
+  -21|未读|-29|show=0|isPrivate=0
+  -22|已读|-28|show=0|isPrivate=0
+  -23|连载已读|-27|show=0|isPrivate=0
+  -24|完本已读|-26|show=0|isPrivate=0
+  COUNT=5，无重复行。
+
+== 3. DB 清理（force-stop 后执行，防回写） ==
+- readRecord：2 → 0（书一/三章书阅读记录）
+- readRecordDaily：1 → 0
+- cached_chapters：5 → 0
+- search_keywords：1 → 0（QA 搜索历史）
+- searchBooks：0（验证期搜索未残留）
+- caches：仅剩 1 行 config:threadCount（与 530 基线一致，未动）
+- highlight_tag_rules：仅 id=2（验收高亮组基线，保留未动）
+
+== 4. prefs 与设备/宿主 ==
+- FlutterSharedPreferences.xml：crash_last_crash value="false"（实测已为 false，无需处理）。
+- adb reverse --remove tcp:18931、tcp:18932；`adb reverse --list` 输出空。
+- /sdcard/ui.xml 删除（ls 确认 No such file）。
+- 主站日志归档 11_site_531.log（92 行）、辅助站日志归档 12_qa3_531.log（17 行）后，
+  停止两个后台任务（exec_ed2eb2d1…/exec_237a6c43…）；宿主 :18931/:18932 无监听
+  （netstat 无命中）。
+- 本批书源均为 URL 网络导入（127.0.0.1:18931/sources.json、18932/sources3.json），
+  无推送文件需清理；qa3_server.py 位于系统临时目录（仓库外），随任务停止失效。
+
+== 5. 基线复核（终查全表） ==
+- PRAGMA user_version=122（531 批版本推进，预期保留）
+- books=0、book_sources=0、chapters=0、tag_group_rules=0、cached_chapters=0、
+  readRecord=0、readRecordDaily=0、searchBooks=0、search_keywords=0、
+  caches=1（config:threadCount）、highlight_tag_rules=1（id=2）
+- book_groups=5 行伴生默认值（见上）
+→ 与 530 轮清理后基线一致（差异仅 user_version 121→122 与伴生五行，均为本版预期形态）。
+
+== 6. 终态冒烟 ==
+- 冷启动 am start → 新进程 **13795**；界面 dump 无「崩溃」「上次运行」字样（无崩溃弹窗）。
+- 书架空态：「(つ﹏⊂) 书架还空着，先去搜索书籍或从发现里添加吧！」；
+  分组页签回「全部 Tab 1 of 1」（伴生组 show=0 默认隐藏，无 QA 残留）。
+- 截图：13_final_smoke_empty_shelf.png。
