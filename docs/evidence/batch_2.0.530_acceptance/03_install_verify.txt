@@ -1,0 +1,29 @@
+# 构建与安装验证（2.0.530 批，2026-12-27）
+
+== 构建协议（内存紧张协议：一次一条等待命令） ==
+1. MuMuManager.exe control --vmindex 1 shutdown → errcode 0；tasklist 确认
+   NemuHeadless.exe / MuMuPlayer.exe 均无运行进程。
+2. cd flutter_legado && D:/Flutter/SDK/flutter/bin/flutter build apk --debug
+   → EXIT=0，日志尾：「Running Gradle task 'assembleDebug'... 26.5s
+   √ Built build\app\outputs\flutter-apk\app-debug.apk」
+   （本批唯一一次 flutter build；日志全文见 02_build_log_530.txt）
+3. android/gradlew --stop → 「1 Daemon stopped」
+4. MuMuManager.exe control --vmindex 1 launch → errcode 0；
+   adb 轮询 sys.boot_completed=1。
+
+== 零 Rust 验证（任务书：本版无 Rust 改动，不重编） ==
+- grep -icE "cargo|rustc" build_530.log → **0**（无任何 cargo/rustc 调用）。
+- .so 沿用 529 产物指纹（2344b040…），未重新编译——与任务书声明一致。
+
+== 安装与版本 ==
+- adb install -r app-debug.apk → 「Performing Streamed Install / Success:
+  streamed 335569608 bytes / Success」。
+- dumpsys package io.legado.flutter_legado：
+  versionCode=531 minSdk=24 targetSdk=36
+  versionName=2.0.530
+  → 与任务书要求 **531 / 2.0.530** 一致。
+
+== 启动冒烟 ==
+- am start 后 sleep 8s：pidof io.legado.flutter_legado → 2226（存活）；
+  topResumedActivity= io.legado.flutter_legado/io.legado.flutter.MainActivity
+- 无「上次运行发生崩溃」弹窗（A1 已保证 crash_log.txt 不存在）。

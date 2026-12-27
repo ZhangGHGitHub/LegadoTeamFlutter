@@ -1,0 +1,59 @@
+# D 组 · 标签分组规则（529 批未验证项，2.0.530 批补验）
+
+== 机制实读（验证前代码取证） ==
+- 规则表 tag_group_rules：id/pattern/groupName/order。
+- 保存规则（rust/legado-ffi/src/api/tag_rule_api.rs:72 tag_group_rule_save）：
+  规则落库与「全书架重新归组」同一事务（契约 §2.58）——insert 后
+  apply_tag_group_rules_to_all_tx，同成功同失败。
+- compile_rules（rust/legado-db/src/repository/tag_group_applier.rs:204）：
+  每条有效规则的 groupName 经 resolve_group_id 按需建组（按名复用，不存在
+  则 get_unused_id + insert）→ **规则保存时分组即被自动创建**。
+- 匹配语义 match_group_mask：显示标签列表（book_display_tag_list(customTag, kind)）
+  任一命中规则 pattern（regex is_match）→ 该规则 group_id OR 入掩码；
+  final_group = 原 group | 新掩码（只加不摘）。
+- 书籍保存路径（update_book/add_book FFI）：写入前 compute_book_group_mask
+  按规则计算分组并入 group（契约 §2.2）→ **保存书籍信息即触发单书归组**。
+
+== D1 执行序列 ==
+1. 书架 → 更多 → 分组管理 → 顶栏「标签分组规则」(750,156) → 面板打开：
+   标题「标签分组规则」+「应用归组」钮 + 空态「暂无分组规则 /
+   添加规则后点击「应用归组」，自动为书籍分组」+ 底部「添加分组规则」钮。
+2. 点「添加分组规则」(540,1812) → 对话框「添加分组规则」：
+   分组名输入框 [192,742][888,936]、匹配模式输入框 [192,972][888,1166]、
+   取消/保存。填入分组名「QA规则组」、匹配模式「QA」（dump 核对字段值）。
+3. 点「保存」(792,1310) → 面板规则列表出现「QA规则组\nQA」行 + 删除钮。
+   DB 核对：tag_group_rules → **id=6 | pattern=QA | groupName=QA规则组 | order=0** ✓
+   DB 核对：book_groups → **groupId=1 | groupName=QA规则组**（保存规则时
+   compile_rules 按需建组自动创建）✓
+   此时书二（无标签）未入组——归组语义只加不摘、命中标书才入组。
+4. 关闭面板（keyevent 4 ×2 回书架）→ 点书二卡 → 详情页 → 顶栏「编辑书籍
+   信息」(780,156) → 编辑页「书籍信息编辑」：书名/作者/封面地址输入框 +
+   「我的标签」区（重置/添加钮）。
+5. 点「添加」(924,1860) → 「添加标签」对话框 → 输入「QA」→「确定」
+   → 标签加入编辑页标签区。
+6. 点「保存」(882,156) → 保存书籍信息（触发 update_book 的 compute_book_group_mask）。
+
+== 验证结果 ==
+- DB：books → **QA测试书二 | customTag=QA | group=1**（group 掩码 = QA规则组
+  groupId=1 → 书已入「QA规则组」）✓
+- DB：book_groups → QA规则组 保持存在（自动创建，未因无命中而回滚）✓
+- UI 书架：顶部分组标签出现 **「全部 Tab 1 of 2」+「QA规则组 Tab 2 of 2」**；
+  书二书卡下方显示 **「QA」标签 chip** [42,1179][86,1215]。
+  截图：13_D1_shelf_group_tab.png。
+- UI 分组管理页：出现 **「QA规则组 · 1 本书」** 行 [48,240][1032,552]
+  （含「在书架显示」开关 + Show menu）；顶栏三钮（标签分组规则/排序方式/
+  新建分组）仍在右上角。截图：14_D1_group_management.png。
+
+== 附带观察（非本批验证项，登记备查） ==
+1. 书二在**从未打开阅读器**的情况下，详情页曾显示「在读 · 第1章 QA正文标记三」
+   （与「未读」并存）；随后某次触摸序列（11:42 前后，C1 收尾窗口）意外进入
+   阅读器产生真实进度（网站日志 11:42:17 GET /chapter/3.html 200；
+   books.durChapterTime≈11:43 本地；readRecord/readRecordDaily 各 1 行）。
+   「在读」显示先于章节抓取出现，来源待查——记录为观察项，不作缺陷判定
+   （非 530 改动面）。清理阶段将移除该书全部进度残留。
+2. 点书架书卡（有进度书）直接进阅读器而非详情页——行为与参考版一致语义
+   （双击/长按进详情属其他入口），非缺陷。
+
+== 结论 ==
+D1 PASS：规则（匹配 QA → QA规则组）创建成功；带命中标签的书保存书籍信息后
+进入「QA规则组」；分组被自动创建（规则保存事务内按需建组）。

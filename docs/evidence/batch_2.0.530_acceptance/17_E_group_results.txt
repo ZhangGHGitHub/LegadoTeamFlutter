@@ -1,0 +1,82 @@
+# E 组 · 回归验证（2.0.530 批）
+
+== E1 基本书源的搜索 / 详情 / 正文 —— PASS ==
+- 搜索范围限定：搜索页 → 搜索范围 (882,156) → 书源 tab (778,994) →
+  仅勾「QA网络-基本UTF8」→ 确定 → 输入 QA 搜索。
+  - UI：「结果 2 · 进度 1/1」+ 结果过滤徽标「**1 书源**」
+    [726,717][1032,861]——范围限定生效。
+  - 网站日志佐证（C:/Users/admin/AppData/Local/Temp/qa_helper/site_530.log）：
+    11:45:07 仅 **/search/utf8?q=QA 200** 一条搜索请求——13 源中只有
+    基本UTF8 被请求，其余 12 源零请求（对照 A2 全源搜索时 13 源齐发）。
+- 详情：点结果「QA测试书二」(540,1428) → 详情页 dump：
+  书名 QA测试书二 / QA作者乙 / **「来源：QA网络-基本UTF8」** /
+  换源钮 / QA规则组+QA 标签 chip / 宫格（加书架态=已在书架、查看目录、
+  书源、阅读记录）/ 简介 / 阅读钮。
+- 正文：点「阅读」(887,1788) → 阅读器（自绘渲染，结构 dump 13 节点）：
+  - 顶栏语义节点：「第1章 QA正文标记三 / QA测试书二 / 1/1 100.0%」
+    （书二有 A2 期意外阅读进度，阅读器按最后位置打开）。
+  - 正文内容节点已渲染：「QA正文标记-章节3 -段落1。这是用于验收的
+    测试正文…」×2 段（bounds [60,267][1020,838] / [60,844][1020,1415]）。
+  - 网站日志 11:45:26 GET /book/2.html 200（书籍信息新请求）；章节内容
+    命中本地缓存（cached_chapters，11:42 已抓取过 /chapter/3.html）——
+    正文加载链路正常。
+- 逐级返回：keyevent 4 ×3 → 书架（dump 确认底部 5 tab + 书卡 + 分组 tab）。
+
+== E2 书架多选状态的移入分组 —— PASS ==
+- 备组（兼复验 B3 保存路径）：分组管理 → 新建分组 (1014,156) →
+  名称「QA临时组」→ 保存 → 列表出现「QA临时组 · 0 本书」行。
+  DB：book_groups → **groupId=2 | QA临时组 | order=1 | isPrivate=0** ✓
+  （对话框两输入框语义代码实读 group_edit_dialog.dart:53-62：
+  分组名 + 分组封面 URL（可空）；autofocus=名称框。）
+- 误操作记录（QA 工具侧，非应用缺陷）：首次用 %XX 编码输入组名，
+  `adb shell input text` 不解码 → 建出字面名「QA%E4%B8%B4%E6%97%B6%E7%BB%84」
+  的组；随即经 UI 删除（Show menu → 删除 → 确认框「确定要删除分组
+  「QA%E4%B8%B4…」吗？分组内的书籍不会被删除。」→ 删除）——顺带实证
+  分组删除路径与确认文案正常；改用 UTF-8 直输重建成功。
+- 移入分组序列：
+  1. 书架 → 更多 (1020,168) → 选择模式 (684,1338) → 多选顶栏
+     （取消选择/搜索/全选/反选/下载/移入分组/删除选中）+
+     摘要卡「已选0本 · 共1本」。
+  2. 点书二卡 (188,1075) → 摘要卡「**已选1本 · 共1本**」。
+  3. 点「移入分组」(900,168) → 底部面板「分组选择」：
+     新建分组钮 + 确认钮 + 组行「QA规则组」「QA临时组」（各带行内编辑钮）。
+  4. 点「QA临时组」行 (450,1800) → 行内 CheckBox checked=**true**
+     （QA规则组 CheckBox 保持 false；整行可点切换勾选，
+     group_select_sheet.dart:17/201-206 实读；选中语义=组 ID 位掩码叠加）。
+  5. 点「确认」(960,1476)。
+- 结果核对：
+  - DB：books → **QA测试书二 | group=2**（移入前 group=1 QA规则组）——
+    **替换语义**实证：bookshelf_notifier.dart:523-530 moveSelectedToGroup
+    逐本 api.setBookGroup(url, groupId)，注释「Rust 侧替换语义：直接写入
+    传入值」；多选叠加在面板侧以掩码完成（选中两组时写 1|2=3）。
+  - UI 书架：分组 tab 由「全部 + QA规则组」变为「全部 + **QA临时组**」
+    （空组不再出 tab）；点「QA临时组」tab (237,492) → 书二卡显示在组内 ✓。
+  - 选中集处理：确认后摘要卡「已选0本 · 共1本」、仍处多选态
+    （取消选择钮在）——与代码注释「成功后重拉并清空选中但保持选择模式
+    （对齐参考版 onConfirm → MoveBooksToGroup + clearSelection）」一致。
+  - 点「取消选择」退出多选 → 顶栏恢复，摘要卡消失 ✓。
+- 截图：16_E2_move_to_group_tab.png（QA临时组 tab 下书二在组内）。
+
+== E3 全程结束后 crash_log 终查 —— PASS ==
+- pidof io.legado.flutter_legado = **4031**——与 A4 重启后一致，
+  E1/E2 全程无崩溃重启。
+- app_flutter/ 内无任何 crash 相关文件（grep -i crash 无命中）；
+  head app_flutter/crash_log.txt → No such file or directory（基线保持）。
+- prefs flutter.crash_last_crash = **false**（若期间发生 logError 会被
+  写回 true——未发生）。
+- logcat --pid=4031 全量 692 行：仅 11:34:53-54 启动期模拟器噪声
+  （Zygote pkg info / libnb translator / libEGL / vulkan intercept /
+  TTS init -1 / HidlService race / gralloc format）——无 Flutter 框架错误、
+  无 Hero/重复动画标签断言、无应用异常。
+- 全 buffer 中 4+ 次「Fatal signal 11 (SIGSEGV) … Shutdown thread」
+  经 crash buffer 溯源：**Cmdline: uiautomator, uid 2000 (shell)**，
+  崩溃点 __cxa_finalize/exit（uiautomator 工具退出阶段已知无害崩溃），
+  与被测应用（pid 4031, io.legado.flutter_legado）无关——系 QA 自身
+  dump 工具的进程，登记为环境噪声。
+- Hero/动画标签关键词扫描（logcat 全 buffer grep hero|duplicate|动画标签|
+  assert）→ 零命中。
+
+== 结论 ==
+E1/E2/E3 全部 PASS。基本书源搜索（范围限定生效）、详情（来源标注正确）、
+正文（阅读器渲染+缓存命中）、书架多选移入分组（替换语义+选中集清空保持
+多选态）回归正常；全程零崩溃记录。

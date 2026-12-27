@@ -1,0 +1,63 @@
+# 清理与基线复原记录（2.0.530 批，任务书硬性要求）
+
+约束遵从：不修改应用源码与测试网站既有文件；不 commit、不 push；
+**不清除应用数据、不卸载应用**（仅删除本批导入/产生的数据行与 UI 对象）。
+
+== 1. UI 清理（应用内路径，全部走正常用户操作） ==
+1. 删除书籍：书架 → 更多 → 选择模式 → 全选（摘要卡「已选1本 · 共1本」）
+   → 删除选中 → 确认框「已选1本 / 删除」→ 确认。
+   DB 级联实证：books 1→0；chapters 1→0（书二章节列表随行删除）。
+   孤儿残留（UI 删除不级联，转 DB 清理）：readRecord 1 行、cached_chapters 3 行。
+2. 删除标签分组规则：分组管理 → 标签分组规则面板 → 规则行「QA规则组/QA」
+   删除钮 → 确认框「确定删除分组规则「QA规则组」吗？
+   已创建的分组与书籍归属将保留。」→ 删除。
+   DB：tag_group_rules 1→0；面板回空态「暂无分组规则」。
+   （确认文案与代码语义一致：tag_rule_api.rs:94-106 删规则不摘组位、不删组。）
+3. 删除分组 ×2：分组管理 → 各步行 Show menu → 删除 →
+   确认框「确定要删除分组「QA规则组/QA临时组」吗？分组内的书籍不会被删除。」
+   DB：book_groups 2→0；页面回空态「还没有分组 / 点击右上角按钮创建第一个分组」。
+4. 删除书源 ×13：我的 → 书源管理 → 底部批量栏「全选（0/13）」→「删除」→
+   确认框「确定要删除选中的 13 个书源吗？」→ 删除。
+   DB：book_sources 13→0；book_source_check_states 级联 13→0；列表回空态。
+
+== 2. DB 清理（force-stop 后执行，避免回写） ==
+- am force-stop io.legado.flutter_legado → sleep 3 → run-as sqlite3 单事务外逐条：
+  DELETE FROM readRecord;            （书二进度残留 1 行）
+  DELETE FROM readRecordDaily;       （2026-12-27 统计 1 行）
+  DELETE FROM cached_chapters;       （章节内容缓存 3 行）
+  DELETE FROM caches WHERE key IN ('config:searchGroup','config:searchScope');
+                                     （E1 限定搜索范围时写入的 2 行配置缓存；
+                                      基线仅 config:threadCount）
+  DELETE FROM searchBooks;           （搜索结果缓存 7 行，基线 0）
+  DELETE FROM search_keywords;       （搜索历史 QA 1 行，基线 0）
+- prefs 核查：grep searchScope|searchGroup|scope|group → 无命中
+  （范围设置仅存 caches 表，已清；prefs 无残留键）。
+
+== 3. 设备与宿主清理 ==
+- adb reverse --remove tcp:18931 → reverse --list 空 ✓
+- rm /sdcard/ui.xml（QA dump 临时文件，两次清理均复核 No such file）✓
+- 本批书源为 **URL 导入**（http://127.0.0.1:18931/sources.json），无推送文件需删。
+- 测试网站日志归档：site_530.log → 证据 18_site_530.log（111 行，含全部
+  测试期请求记录）后 TaskStop 后台任务 exec_92aacc0f ✓；
+  宿主 netstat :18931 无监听 ✓。
+
+== 4. 基线复核（清理后终查，全表计数） ==
+books=0 | book_sources=0 | book_groups=0 | tag_group_rules=0 | chapters=0 |
+cached_chapters=0 | readRecord=0 | readRecordDaily=0 | searchBooks=0 |
+search_keywords=0 | caches=1（仅 config:threadCount）|
+highlight_tag_rules=1（**id=2 验收高亮组/验收标签甲 enabled=0，基线保留**）
+→ 与验证起点基线完全一致。
+
+== 5. 终态冒烟（冷启动） ==
+- am start → 新进程 pid **7835**（force-stop 后全新启动）。
+- 无「上次运行发生崩溃」弹窗（全节点扫描「崩溃」零命中）；
+  crash_log.txt 仍不存在；prefs flutter.crash_last_crash=**false**。
+- 书架空态：「书架还空着，先去搜索书籍或从发现里添加吧！」+ 空态图标，
+  分组 tab 回到「全部 Tab 1 of 1」，无任何 QA 数据残留。
+- 截图：19_final_smoke_empty_shelf.png。
+
+== 结论 ==
+清理完成：导入的书源（13）、书籍（1）、分组（2）、规则（1）、搜索缓存/历史、
+阅读进度、章节缓存、配置缓存、端口转发、设备临时文件、网站后台任务全部移除；
+DB 回基线（仅 highlight_tag_rules id=2 与 caches config:threadCount 保留）；
+应用未清数据、未卸载；终态冷启动无崩溃提示、书架空态。

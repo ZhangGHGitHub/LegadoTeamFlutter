@@ -1,0 +1,49 @@
+# A2 复现序列执行记录 + A3/A4 检查结果（2.0.530 批）
+
+== A2 操作序列（每步之间停留 3-10 秒让页面切换动画完成） ==
+场景前置：搜索页关键词 QA、全部 13 源、结果 9 条（含地址相同的多条结果，
+场景证据见 04_A2_scenario_evidence.txt）。
+
+第一轮：
+1. 点结果「QA测试书一」→ 详情页（dump 确认：书名 QA测试书一 / QA作者甲 /
+   来源：QA网络-dnsIp自定义解析 / 宫格 加书架·查看目录·书源·阅读记录 / 阅读钮）
+2. keyevent 4 → 返回搜索页（结构确认：QA 输入框 + 结果列表）
+3. keyevent 4 → 返回书架（dump 确认：书架空态 + 底部 5 tab）
+
+第二轮：
+4. 点书架搜索图标 (900,168) → 搜索页（历史态，含 QA 历史项）
+5. 点历史项「QA」→ 重新搜索（网站日志 11:31:27-33 记录 13 源全部再次请求：
+   /search/utf8、/search/bodyjs、/echo/headers、/flaky/search/2、/search/gbk-bare、
+   /webjs/search、/slow/6 等均 200）
+6. 上滑结果列表，点「QA-BODYJS-OK测试书一」（同址 /book/1.html 的重复条目）
+   → 详情页（结构确认：封面 ImageView [39,504][369,984] + 书名/作者/来源 + 宫格）
+7. 点「阅读」→ 阅读器（网站日志实证加载：11:32:07 GET /book/1.html 200 +
+   GET /toc/1.html 200；11:32:23 GET /toc/1.html + /chapter/1.html + /chapter/2.html
+   均 200 → 正文已渲染；阅读器为自绘渲染，uiautomator 无文本节点属正常）
+8. 逐级返回：keyevent 4 ×N（阅读器→详情→搜索→书架；返回过程中搜索页对
+   keyevent 的响应有延迟，最终以结构确认到达书架空态：底部 5 tab + 空态脸）
+
+全程未出现「上次运行发生崩溃」弹窗；进程 pid 2226 全程未变（无崩溃重启）。
+
+== A3 crash_log.txt 检查 ==
+- run-as ls app_flutter/ | grep -i crash → 无任何崩溃相关文件。
+- head app_flutter/crash_log.txt → No such file or directory（与 A1 基线一致：
+  文件不存在、无新增记录、无 mtime 可比）。
+- prefs flutter.crash_last_crash = **false**（A1 处理值保持；若序列中发生
+  logError 会被写回 true——未发生）。
+- pidof = 2226（与 A2 开始前一致，进程未死）。
+→ **A3 通过**：529 同型操作序列下每次切页都会记录 Hero 断言错误并生成
+crash_log.txt；531 全程零记录。
+
+== A4 强停重启 ==
+- am force-stop io.legado.flutter_legado → sleep 2 → am start MainActivity
+- sleep 10 后 dump：直达书架页（搜索/更多按钮 + 空态 + 底部 5 tab），
+  全节点文本扫描「崩溃」字样 → CRASH_DIALOG_PRESENT=**False**。
+- pidof = **4031**（新进程，确系重新启动而非残留会话）。
+→ **A4 通过**：重启后无「上次运行发生崩溃」提示。
+- 截图证据：05_A4_clean_restart.png（重启后书架首页）。
+
+== 结论 ==
+A1-A4 全部通过。529 批七-1 登记的 Hero 标签冲突缺陷线索在 531 上不复现：
+同址多条结果的搜索页参与的全部路由过渡（进详情/回搜索/回书架/进阅读器/
+逐级返回）零错误记录，重启无崩溃提示。

@@ -1,0 +1,45 @@
+# A2 前置：搜索结果「地址相同的多条结果」场景证据（2.0.530 批）
+
+== 实机搜索结果（关键词 QA，全部 13 源，进度 13/13，结果 9） ==
+UI dump（两次，下滑前后）显示的 9 条结果（书名·章节数·作者）：
+1. QA测试书一 · 8 · QA作者甲        [0,693][1080,1053]
+2. QA测试书二 · 8 · QA作者乙        [0,1056][1080,1416]
+3. keep-alive: 300 · 2 · QA请求头回显 [0,1419][1080,1779]
+4. QA重试书一 · 1 · QA作者甲
+5. QA重试书二 · 1 · QA作者乙
+6. QA-BODYJS-OK测试书一 · 1 · QA作者甲
+7. QA-BODYJS-OK测试书二 · 1 · QA作者乙
+8. WebView渲染书一·QA · 1 · QA作者甲
+9. WebView渲染书二·QA · 1 · QA作者乙
+→ 列表内同时存在「QA测试书一」与「QA-BODYJS-OK测试书一」（以及 keep-alive: 300）。
+
+== 为什么这些条目地址相同（代码/数据实读） ==
+- 测试站服务器 scripts/booksource_test_site/test_site_server.py：
+  - L114 标准搜索页（/search/utf8、/search/gbk、/search/gbk-bare）：
+    ("QA测试书一", "QA作者甲", "/book/1.html")、("QA测试书二", "QA作者乙", "/book/2.html")
+  - L176 /search/bodyjs：("QA-BODY-MARK测试书一", "QA作者甲", "/book/1.html")
+    （title 经 bodyJs 替换为 QA-BODYJS-OK测试书一，href 仍 /book/1.html）
+  - L321 /echo/headers（请求头回显）：_book_entry("keep-alive: 300", "QA请求头回显", "/book/1.html")
+- 下发的 sources.json（已存 qa_helper/sources_530.json）：基本UTF8、GBK无声明、
+  GBK-meta声明、ajaxTestAll批量检测、脚本请求一致性、慢响应、bodyJs加工 的
+  bookSourceUrl/searchUrl 基地址均为 http://127.0.0.1:18931（dnsIp 源为
+  qa-dns-target.invalid、代理源为 qa-proxy-target.invalid，地址不同不参与）。
+  → 根相对路径 /book/1.html 由 resolve_url 解析为同一绝对地址
+  http://127.0.0.1:18931/book/1.html（/book/2.html 同理）。
+- 设备端佐证：searchBooks 缓存行「QA测试书一|http://127.0.0.1:18931/book/1.html|
+  QA网络-慢响应」——慢响应源（127.0.0.1 基址）确实解析出该绝对地址。
+- 去重语义（search_notifier.dart L326-337 实读）：跨桶预去重键 = 原始
+  「书名|作者|书源」三段，不含 bookUrl；桶内聚合键 = 清洗后「书名\0作者」
+  两段。不同名条目（QA测试书一 vs QA-BODYJS-OK测试书一 vs keep-alive: 300）
+  互不聚合、都入结果列表 → 列表内 ≥2 条同 bookUrl。
+- 与 529 崩溃吻合：529 批 crash_log 记录的冲突标签即
+  book-cover:http://127.0.0.1:18931/book/1.html（证据 529/30）。
+- 530 修复语义（test/widget/search_result_hero_duplicate_test.dart 头注释实读）：
+  「结果列表内重复 bookUrl 仅首条封面携带 Hero tag（参与过渡），后续重复项
+  封面不带 Hero（条目渲染/点击行为不变）」；测试构造「书名不同但 bookUrl
+  相同」两条结果复现。→ 当前实机结果列表即满足该场景（QA测试书一 +
+  QA-BODYJS-OK测试书一 + keep-alive: 300 同址 /book/1.html）。
+
+== 结论 ==
+A2 复现前置条件成立：无需额外造数据，当前 QA 搜索结果即含地址相同的多条结果。
+后续按任务序列执行页面切换，A3 以 crash_log.txt 无新增判定。

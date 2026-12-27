@@ -1,0 +1,29 @@
+# A1 前置检查与遗留崩溃记录处理（2.0.530 批，设备 io.legado.flutter_legado 530/2.0.529）
+
+== crash_log.txt 当前状态 ==
+- `run-as io.legado.flutter_legado head/ls app_flutter/crash_log.txt` → **No such file or directory**（文件不存在）。
+- 原因（代码实读）：崩溃对话框的确认处理调用 `CrashLogService.instance.clearCrashLog()`
+  （`flutter_legado/lib/src/widgets/crash_log_dialog.dart:181`）——上一轮（529 批）点「确定」
+  关闭「上次运行发生崩溃」弹窗时，应用已删除本地 crash_log.txt。
+- 弹窗数据源实证：`main.dart:46` 启动时 `getLastCrashLog()` 读 crash_log.txt（文件不存在
+  返回 null）→ `app.dart:267` 仅当 lastCrashLog 非空才弹「上次运行发生崩溃」——文件驱动。
+- 上一轮该次崩溃的完整记录已归档：`docs/evidence/batch_2.0.529_acceptance/30_crash_log_hero_1056.txt`
+  （14,921 字节，Hero 标签冲突 book-cover:http://127.0.0.1:18931/book/1.html，10:56:28）。
+
+== 遗留标记处理 ==
+- prefs `flutter.crash_last_crash` 检查值 = **true**（残留标记；`logError` 写 true，
+  `checkAndResetCrashFlag` 在 lib/ 内无调用方——grep 仅命中定义处 crash_log_service.dart:128，
+  该标记为惰性残留，不驱动弹窗）。
+- 处理：force-stop 应用后 sed 翻转 `value="true"` → `value="false"`；复查 grep 输出
+  `crash_last_crash" value="false` ✓（翻转前 grep -c 匹配 1）。
+
+== app_flutter/ 目录清单（处理前后一致，无崩溃相关文件） ==
+- app_log.txt 616B（mtime 10:57，内容为先存布局告警条目）
+- archive_import/、backup/、flutter_assets/、legado.db（409,600B @11:00）、legado.db-shm/-wal
+- res_timestamp-530-1798339173211
+- backup/ 仅含 2026-12-26 23:33 的旧文件 legado_backup_1798299231684.json（514B）——
+  无今日崩溃的带时间戳副本。
+
+== A3 基线 ==
+- crash_log.txt：不存在（无内容、无 mtime 可比）。A2 复现序列后若该文件仍不存在或无新增
+  记录，即「没有新增记录」成立。
