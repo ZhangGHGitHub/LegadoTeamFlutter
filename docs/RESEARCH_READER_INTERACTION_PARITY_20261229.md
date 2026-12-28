@@ -1,5 +1,7 @@
 # 阅读页三处交互调研：正文长按菜单 / 章节跳转 / 自动翻页
 
+> **阅读提示（主代理 2026-12-29 补注）**：本文是改动之前的调研快照。其中各节「我方」的描述（字段名、存储键、行号和行为）反映的是 2.0.541 及更早版本的实现。自动翻页已经在 2.0.542 改成参考版的形态，第三节的「3.3 我方」和「3.4 差异」表中「我方」一列不再代表当前代码；当前的做法以 `CHANGELOG.md` 的 2.0.542 条目和后续计划文档的记录为准。正文长按菜单和章节跳转尚未改动。
+
 日期：2026-12-29
 调研范围（只读）：参考版 `D:\OH-WorkSpace\LegadoTeam\legado-with-MD3`、Android 原版 `D:\OH-WorkSpace\LegadoTeam\legado-upstream`、我方 `D:\OH-WorkSpace\LegadoTeam\legado`（Flutter 在 `flutter_legado\lib`）。
 证据截图线索（来源 `docs\evidence\batch_2.0.521_acceptance`，仅作线索，结论以源码为准）：
