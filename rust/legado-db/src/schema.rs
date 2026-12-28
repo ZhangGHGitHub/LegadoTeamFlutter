@@ -123,7 +123,15 @@ use legado_core::{LegadoError, LegadoResult};
 ///   `BookDao.kt` 四条 SQL），不走 `books.group` 字段。无 DDL。
 ///   Migration121To122 幂等播种（`INSERT OR IGNORE`，不覆盖用户
 ///   改名/显隐/排序），并纳入开库自愈 `repair_legacy_columns`。
-pub const SCHEMA_VERSION: u32 = 122;
+/// - v123：阅读记录明细与会话数据层（T2 第一批项 4，对齐参考版
+///   `ReadRecordDetail.kt` / `ReadRecordSession.kt` 与 Room schema 133）：
+///   新增 `readRecordDetail`（主键 `(deviceId, bookName, bookAuthor, date)`，
+///   列 `readTime/readWords/firstReadTime/lastReadTime`）与
+///   `readRecordSession`（自增 `id` + `deviceId/bookName/bookAuthor/bookUrl`
+///   归属 + `startTime/endTime/words`）。两表无外键、本批仅写不查；
+///   Migration122To123 幂等建表，并纳入开库自愈 `repair_legacy_columns`。
+///   既有 `readRecord`/`readRecordDaily` 保留不动（热力图仍用 `readRecordDaily`）。
+pub const SCHEMA_VERSION: u32 = 123;
 
 /// 初始化全部 Schema（创建所有表）
 pub fn init_schema(conn: &Connection) -> LegadoResult<()> {
@@ -157,6 +165,10 @@ pub fn init_schema(conn: &Connection) -> LegadoResult<()> {
         .map_err(|e| LegadoError::Database(format!("创建 txtTocRules 表失败: {e}")))?;
     conn.execute_batch(CREATE_READ_RECORD)
         .map_err(|e| LegadoError::Database(format!("创建 readRecord 表失败: {e}")))?;
+    conn.execute_batch(CREATE_READ_RECORD_DETAIL)
+        .map_err(|e| LegadoError::Database(format!("创建 readRecordDetail 表失败: {e}")))?;
+    conn.execute_batch(CREATE_READ_RECORD_SESSION)
+        .map_err(|e| LegadoError::Database(format!("创建 readRecordSession 表失败: {e}")))?;
     conn.execute_batch(CREATE_AUTO_TASK_RULES)
         .map_err(|e| LegadoError::Database(format!("创建 auto_task_rules 表失败: {e}")))?;
     conn.execute_batch(CREATE_CACHED_CHAPTERS)
@@ -564,6 +576,47 @@ CREATE TABLE IF NOT EXISTS readRecord (
     displayAuthor TEXT NOT NULL DEFAULT '',
     metadataEditedAt INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(deviceId, bookName, author)
+);
+";
+
+/// readRecordDetail 表（v123，逐列对齐参考版 `ReadRecordDetail.kt:7-30` /
+/// Room schema 133）
+///
+/// 逐书逐日阅读明细：主键 `(deviceId, bookName, bookAuthor, date)`；
+/// `readTime` 当天阅读时长（毫秒）、`readWords` 当天阅读字数（我方口径为章节
+/// 真实字数，参考版为章节序号近似）、`firstReadTime`/`lastReadTime` 当天
+/// 首次/最后一次阅读时间（毫秒时间戳）。无外键；本批仅写不查。
+pub const CREATE_READ_RECORD_DETAIL: &str = "
+CREATE TABLE IF NOT EXISTS readRecordDetail (
+    deviceId TEXT NOT NULL,
+    bookName TEXT NOT NULL,
+    bookAuthor TEXT NOT NULL DEFAULT '',
+    date TEXT NOT NULL,
+    readTime INTEGER NOT NULL DEFAULT 0,
+    readWords INTEGER NOT NULL DEFAULT 0,
+    firstReadTime INTEGER NOT NULL DEFAULT 0,
+    lastReadTime INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(deviceId, bookName, bookAuthor, date)
+);
+";
+
+/// readRecordSession 表（v123，逐列对齐参考版 `ReadRecordSession.kt:9-47` /
+/// Room schema 133）
+///
+/// 逐次阅读会话：`id` 自增主键；`deviceId/bookName/bookAuthor/bookUrl` 归属
+/// （`bookUrl` 为空串表示未归属的历史会话）；`startTime`/`endTime` 会话起止
+/// （毫秒时间戳）；`words` 本次会话字数（我方存章节真实字数，参考版存章节
+/// 序号）。无外键；本批仅写不查。
+pub const CREATE_READ_RECORD_SESSION: &str = "
+CREATE TABLE IF NOT EXISTS readRecordSession (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    deviceId TEXT NOT NULL,
+    bookName TEXT NOT NULL,
+    bookAuthor TEXT NOT NULL DEFAULT '',
+    bookUrl TEXT NOT NULL DEFAULT '',
+    startTime INTEGER NOT NULL,
+    endTime INTEGER NOT NULL,
+    words INTEGER NOT NULL
 );
 ";
 

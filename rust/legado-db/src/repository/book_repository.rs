@@ -137,11 +137,19 @@ impl<'a> BookRepository<'a> {
     }
 
     /// 删除指定 bookUrl 的书籍
+    ///
+    /// [T2 项 4] 删除书架行之前先把该书的章节进度/标题/封面写入
+    /// `readRecord` 快照（对齐原版 `Book.delete()` → `saveReadRecordSnapshot()`），
+    /// 再删除书籍行（chapters 经外键级联清理）。快照写入与删除同事务。
     pub fn delete_by_url(&self, book_url: &str) -> LegadoResult<()> {
-        self.conn
-            .execute("DELETE FROM books WHERE bookUrl = ?1", params![book_url])
-            .map_err(|e| LegadoError::Database(format!("删除失败: {e}")))?;
-        Ok(())
+        crate::connection::in_transaction(self.conn, "删除书籍", |conn| {
+            if let Some(book) = BookRepository::new(conn).find_by_url(book_url)? {
+                super::read_record_repository::save_read_record_snapshot(conn, &book)?;
+            }
+            conn.execute("DELETE FROM books WHERE bookUrl = ?1", params![book_url])
+                .map_err(|e| LegadoError::Database(format!("删除失败: {e}")))?;
+            Ok(())
+        })
     }
 
     /// 书籍级阅读记录开关（批35，对齐原版 `BookDao.setReadRecordDisabled`）

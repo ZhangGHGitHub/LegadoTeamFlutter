@@ -168,6 +168,10 @@ pub fn repair_legacy_columns(conn: &Connection) -> LegadoResult<()> {
     // 已到 122 但缺行」（手工构造的旧备份恢复等）场景（v122 迁移同用该函数）。
     super::companion_groups_v122::ensure_companion_groups_v122(conn)?;
 
+    // [T2 项 4 | 2026-12-28] readRecordDetail / readRecordSession 建表（幂等）：
+    // 兜住「user_version 已到 123 但缺表」场景（v123 迁移同用该函数）。
+    super::read_record_session_v123::ensure_read_record_session_v123(conn)?;
+
     Ok(())
 }
 

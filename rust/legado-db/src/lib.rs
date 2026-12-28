@@ -67,7 +67,9 @@ pub use repository::highlight_tag_rule_repository::HighlightTagRuleRepository;
 pub use repository::http_tts_repository::{HttpTts, HttpTtsRepository};
 pub use repository::keyboard_assist_repository::{KeyboardAssist, KeyboardAssistRepository};
 pub use repository::read_record_repository::{
-    decode_read_record_authors, merge_restored_read_record, ReadRecord, ReadRecordRepository,
+    decode_read_record_authors, merge_restored_read_record, normalize_read_record_identity,
+    ReadRecord, ReadRecordDetail, ReadRecordRepository, ReadRecordSession,
+    CONTINUOUS_READ_SESSION_GAP_MS,
 };
 pub use repository::replace_rule_repository::ReplaceRuleRepository;
 pub use repository::review_repository::ReviewRepository;

@@ -1061,6 +1061,24 @@ abstract class BookApi {
   /// 对齐 API_CONTRACT `readRecordDailyList`；返回 `[{date, seconds}]`（按日期升序）。
   Future<List<Map<String, dynamic>>> readRecordDailyList(int year);
 
+  /// 提交一次阅读会话（T2 项 4，契约 §2.12）
+  ///
+  /// 事务写入 `readRecordSession` / `readRecordDetail`（只写这两张新表；
+  /// `readRecord` 总时长与 `readRecordDaily` 仍由 [putReadRecord] 维护）：
+  /// 书级 `disableReadRecord` 跳过、书名/作者归一化、同会话幂等去重、
+  /// 跨零点按本地日期拆分明细、连续会话间隔 ≤20 分钟合并。
+  /// [bookName]/[bookAuthor] 为书名/作者；[bookUrl] 为书籍地址（副本归属，
+  /// 可为空串）；[startTime]/[endTime] 为会话起止毫秒时间戳；[words] 为本次
+  /// 会话累计的章节真实字数。返回是否实际写入（`false` 表示跳过/重复/非法）。
+  Future<bool> readRecordCommitSession(
+    String bookName,
+    String bookAuthor,
+    String bookUrl,
+    int startTime,
+    int endTime,
+    int words,
+  );
+
   // ========== RSS 收藏操作 ==========
 
   /// 获取所有 RSS 收藏

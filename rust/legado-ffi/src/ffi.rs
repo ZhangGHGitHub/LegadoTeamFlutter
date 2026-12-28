@@ -2315,6 +2315,37 @@ pub mod ffi {
         Ok(rt)
     }
 
+    /// 提交一次阅读会话（T2 第一批项 4，契约 §2.12 `readRecordCommitSession`）
+    ///
+    /// 事务写入阅读会话表 `readRecordSession` 与逐书逐日明细表 `readRecordDetail`：
+    /// 书级 `disableReadRecord` 跳过、书名/作者空白折叠归一化、同会话幂等去重、
+    /// 跨零点按本地时区拆分逐日累加（会话字数只计入会话开始那一天）、连续会话
+    /// 间隔 ≤20 分钟时合并为同一会话并累加字数。
+    ///
+    /// **只写这两张新表**：不读写既有 `readRecord`（累计总时长/最后阅读时间），
+    /// 也不改动 `readRecordDaily`（全库按日秒数）——这两项仍由既有
+    /// `read_record_upsert` 写路径独家维护，两条写路径互不交错。
+    ///
+    /// 返回是否实际写入（`false` = 书级关闭跳过、重复提交或 `end_time <= start_time`）。
+    pub fn read_record_commit_session(
+        book_name: String,
+        book_author: String,
+        book_url: String,
+        start_time: i64,
+        end_time: i64,
+        words: i64,
+    ) -> Result<bool, BridgeError> {
+        let written = crate::api::read_record_api::commit_read_session(
+            &book_name,
+            &book_author,
+            &book_url,
+            start_time,
+            end_time,
+            words,
+        )?;
+        Ok(written)
+    }
+
     /// 按年查询每日阅读时长列表（热力图"每日时长"模式数据源）
     ///
     /// 返回 JSON：`[{"date":"2026-08-29","seconds":3600},...]`（按日期升序）。

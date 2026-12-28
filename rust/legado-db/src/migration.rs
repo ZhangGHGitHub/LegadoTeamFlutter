@@ -14,6 +14,7 @@ pub mod highlight_rule_columns_v110;
 pub mod migrations;
 pub mod origin_book_url_v109;
 pub mod privacy_flags_v119;
+pub mod read_record_session_v123;
 pub mod read_record_v113;
 pub mod reverse_toc_display_v116;
 pub mod room_align_v105;
@@ -97,6 +98,8 @@ impl MigrationRegistry {
         self.register(Box::new(tag_rules_v121::Migration120To121));
         // 智能伴生分组 D3：新增 Migration121To122（播种五条伴生分组行）
         self.register(Box::new(companion_groups_v122::Migration121To122));
+        // T2 项 4：新增 Migration122To123（readRecordDetail / readRecordSession 两表）
+        self.register(Box::new(read_record_session_v123::Migration122To123));
     }
 
     /// 注册单个迁移
@@ -374,7 +377,8 @@ mod tests {
         // R42 阶段 2A：新增 Migration119To120（book_character_profiles）→ 30
         // 批3：新增 Migration120To121（highlight_tag_rules/tag_group_rules）→ 31
         // 智能伴生分组 D3：新增 Migration121To122（伴生分组播种）→ 32
-        assert_eq!(list.len(), 32);
+        // T2 项 4：新增 Migration122To123（readRecordDetail / readRecordSession）→ 33
+        assert_eq!(list.len(), 33);
         assert_eq!(list[0].0, 90);
         assert_eq!(list[0].1, 91);
     }

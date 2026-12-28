@@ -1320,4 +1320,27 @@ mixin MockBookApiReaderData on MockBookApiStore implements BookApi {
   @override
   Future<List<Map<String, dynamic>>> readRecordDailyList(int year) async =>
       const [];
+
+  /// 提交一次阅读会话（T2 项 4，契约 §2.12）
+  ///
+  /// Mock 仅保留门控语义：非法区间/书级关闭返回 false，其余返回 true
+  /// （会话/明细表无 Mock 查询消费方，内部累计仍由 putReadRecord 负责）。
+  @override
+  Future<bool> readRecordCommitSession(
+    String bookName,
+    String bookAuthor,
+    String bookUrl,
+    int startTime,
+    int endTime,
+    int words,
+  ) async {
+    if (endTime <= startTime) return false;
+    if (bookUrl.isNotEmpty) {
+      final disabled = _books
+          .where((b) => b.bookUrl == bookUrl)
+          .any((b) => b.disableReadRecord);
+      if (disabled) return false;
+    }
+    return true;
+  }
 }

@@ -19,3 +19,6 @@ regex = { workspace = true }
 md5 = "0.7"
 # 迁移存量 highlightRules 行 uuid 随机回填（P2-11，对齐原版 UUID.randomUUID()）
 uuid = { workspace = true }
+# 阅读会话跨零点按本地时区分日拆分（read_record_session_v123 / save_read_session）
+# 与 legado-ffi 既有 chrono 依赖同版本，lock 已包含，零新增传递依赖
+chrono = "0.4"

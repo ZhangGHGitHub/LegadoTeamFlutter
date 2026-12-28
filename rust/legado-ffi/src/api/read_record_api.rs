@@ -126,6 +126,43 @@ pub fn upsert_read_record(
     })
 }
 
+/// 提交一次阅读会话（T2 第一批项 4，契约 §2.12 `readRecordCommitSession`）
+///
+/// 构造本机（`deviceId = ""`）会话并交给
+/// [`legado_db::ReadRecordRepository::save_read_session`] 事务处理：
+/// 书级 `disableReadRecord` 跳过、书名/作者归一化、同会话幂等去重、
+/// 跨零点按日拆分明细、连续会话间隔 ≤20 分钟合并。
+///
+/// 只写 `readRecordSession` 与 `readRecordDetail`（契约 §2.12 最终口径）：
+/// 不读写既有 `readRecord`（累计总时长/最后阅读时间），也不改动
+/// `readRecordDaily`（全库按日秒数）——两者仍由 [`upsert_read_record`]
+/// 写路径独家维护。
+///
+/// 返回是否实际写入（`false` = 书级关闭跳过、重复提交或 `end_time <= start_time`）。
+pub fn commit_read_session(
+    book_name: &str,
+    book_author: &str,
+    book_url: &str,
+    start_time: i64,
+    end_time: i64,
+    words: i64,
+) -> LegadoResult<bool> {
+    with_database(|db| {
+        let repo = ReadRecordRepository::new(db.connection());
+        let session = legado_db::ReadRecordSession {
+            id: 0,
+            device_id: ReadRecordRepository::LOCAL_DEVICE_ID.to_string(),
+            book_name: book_name.to_string(),
+            book_author: book_author.to_string(),
+            book_url: book_url.to_string(),
+            start_time,
+            end_time,
+            words,
+        };
+        repo.save_read_session(&session)
+    })
+}
+
 /// 删除指定书籍的阅读记录
 pub fn delete_read_record(book_name: &str) -> LegadoResult<bool> {
     with_database(|db| {
@@ -360,5 +397,138 @@ mod tests {
             0,
             "clearReadRecords 必须同时清空 readRecordDaily（B10）"
         );
+    }
+
+    /// [T2 项 4] `read_record_commit_session` 端到端：只写入会话 + 逐日明细，
+    /// 既有 readRecord（总时长/最后阅读时间）与 readRecordDaily 完全不变，
+    /// 重复提交幂等去重。
+    #[test]
+    fn test_read_record_commit_session_writes_session_detail_only() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        let book = "FFI会话提交书";
+        let author = "FFI作者";
+        let _ = delete_read_record(book);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let year: i32 = today[..4].parse().unwrap();
+
+        // 预置既有阅读记录（由原有 putReadRecord 写路径维护）：会话提交后必须原样保留
+        upsert_read_record(book, 90_000, None).unwrap();
+        let records_before = serde_json::to_string(&get_read_records().unwrap()).unwrap();
+        let daily_before = daily_seconds_today(&today, year);
+
+        let start = 1_800_000_000_000i64;
+        let end = start + 120_000;
+        assert!(
+            commit_read_session(book, author, "u://ffi-session", start, end, 1500).unwrap(),
+            "首次提交应写入"
+        );
+        assert!(
+            !commit_read_session(book, author, "u://ffi-session", start, end, 1500).unwrap(),
+            "同会话重复提交应去重"
+        );
+
+        // 只写两张新表：readRecord 全部行与字段、readRecordDaily 必须完全不变
+        assert_eq!(
+            serde_json::to_string(&get_read_records().unwrap()).unwrap(),
+            records_before,
+            "会话提交后 readRecord 的所有行和字段必须完全不变"
+        );
+        assert_eq!(
+            daily_seconds_today(&today, year),
+            daily_before,
+            "会话提交后 readRecordDaily 必须不变"
+        );
+
+        let (session_count, detail_count, detail_time, detail_words): (i64, i64, i64, i64) =
+            with_database(|db| {
+                let conn = db.connection();
+                let session_count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM readRecordSession WHERE bookName = ?1",
+                        rusqlite::params![book],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| legado_core::LegadoError::Database(format!("查询失败: {e}")))?;
+                let (detail_count, detail_time, detail_words): (i64, i64, i64) = conn
+                    .query_row(
+                        "SELECT COUNT(*), COALESCE(SUM(readTime), 0), COALESCE(SUM(readWords), 0)
+                         FROM readRecordDetail WHERE bookName = ?1",
+                        rusqlite::params![book],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(|e| legado_core::LegadoError::Database(format!("查询失败: {e}")))?;
+                Ok((session_count, detail_count, detail_time, detail_words))
+            })
+            .unwrap();
+        assert_eq!(session_count, 1, "不得产生重复会话");
+        assert_eq!(detail_count, 1, "应写入一条逐日明细");
+        assert_eq!(detail_time, 120_000);
+        assert_eq!(detail_words, 1500);
+
+        let _ = delete_read_record(book);
+    }
+
+    /// [T2 项 4] 书级开关为真时 `read_record_commit_session` 整次跳过
+    #[test]
+    fn test_read_record_commit_session_skips_disabled_book() {
+        let _db_guard = crate::db_state::ensure_test_db();
+        let book_url = "https://t2-read-record-session-guard.example.com/book/1";
+        let book_name = "FFI关闭记录会话书";
+
+        with_database(|db| {
+            let repo = legado_db::BookRepository::new(db.connection());
+            let _ = repo.delete_by_url(book_url);
+            repo.insert(&legado_core::models::Book {
+                book_url: book_url.to_string(),
+                name: book_name.to_string(),
+                author: "FFI作者".to_string(),
+                origin: "https://t2-guard.example.com".to_string(),
+                ..legado_core::models::Book::default()
+            })
+        })
+        .expect("测试书入库失败");
+        let _ = delete_read_record(book_name);
+        let _ =
+            crate::api::bookshelf::set_read_record_disabled(book_url, true).expect("开关置真失败");
+
+        let start = 1_800_001_000_000i64;
+        let end = start + 60_000;
+        assert!(
+            !commit_read_session(book_name, "FFI作者", book_url, start, end, 300).unwrap(),
+            "书级关闭应跳过"
+        );
+        let counts: (i64, i64) = with_database(|db| {
+            let conn = db.connection();
+            let sessions: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM readRecordSession WHERE bookName = ?1",
+                    rusqlite::params![book_name],
+                    |row| row.get(0),
+                )
+                .map_err(|e| legado_core::LegadoError::Database(format!("查询失败: {e}")))?;
+            let records: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM readRecord WHERE bookName = ?1",
+                    rusqlite::params![book_name],
+                    |row| row.get(0),
+                )
+                .map_err(|e| legado_core::LegadoError::Database(format!("查询失败: {e}")))?;
+            Ok((sessions, records))
+        })
+        .unwrap();
+        assert_eq!(counts, (0, 0), "关闭后不得写入会话/阅读记录");
+
+        let _ = crate::api::bookshelf::set_read_record_disabled(book_url, false);
+        assert!(
+            commit_read_session(book_name, "FFI作者", book_url, start, end, 300).unwrap(),
+            "重新开启后应恢复写入"
+        );
+
+        let _ = delete_read_record(book_name);
+        with_database(|db| {
+            let _ = legado_db::BookRepository::new(db.connection()).delete_by_url(book_url);
+            Ok(())
+        })
+        .ok();
     }
 }

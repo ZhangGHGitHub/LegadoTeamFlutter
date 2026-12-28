@@ -359,6 +359,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     _audioNotifier = ref.read(audioNotifierProvider.notifier);
     // [预下载批量] 同理由：dispose 取消在途批量预下载任务只使用该引用
     _readerNotifier = ref.read(readerNotifierProvider.notifier);
+    // [阅读会话自动提交] 页面挂载后允许会话自动提交定时器运行；
+    // dispose 经 destroyReadSession 取消定时器并解除挂载
+    _readerNotifier.attachReadSessionPage();
     // F6：音量键翻页（对标 volumeKeyPage / volumeKeyPageOnPlay）
     // [设备验收 P1] Android 走原生 ReaderKeysBridge 捕获（不依赖
     // FlutterView 焦点）；桌面/iOS 无该通道，保留 HardwareKeyboard。
@@ -618,6 +621,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     } catch (e) {
       debugPrint('阅读器 dispose 取消预下载批量失败（忽略）：$e');
     }
+    // [T2 项 4] 退出阅读器：销毁阅读会话（串行提交剩余尾段并停止会话、
+    // 取消定时器，对齐原版 ReadBookViewModel.onCleared；满 10 秒才写入）。
+    // 使用 initState 捕获的 Notifier（dispose 阶段 ref 已 unmounted）。
+    try {
+      unawaited(_readerNotifier.destroyReadSession());
+    } catch (e) {
+      debugPrint('阅读器 dispose 销毁阅读会话失败（忽略）：$e');
+    }
     // [批9c] 离开文本阅读器撤销 EveryTime 目标授权（路由层 PrivateReadGate
     // 也会撤销，此处覆盖“gate 未被重建但阅读器被销毁”的边角路径）。
     final privacyNotifier = _privacyNotifier;
@@ -655,11 +666,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       case AppLifecycleState.paused:
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
-        // 切后台/窗口分离/进程分离：当前章内位置立即落库
-        unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
-      case AppLifecycleState.resumed:
       case AppLifecycleState.hidden:
-        break;
+        // 切后台/窗口分离/进程分离/窗口隐藏：当前章内位置立即落库
+        unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
+        // [审查项6/复核] 进入后台/息屏/隐藏：先以暂停时刻提交当前会话段并
+        // 停止会话（可重复调用），后台停留时间不计入阅读时长
+        unawaited(ref.read(readerNotifierProvider.notifier).pauseReadSession());
+      case AppLifecycleState.resumed:
+        // [审查项6] 回到前台：重新开始一段新的阅读会话
+        unawaited(ref.read(readerNotifierProvider.notifier).resumeReadSession());
     }
   }
 

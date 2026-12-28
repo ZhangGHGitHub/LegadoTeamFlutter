@@ -745,4 +745,24 @@ mixin RustApiReaderData on RustApiDecode implements BookApi {
     final json = await bridge.readRecordDailyList(year: year);
     return _decodeList(json, 'bookApi').cast<Map<String, dynamic>>();
   }
+
+  /// 提交一次阅读会话（T2 项 4，契约 §2.12）
+  @override
+  Future<bool> readRecordCommitSession(
+    String bookName,
+    String bookAuthor,
+    String bookUrl,
+    int startTime,
+    int endTime,
+    int words,
+  ) async {
+    return bridge.readRecordCommitSession(
+      bookName: bookName,
+      bookAuthor: bookAuthor,
+      bookUrl: bookUrl,
+      startTime: startTime,
+      endTime: endTime,
+      words: words,
+    );
+  }
 }
