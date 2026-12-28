@@ -1241,6 +1241,26 @@ class SettingsService {
     }
   }
 
+  // ===== 首启 4 页引导（对齐参考版 LocalConfig.isFirstOpenApp）=====
+
+  /// 读取「是否首次启动」并在首次读到 true 时写为 false（读后即清）
+  ///
+  /// 对齐参考版 `LocalConfig.isFirstOpenApp`：偏好缺省视为首次启动（true）；
+  /// 一旦读到 true 就落盘 false，使引导只显示一次（升级/重启不重置）。
+  /// 写失败不影响本次返回值，仍按首次启动处理。
+  Future<bool> getFirstOpen() async {
+    final firstOpen = await getBoolPref(PrefKeys.firstOpen, defaultValue: true);
+    if (firstOpen) {
+      await clearFirstOpen();
+    }
+    return firstOpen;
+  }
+
+  /// 把首启标志写为「已显示」（false）
+  Future<void> clearFirstOpen() async {
+    await setBoolPref(PrefKeys.firstOpen, false);
+  }
+
   /// 移除偏好（恢复默认，对齐原版 removePref）
   Future<void> removePref(String key) async {
     try {

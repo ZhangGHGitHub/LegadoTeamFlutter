@@ -513,6 +513,14 @@ class PrefKeys {
   /// 欢迎页显示图标（夜间，默认 true）
   static const welcomeShowIconDark = 'welcomeShowIconDark';
 
+  // ===== 首启 4 页引导（对齐参考版 LocalConfig.isFirstOpenApp）=====
+
+  /// 是否首次启动（默认 true；读到即写 false，只显示一次引导）
+  ///
+  /// 对齐参考版 `LocalConfig.isFirstOpenApp` 的 SP `firstOpen` 键；仅备份侧
+  /// 排除（见 `RestoreIgnorePrefs.backupExcludedKeys`），不随备份往返。
+  static const firstOpen = 'firstOpen';
+
   // ===== 封面设置（pref_config_cover.xml）=====
 
   /// 仅 Wifi 加载封面（默认 false）

@@ -107,6 +107,11 @@ class RestoreIgnorePrefs {
     // [设备验收 P2] ServerService.migratedPrefKey：远程书库一次性迁移标记；
     // 仅备份侧排除，旧备份仍可读取并应用，避免新设备误跳过迁移
     'remote_servers_migrated',
+    // [首启 4 页引导] 首启标志：设备级一次性状态（读到即写 false，只显示
+    // 一次引导）；对齐参考版 LocalConfig（SP "local" 的 firstOpen 不在
+    // settings 导出范围）与原版 privacyPolicyOk 不随备份，仅备份侧排除，
+    // 恢复旧备份（无该键）不误改目标机标志
+    PrefKeys.firstOpen,
   };
 
   /// 阅读界面相关键（对齐 BackupConfig.readPrefKeys + Flutter 阅读偏好）

@@ -27,6 +27,8 @@ import 'screens/highlight_tag_rules_screen.dart';
 import 'screens/other_settings_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/import_screen.dart';
+// [首启 4 页引导 | 2026-12-28] 首次启动引导页（对齐参考版 OnboardingScreen）
+import 'screens/onboarding_screen.dart';
 import 'screens/qrcode_screen.dart';
 import 'screens/search_content_screen.dart';
 import 'screens/read_record_screen.dart';
@@ -186,6 +188,8 @@ class AppRoutes {
   static const fileManage = '/file_manage';
   static const qrcode = '/qrcode';
   static const welcome = '/welcome';
+  // [首启 4 页引导 | 2026-12-28] 首次启动引导页（闪屏结束后按首启标志分流）
+  static const onboarding = '/onboarding';
   static const welcomeConfig = '/welcome_config';
   static const browser = '/browser';
   static const video = '/video';
@@ -484,6 +488,8 @@ class AppRoutes {
     fileManage: (_) => const FileManageScreen(),
     qrcode: (_) => const QrcodeScreen(),
     welcome: (_) => const WelcomeScreen(),
+    // [首启 4 页引导 | 2026-12-28] 首次启动引导页
+    onboarding: (_) => const OnboardingScreen(),
     welcomeConfig: (_) => const WelcomeConfigScreen(),
     browser: (context) {
       final args = ModalRoute.of(context)?.settings.arguments;

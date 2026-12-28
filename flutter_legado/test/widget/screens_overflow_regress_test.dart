@@ -16,11 +16,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_legado/src/constants/pref_keys.dart';
 import 'package:flutter_legado/src/models/book.dart';
 import 'package:flutter_legado/src/models/rss_article.dart';
 import 'package:flutter_legado/src/models/rss_source.dart';
 import 'package:flutter_legado/src/providers/audio/audio_notifier.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
+import 'package:flutter_legado/src/routes.dart';
 import 'package:flutter_legado/src/services/audio_service.dart';
 import 'package:flutter_legado/src/services/mock_book_api.dart';
 import 'package:flutter_legado/src/screens/about_screen.dart';
@@ -92,7 +94,9 @@ void main() {
   setUpAll(registerFallbacks);
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    // [首启 4 页引导] 统一置为非首次启动：否则闪屏在 500ms 后跳转引导页，
+    // 本文件推进 600ms 断言时 WelcomeScreen 已不在界面上，布局检查失效。
+    SharedPreferences.setMockInitialValues({PrefKeys.firstOpen: false});
     api = MockBookApi();
     final mockAudio = MockAudioService();
     when(() => mockAudio.init()).thenAnswer((_) async {});
@@ -121,7 +125,11 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(home: screen),
+        child: MaterialApp(
+          home: screen,
+          // [首启 4 页引导] 闪屏首启分流会导航到 /onboarding，测试宿主登记占位路由
+          routes: {AppRoutes.onboarding: (_) => const SizedBox.shrink()},
+        ),
       ),
     );
     await tester.pump();

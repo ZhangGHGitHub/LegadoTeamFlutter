@@ -98,3 +98,5 @@ flutter:
     # About 页（对标 Android assets/updateLog.md + disclaimer.md）
     - assets/updateLog.md
     - assets/disclaimer.md
+    # 首启引导隐私页（对齐参考版 assets/privacyPolicy.md）
+    - assets/privacyPolicy.md

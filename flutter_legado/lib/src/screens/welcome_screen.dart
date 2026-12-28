@@ -108,6 +108,16 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen>
     _navigating = true;
     _timer?.cancel();
 
+    // [首启 4 页引导 | 2026-12-28] 闪屏结束后先判首启标志（读后即清，只显示
+    // 一次）：首次启动进入引导页，非首次照旧进入主界面（对齐参考版
+    // MainActivity.checkStartupRoute + LocalConfig.isFirstOpenApp）。
+    final firstOpen = await _settings.getFirstOpen();
+    if (!mounted) return;
+    if (firstOpen) {
+      await Navigator.of(context).pushReplacementNamed(AppRoutes.onboarding);
+      return;
+    }
+
     Book? lastRead;
     final defaultToRead = await _settings.getBoolPref(
       PrefKeys.defaultToRead,

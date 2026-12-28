@@ -7228,4 +7228,62 @@ class AppStrings {
   static String get readerThemePackageWebUnsupported => _get(
       'Web 端不支持导入主题包（压缩包），请改用 JSON 导入',
       'Importing theme packages (zip) is not supported on the web; use JSON import instead');
+
+  // ----- [首启 4 页引导 | 2026-12-28] 文案对齐参考版 values-zh-rCN/
+  // strings.xml：onboarding_title_*（1816-1819）、onboarding_summary_*
+  // （1820-1823）、onboarding_next_*（1824-1826）、onboarding_webdav_test_error
+  // （1831）、welcome_book_folder_tip/not_selected（1814-1815）、
+  // select_book_folder（1285）、web_dav_url/account/pw（803-798）、
+  // set_local_password_summary（1546）；英文对齐参考版 values/strings.xml -----
+  static String get onboardingTitleWelcome => _get('欢迎', 'Welcome');
+  static String get onboardingTitleBackup => _get('备份与恢复', 'Backup & Restore');
+  static String get onboardingTitleBookFolder => _get('书籍文件夹', 'Book Folder');
+  static String get onboardingTitleTheme => _get('主题样式', 'Theme Style');
+  static String get onboardingSummaryWelcome =>
+      _get('请先阅读应用的服务条款与用户协议。', 'Please read the terms of service and user agreement first.');
+  static String get onboardingSummaryBackup =>
+      _get('此处可设置云同步与恢复应用备份。', 'Set up cloud sync and restore app backups here.');
+  static String get onboardingSummaryBookFolder =>
+      _get('请选择保存本地书籍的文件夹。', 'Choose the folder for saving local books.');
+  static String get onboardingSummaryTheme =>
+      _get('在这里设置您喜爱的样式。', 'Set up your favorite style here.');
+  static String get onboardingNextAgree => _get('阅读并同意', 'Agree & Continue');
+  static String get onboardingNextStep => _get('下一步', 'Next');
+  static String get onboardingNextDone => _get('完成', 'Done');
+  static String onboardingWebDavTestError(String reason) =>
+      'WebDavError\n$reason';
+  static String get onboardingWebDavUrlLabel =>
+      _get('WebDav 服务器地址', 'WebDAV Server Address');
+  static String get onboardingWebDavAccountLabel =>
+      _get('WebDav 账号', 'WebDAV Account');
+  static String get onboardingWebDavPasswordLabel =>
+      _get('WebDav 密码', 'WebDAV Password');
+  static String get onboardingLocalPasswordSummary => _get(
+      '本地密码用来对备份的敏感信息加密和解密，如需在不同设备之间同步，本地密码需一致。',
+      'The local password is used to encrypt and decrypt the sensitive information of the backup, if you need to synchronize between different devices, the local password should be the same.');
+  static String get welcomeBookFolderTip => _get(
+      '设置本地书籍保存目录，后续也可在设置中修改。',
+      'Set where local books are stored. You can change it later in Settings.');
+  static String get welcomeBookFolderNotSelected =>
+      _get('未选择文件夹', 'No folder selected');
+  static String get selectBookFolder => _get(
+      '选择保存书籍的文件夹',
+      'Select the folder where the books are saved');
+
+  // ----- [首启 4 页引导 · 第 2 页恢复 | 2026-12-28] 流程与文案对齐参考版
+  // values-zh-rCN strings.xml：loading（357）、onboarding_jianguoyun_limit
+  // （1828）、onboarding_restore_error_dialog（1829）、
+  // onboarding_webdav_restore_error（1830）、onboarding_local_restore_error
+  // （1832）；英文对齐参考版 values/strings.xml -----
+  static String get onboardingLoading => _get('加载中…', 'Loading…');
+  static String get onboardingJianguoyunLimit => _get(
+      '由于坚果云限制列出文件数量，部分备份可能未显示，请及时清理旧备份',
+      'Due to the JianGuoYun limit on the number of listed files, some backups may not be shown. Please clean up old backups.');
+  static String onboardingRestoreErrorDialog(String reason) =>
+      _get('WebDavError\n$reason\n将从本地备份恢复。',
+          'WebDavError\n$reason\nWill restore from local backup.');
+  static String onboardingWebDavRestoreError(String reason) =>
+      _get('WebDav恢复出错\n$reason', 'WebDav restore error\n$reason');
+  static String onboardingLocalRestoreError(String reason) =>
+      _get('本地恢复出错\n$reason', 'Local restore error\n$reason');
 }
