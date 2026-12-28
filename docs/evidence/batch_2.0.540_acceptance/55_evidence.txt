@@ -1,0 +1,103 @@
+== 2.0.540 验收证据（原始查询记录） ==
+设备：MuMu Test测试 index 1，192.168.100.62:5555（现场探测 wlan0），Android 15 / SM-G9900 / 1080x1920 / density 480 / uid=2000
+安装后：versionName=2.0.540 versionCode=541 DEBUGGABLE lastUpdateTime=2026-12-29 04:13:04
+
+== 基线（安装后首次启动前查询） ==
+PRAGMA user_version=123
+books=0, readRecord=2 (QA测试书一 1472658 / QA预加载书一 155726), readRecordSession=0, readRecordDetail=0
+readRecordDaily: 2026-12-27|2087, 2026-12-28|4049
+prefs: firstOpen=false, crash_last_crash=false, app_theme_mode=dark
+
+== 测试书导入 qa_book_540（qa_book_539.txt 同内容 20章×6段×49字，UTF-8 CRLF 17778 字节） ==
+import 后 books=1（bookUrl=/data/user/0/io.legado.flutter_legado/files/external_import/qa_book_540.txt, totalChapterNum=20）
+chapters 表：第1章 start=32 end=915、第2章 915-1798、第3章 1798-2681；每章解码 319 UTF-16 码元，净化去重复标题(-11)与末尾空行(-4)=304 字
+
+== A 组：阅读 ~21s → HOME ~65s → 前台 ~33s → 退出 ==
+主机时间戳(ms)：tap=1798489148868 home=1798489172697 resume=1798489244680 exit=1798489280888
+（设备时钟比主机快约 36957ms：tap≈device 1798489185825, home≈1798489209654, resume≈1798489281637, exit≈1798489317845）
+readRecordSession（A 后）：
+  3 | qa_book_540 | start=1798489185914 | end=1798489209672 | 23758ms | words=304
+  4 | qa_book_540 | start=1798489281894 | end=1798489318213 | 36319ms | words=0
+  → 两段独立保存；段1 23.8s、段2 36.3s；两段间隔 72222ms（后台停留未计入任何一段）；时长和=60077ms≈54s(+6s 操作开销，10s 容差内)
+readRecordDetail（A 后）：
+  qa_book_540 | date=2026-12-29 | readTime=60077 | readWords=304 | firstReadTime=1798489185914 | lastReadTime=1798489318213
+readRecord（A 后）：
+  qa_book_540 | readTime=131804 | lastRead=1798489317864 | ...
+  （操作前无该书行；预期增加约 60s，实际 131.8s ≈ 前台 60.1s + 后台 72.2s → 疑似仍计入后台，待诊断）
+readRecordDaily: 2026-12-27|2087, 2026-12-28|4049, 2026-12-29|131
+
+== A4 诊断（确认后台时间被计入 readRecord.readTime 的时机） ==
+起点 readRecord(qa_book_540).readTime=131804（A 后）
+操作：进入阅读页 ~12s（章节1）→ HOME 后台 ~13s → am start 回前台 → 约 3s 后查询 → 退出
+暂停后查询（后台中）：
+  readRecord.readTime=143957（+12153ms = 前台 12.1s，此时正确）
+  readRecordSession id=5 start=1798489431647 end=1798489443721 12074ms words=304
+回到前台约 3s 后查询（未翻页未操作）：
+  readRecord.readTime=159255（+15298ms ← 等于暂停时刻到回前台时刻的间隔，后台 15.3s 被计入！）
+退出后查询：
+  readRecord.readTime=197621（+38366ms = 回到前台后 38.7s 前台时长，正确）
+  readRecordSession id=6 start=1798489459258 end=1798489497960 38702ms words=0
+readRecordDetail: readTime=110853（= 12074+38702+60077，正确）, readWords=608
+原因定位（读码）：reader_screen.dart didChangeAppLifecycleState 把 inactive/hidden 与 paused 同样处理为「saveProgress + pauseReadSession」；Flutter 从后台恢复时先派发 hidden/inactive 再派发 resumed，因此回前台时先执行一次 saveProgress → _upReadTime 用暂停时锁定起点与当前时刻结算，把后台间隔 (background) 当作阅读时长写入 readRecord.readTime；随后 resumed 才重置 _readStartMs 并开启新会话。（same-batch 复现：A 阶段 exit 前 readRecord 也从 23758 跳到含后台的值）
+
+== A5 阅读记录页（A+诊断后采集） ==
+截图 10_A5_read_record_page.png / 11_A5_heatmap_expanded.png / 12_A5_by_day.png
+页面：已读 3 本 / 累计 30分钟26秒；qa_book_540 阅读时长 3分钟17秒（最后阅读 2026-12-29）；按天：2026-12-29 3分钟17秒
+DB 当时：readRecord(qa_book_540).readTime=197621；readRecordDaily 2026-12-29|197；readRecordDetail.readTime=110853
+→ 页面与 readRecord/readRecordDaily 一致（197s），但该值因 DEF-540-01 含后台 72s，不等于 A3 明细/前台时长 60.1s
+
+== B1 连续阅读 ~160s（不切后台），期间翻页 6 次 ==
+调度（主机相对 T0，ms）：20084/40298/60093/80077/100084/125082 tap 右侧(900,960)=下一页；exit=160077
+截图 13_B1_after_3_flips.png、14_B1_after_6_flips.png；结束进度 books(qa_book_540) durChapterIndex=2 (第3章 第3章标题) durChapterPos=0
+readRecordSession（B 新增）：
+  7 | start=1798489566921 | end=1798489667273 | 100352ms | words=608
+  8 | start=1798489667273 | end=1798489727278 | 60005ms | words=304
+  → 2 条（120s 自动提交），时长和=160357ms（实际 160.08s，差 0.3%）；字数=608+304=912 = 第1章+第2章+第3章 各 304 字（同章只计一次）
+readRecord.readTime：197621 → 357649（+160028ms=160.0s，未含后台，路径正确）
+readRecordDetail：110853/608 → 271210/1520（+160357ms/+912字）
+readRecordDaily：2026-12-29 197 → 357
+
+== C1 打开后 5 秒内退出 ×3 ==
+操作前 readRecord(qa_book_540).readTime=357649, max(session id)=8, detail=271210/1520, daily=357
+操作：3 轮 (tap 阅读 → sleep2 → keyevent4 → sleep2)
+操作后：readRecord.readTime=363811（+6162ms，约 3×2s，未变成小值/未清空），lastRead=1798489766161
+readRecordSession 仍 8 行（无新增，<10s 不提交）；readRecordDetail 仍 271210/1520；daily=363
+PASS
+
+== C2 书 A 阅读后切换到书 B ==
+操作前：readRecord(qa_book_540)=363811；qa_book_b_540 无记录
+书 B 导入：qa_book_b_540（qa_book_b_540.txt 同内容 20 章；books=2）
+操作：书架→书 A 阅读 ~12s→退出→书架→书 B 阅读 ~12s→退出（主机 C2 窗口见 /tmp/c2_t0.. 结束 1798489821237）
+操作后 readRecord：qa_book_540=378126（+14315ms）；qa_book_b_540=14053（+14053ms）
+readRecordSession 新增：9|qa_book_540 14650ms/304；10|qa_book_b_540 14386ms/304
+readRecordDetail：qa_book_540 285860/1824；qa_book_b_540 14386/304
+→ 两书各自只增加自身阅读时长，无串值。PASS
+
+== D1 阅读/翻页/切章/退出重开位置保持 ==
+书 A 从书架点开→阅读页显示「第3章 3/3 15.0%」（截图 18_D1_reopen_ch3.png）→左侧 tap 上一页→2/3 15.0%（19）→中心 tap 菜单（20）→目录（21，当前第3章 3/20）→点「第5章 第5章标题」→「第5章 第5章标题 1/3 25.0%」（22）
+退出→书架（23）→DB books(qa_book_540) durChapterIndex=4 durChapterPos=0 durChapterTitle=第5章 第5章标题；再次点开→「第5章 第5章标题 1/3 25.0%」（24）→位置保持。PASS
+
+== D2 阅读记录页书籍列表与热力图 ==
+我的→阅读记录（26_D2_read_record_page.png / 27_D2_heatmap_expanded.png）：已读 4 本 / 累计 35分钟6秒；
+列表：QA测试书一 24分32秒(12-27)、QA预加载书一 2分35秒(12-27)、qa_book_540 7分44秒(12-29)、qa_book_b_540 14秒(12-29)；
+热力图展开：按年格阵、按时长/按本数切换、少→多图例；
+DB：readRecord qa_book_540=464116ms(7m44s)、qa_book_b_540=14053ms(14s) 一致。PASS
+
+== D3 连续进出阅读页 5 次 ==
+logcat -c 后 5 轮「tap 书卡(188,830)（书架直接进阅读页）→sleep2→keyevent4→sleep1」
+结束后 pidof=7273 存活；logcat grep -cE "E/flutter|FATAL EXCEPTION|Assertion|deactivated|Unhandled|Looking up a deactivated" = 0；crash buffer 无 io.legado 记录；crash_last_crash=false（25_D3_after_5_cycles.png 书架正常）。PASS
+
+== D4 无「上次运行发生崩溃」提示 ==
+每次启动（安装后首次、D3 后、清理后）直接进入书架无弹窗；prefs flutter.crash_last_crash=false；logcat -b crash 无 io.legado 记录。PASS
+
+== D5 首次启动引导不再显示 ==
+安装覆盖后首次 am start（01_launch_check_0.png）直接进入书架（空态、深色、无引导页）；prefs flutter.firstOpen=false 基线保留。PASS
+
+== 清理 ==
+UI 删除两本测试书（书架→更多→书架管理→删除→确认，删除源文件已勾选）：28_cleanup_manage.png、29_cleanup_after_delete.png（提示「已删除 1 本书籍」，书架为空）
+books=0, chapters=8（基线值）, cached_chapters=0, book_sources=0, servers=0; PRAGMA user_version=123; integrity_check=ok
+DB 清理测试行：readRecord/readRecordSession/readRecordDetail 中 qa_book_540/qa_book_b_540 的行；readRecordDaily 删除 2026-12-29 行
+终态：readRecord=2（QA测试书一 1472658 / QA预加载书一 155726，与原基线逐字段一致）、session=0、detail=0、daily=2（12-27|2087, 12-28|4049）
+prefs：32_cleanup_final_prefs.xml 与 00_baseline_prefs.xml diff 为空（完全一致）
+外部文件：files/external_import 仅剩历史 qa_volume_book.txt；/sdcard/Download 无 qa_book 文件；/sdcard/qa540_dump.xml 已删除
+重启应用（31_cleanup_final_main.png）：书架空态、深色主题、无崩溃提示；DB/prefs 保持基线。未清数据、未卸载应用。
