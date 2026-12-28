@@ -131,7 +131,7 @@ pub fn upsert_read_record(
 /// 构造本机（`deviceId = ""`）会话并交给
 /// [`legado_db::ReadRecordRepository::save_read_session`] 事务处理：
 /// 书级 `disableReadRecord` 跳过、书名/作者归一化、同会话幂等去重、
-/// 跨零点按日拆分明细、连续会话间隔 ≤20 分钟合并。
+/// 跨零点按日拆分明细、每段会话单独保存（不在写入时合并相邻会话）。
 ///
 /// 只写 `readRecordSession` 与 `readRecordDetail`（契约 §2.12 最终口径）：
 /// 不读写既有 `readRecord`（累计总时长/最后阅读时间），也不改动

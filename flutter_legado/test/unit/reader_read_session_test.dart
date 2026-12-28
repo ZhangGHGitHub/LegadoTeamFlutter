@@ -566,6 +566,621 @@ void main() {
     );
   });
 
+  test('暂停恢复后继续读同一章：两段会话字数之和等于该章字数（不重复计字）', () async {
+    stubOpenBook(contents: {0: 'abcdabcd'});
+    await pumpInit();
+    final notifier = newNotifier();
+    await notifier.openBook(bookA);
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+
+    await notifier.pauseReadSession();
+    expect(commits, hasLength(1));
+    expect(commits.single.words, 8, reason: '第一段已累计该章字数');
+
+    // 切到后台停留 60 秒（未超过 20 分钟）后回到前台继续读同一章
+    fakeNowMs += 60 * 1000;
+    await notifier.resumeReadSession();
+    final resumeAt = fakeNowMs;
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(2);
+    await notifier.commitReadSession();
+
+    expect(commits, hasLength(2));
+    expect(commits[1].startTime, resumeAt);
+    expect(commits[1].words, 0, reason: '同一章已计过字数，恢复后不重复累计');
+    expect(
+      commits[0].words + commits[1].words,
+      8,
+      reason: '两段会话字数之和应等于该章字数（不是两倍）',
+    );
+  });
+
+  test('暂停超过 20 分钟恢复：第二段会话重新计算同一章字数', () async {
+    stubOpenBook(contents: {0: 'abcdabcd'});
+    await pumpInit();
+    final notifier = newNotifier();
+    await notifier.openBook(bookA);
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+
+    await notifier.pauseReadSession();
+    expect(commits, hasLength(1));
+    expect(commits.single.words, 8);
+
+    // 切到后台超过 20 分钟：视为两次独立阅读，重新计字
+    fakeNowMs += 20 * 60 * 1000 + 1;
+    await notifier.resumeReadSession();
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(2);
+    await notifier.commitReadSession();
+
+    expect(commits, hasLength(2));
+    expect(
+      commits[1].words,
+      8,
+      reason: '距上一次阅读活动超过 20 分钟，恢复后重新计算这一章的字数',
+    );
+  });
+
+  test('暂停前读第一章、恢复后读第二章：两段会话字数各自正确', () async {
+    stubOpenBook(contents: {0: 'abcd', 1: '123456'});
+    await pumpInit();
+    final notifier = newNotifier();
+    await notifier.openBook(bookA);
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+
+    await notifier.pauseReadSession();
+    expect(commits, hasLength(1));
+    expect(commits.single.words, 4, reason: '第一段只计第一章字数');
+
+    fakeNowMs += 60 * 1000;
+    await notifier.resumeReadSession();
+    fakeNowMs += 12 * 1000;
+    await notifier.nextChapter();
+    await notifier.commitReadSession();
+
+    expect(commits, hasLength(2));
+    expect(commits[1].words, 6, reason: '第二段只计恢复后阅读的第二章字数');
+  });
+
+  test('回到前台重置原有累计阅读时长计时起点：后台时间不计入 readRecord', () async {
+    stubOpenBook();
+    await pumpInit();
+    final notifier = newNotifier();
+    notifier.debugReadTimeNowMs = () => fakeNowMs;
+    await notifier.openBook(bookA);
+    final start = fakeNowMs;
+
+    // 前台阅读 20 秒后保存进度（结算到暂停时刻）
+    fakeNowMs += 20 * 1000;
+    notifier.updatePosition(1);
+    await notifier.saveProgress();
+    await notifier.pauseReadSession();
+
+    // 后台停留 60 秒
+    fakeNowMs += 60 * 1000;
+    await notifier.resumeReadSession();
+
+    // 回到前台阅读 10 秒后保存进度
+    fakeNowMs += 10 * 1000;
+    notifier.updatePosition(2);
+    await notifier.saveProgress();
+
+    final puts = verify(
+      () => mockApi.putReadRecord(
+        captureAny(),
+        bookUrl: any(named: 'bookUrl'),
+      ),
+    ).captured.cast<ReadRecord>();
+    expect(puts, hasLength(2));
+    expect(
+      puts.last.readTime,
+      30 * 1000,
+      reason: '原有累计阅读时长只含前台 20 秒 + 10 秒，后台 60 秒不得计入',
+    );
+    expect(start, 1_000_000);
+  });
+
+  test('打开书籍等待阅读记录期间暂停并恢复：原有累计时长基数不丢失', () {
+    fakeAsync((async) {
+      final recordsGate = Completer<List<ReadRecord>>();
+      when(() => mockApi.getReadRecords())
+          .thenAnswer((_) => recordsGate.future);
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 前台阅读 20 秒，此时打开书籍流程仍挂在读取阅读记录
+      fakeNowMs += 20 * 1000;
+      notifier.updatePosition(1);
+      pumpFake(async);
+      unawaited(notifier.pauseReadSession());
+      pumpFake(async);
+
+      // 后台停留 60 秒后回到前台
+      fakeNowMs += 60 * 1000;
+      unawaited(notifier.resumeReadSession());
+      pumpFake(async);
+      pumpFake(async);
+
+      // 阅读记录返回：本书原有累计阅读时长 100000ms
+      recordsGate.complete(const [
+        ReadRecord(bookName: '会话测试书A', author: '作者甲', readTime: 100000),
+      ]);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 回到前台继续阅读 15 秒后保存进度
+      fakeNowMs += 15 * 1000;
+      notifier.updatePosition(2);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+
+      final puts = verify(
+        () => mockApi.putReadRecord(
+          captureAny(),
+          bookUrl: any(named: 'bookUrl'),
+        ),
+      ).captured.cast<ReadRecord>();
+      expect(puts, hasLength(1));
+      expect(
+        puts.single.readTime,
+        100000 + 15 * 1000,
+        reason: '累计时长应为本书原有累计时长加上回到前台后的阅读时长',
+      );
+    });
+  });
+
+  test('暂停时的累计时长计算等待开关期间恢复：前台时长仍计入、后台不计', () {
+    fakeAsync((async) {
+      final enableGate = Completer<bool>();
+      final upReadTimeWaiting = Completer<void>();
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      notifier.debugUpReadTimeEnableReadRecord = () {
+        if (!upReadTimeWaiting.isCompleted) {
+          upReadTimeWaiting.complete();
+        }
+        return enableGate.future;
+      };
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 前台阅读 20 秒
+      fakeNowMs += 20 * 1000;
+      notifier.updatePosition(1);
+      pumpFake(async);
+
+      // 切后台：保存进度（_upReadTime 挂在读取开关），随后暂停提交会话
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      expect(upReadTimeWaiting.isCompleted, isTrue, reason: '_upReadTime 应已挂在读取开关');
+      unawaited(notifier.pauseReadSession());
+      pumpFake(async);
+
+      // 后台停留 60 秒后回到前台（恢复流程会重置计时起点）
+      fakeNowMs += 60 * 1000;
+      unawaited(notifier.resumeReadSession());
+      pumpFake(async);
+      pumpFake(async);
+
+      // 开关读取完成：暂停时的计算应按暂停时刻结算前后台 20 秒
+      enableGate.complete(true);
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(puts, hasLength(1));
+      expect(
+        puts.single.readTime,
+        20 * 1000,
+        reason: '等待期间恢复已重置起点，但暂停时的前台 20 秒仍应计入',
+      );
+
+      // 回到前台再阅读 10 秒后保存进度：累计只加 10 秒，不含后台 60 秒
+      fakeNowMs += 10 * 1000;
+      notifier.updatePosition(2);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(puts, hasLength(2));
+      expect(
+        puts.last.readTime,
+        30 * 1000,
+        reason: '前台 20 秒 + 10 秒均计入，后台 60 秒不计入',
+      );
+    });
+  });
+
+  test('读取阅读记录挂起期间保存进度和暂停：不写入；恢复后按读取到的基数写入', () {
+    fakeAsync((async) {
+      final recordsGate = Completer<List<ReadRecord>>();
+      when(() => mockApi.getReadRecords())
+          .thenAnswer((_) => recordsGate.future);
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 前台阅读 20 秒，打开书籍流程仍挂在读取阅读记录
+      fakeNowMs += 20 * 1000;
+      notifier.updatePosition(1);
+      // 切后台：先保存进度，再暂停（模拟真实生命周期处理）
+      unawaited(notifier.saveProgress());
+      unawaited(notifier.pauseReadSession());
+      pumpFake(async);
+      pumpFake(async);
+      expect(
+        puts,
+        isEmpty,
+        reason: '累计时长基数未读取完成时不得写入阅读记录（避免用 0 覆盖历史）',
+      );
+
+      // 后台停留 60 秒后回到前台；恢复流程等待打开书籍流程完成
+      fakeNowMs += 60 * 1000;
+      unawaited(notifier.resumeReadSession());
+      pumpFake(async);
+      pumpFake(async);
+
+      // 阅读记录返回：本书原有累计阅读时长 100000ms
+      recordsGate.complete(const [
+        ReadRecord(bookName: '会话测试书A', author: '作者甲', readTime: 100000),
+      ]);
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 恢复会话后继续阅读 15 秒并保存进度
+      fakeNowMs += 15 * 1000;
+      notifier.updatePosition(2);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(puts, hasLength(1));
+      expect(
+        puts.single.readTime,
+        100000 + 15 * 1000,
+        reason: '恢复后写入值应为原有累计 100000 + 前台阅读 15000',
+      );
+    });
+  });
+
+  test('读取阅读记录失败：保存进度不写入阅读记录', () {
+    fakeAsync((async) {
+      when(() => mockApi.getReadRecords()).thenAnswer((_) async {
+        throw Exception('读取失败');
+      });
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      fakeNowMs += 15 * 1000;
+      notifier.updatePosition(1);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(
+        puts,
+        isEmpty,
+        reason: '累计时长基数读取失败时不得写入阅读记录（避免用 0 覆盖历史）',
+      );
+    });
+  });
+
+  test('保存进度等待期间恢复：暂停前的前台时长仍计入、后台不计', () {
+    fakeAsync((async) {
+      final progressGate = Completer<void>();
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      // 挂起保存进度的第一个异步等待（updateReadingProgress）
+      when(() => mockApi.updateReadingProgress(
+            bookUrl: any(named: 'bookUrl'),
+            chapterIndex: any(named: 'chapterIndex'),
+            chapterPos: any(named: 'chapterPos'),
+          )).thenAnswer((_) => progressGate.future);
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 前台阅读 20 秒
+      fakeNowMs += 20 * 1000;
+      notifier.updatePosition(1);
+      pumpFake(async);
+
+      // 切后台：保存进度挂起，随后暂停
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      unawaited(notifier.pauseReadSession());
+      pumpFake(async);
+
+      // 后台停留 60 秒后回到前台（恢复流程会重置计时起点）
+      fakeNowMs += 60 * 1000;
+      unawaited(notifier.resumeReadSession());
+      pumpFake(async);
+      pumpFake(async);
+
+      // 放行保存进度：暂停前的前台 20 秒仍应写入，后台 60 秒不计入
+      progressGate.complete();
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(puts, hasLength(1));
+      expect(
+        puts.single.readTime,
+        20 * 1000,
+        reason: '暂停前的前台 20 秒仍应计入，后台 60 秒不得计入',
+      );
+    });
+  });
+
+  test('累计时长计算串行化：开关挂起期间连续保存两次不重复计时', () {
+    fakeAsync((async) {
+      final enableGate = Completer<bool>();
+      final upReadTimeWaiting = Completer<void>();
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      notifier.debugUpReadTimeEnableReadRecord = () {
+        if (!upReadTimeWaiting.isCompleted) {
+          upReadTimeWaiting.complete();
+        }
+        return enableGate.future;
+      };
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 前台阅读 20 秒后连续调用两次保存进度
+      fakeNowMs += 20 * 1000;
+      notifier.updatePosition(1);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      expect(upReadTimeWaiting.isCompleted, isTrue, reason: '_upReadTime 应已挂在读取开关');
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+
+      // 放行开关读取：串行计算只累计一次前台 20 秒
+      enableGate.complete(true);
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      expect(puts, hasLength(1), reason: '两次保存进度只应写入一次');
+      expect(
+        puts.single.readTime,
+        20 * 1000,
+        reason: '连续两次保存进度不得对同一段 20 秒重复累加',
+      );
+    });
+  });
+
+  test('保存进度乱序完成：已结算时段不重复计时', () {
+    fakeAsync((async) {
+      final progressGates = <Completer<void>>[];
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      when(() => mockApi.updateReadingProgress(
+            bookUrl: any(named: 'bookUrl'),
+            chapterIndex: any(named: 'chapterIndex'),
+            chapterPos: any(named: 'chapterPos'),
+          )).thenAnswer((_) {
+        final gate = Completer<void>();
+        progressGates.add(gate);
+        return gate.future;
+      });
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      // 第一次保存进度（记录较早时刻）
+      fakeNowMs += 10 * 1000;
+      notifier.updatePosition(1);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      expect(progressGates, hasLength(1));
+
+      // 第二次保存进度（记录较晚时刻）
+      fakeNowMs += 10 * 1000;
+      notifier.updatePosition(2);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      expect(progressGates, hasLength(2));
+
+      // 后一次先放行并完成计算
+      progressGates[1].complete();
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(puts, hasLength(1));
+      expect(puts.single.readTime, 20 * 1000);
+
+      // 先一次后放行：其记录时刻不晚于已结算时刻，不得重复累加
+      progressGates[0].complete();
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(puts, hasLength(1), reason: '已结算时段不得重复写入');
+      expect(puts.single.readTime, 20 * 1000);
+    });
+  });
+
+  test('切换书籍后：上一本书在途的计时计算不得使用新书基数写入', () {
+    fakeAsync((async) {
+      final progressGate = Completer<void>();
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      when(() => mockApi.getReadRecords()).thenAnswer((_) async => const [
+            ReadRecord(bookName: '会话测试书A', author: '作者甲', readTime: 100000),
+            ReadRecord(bookName: '会话测试书B', author: '作者乙', readTime: 500000),
+          ]);
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+
+      fakeNowMs += 15 * 1000;
+      notifier.updatePosition(1);
+      pumpFake(async);
+      // 挂起第一本书保存进度的第一个异步等待
+      when(() => mockApi.updateReadingProgress(
+            bookUrl: any(named: 'bookUrl'),
+            chapterIndex: any(named: 'chapterIndex'),
+            chapterPos: any(named: 'chapterPos'),
+          )).thenAnswer((_) => progressGate.future);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+
+      // 期间打开第二本书并完成其基数读取
+      fakeNowMs += 5 * 1000;
+      unawaited(notifier.openBook(bookB));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(
+        container.read(readerNotifierProvider).currentBook?.bookUrl,
+        bookB.bookUrl,
+      );
+
+      // 放行第一本书的保存进度：不得用第二本书的基数写入第一本书
+      progressGate.complete();
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(puts, isEmpty, reason: '第一本书的在途计算不得使用第二本书的基数写入');
+    });
+  });
+
+  test('读取阅读记录失败后：后续保存可重试读取并正常写入累计时长', () {
+    fakeAsync((async) {
+      var readCalls = 0;
+      when(() => mockApi.getReadRecords()).thenAnswer((_) async {
+        readCalls++;
+        if (readCalls == 1) {
+          throw Exception('首次读取失败');
+        }
+        return const [
+          ReadRecord(bookName: '会话测试书A', author: '作者甲', readTime: 100000),
+        ];
+      });
+      final puts = <ReadRecord>[];
+      when(() => mockApi.putReadRecord(
+            any(),
+            bookUrl: any(named: 'bookUrl'),
+          )).thenAnswer((invocation) async {
+        puts.add(invocation.positionalArguments[0] as ReadRecord);
+        return true;
+      });
+      stubOpenBook();
+      final notifier = newNotifier();
+      notifier.debugReadTimeNowMs = () => fakeNowMs;
+      unawaited(notifier.openBook(bookA));
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(readCalls, 1);
+
+      // 第一次保存进度触发重试读取（成功），本轮因基数就绪快照未完成不写入
+      fakeNowMs += 10 * 1000;
+      notifier.updatePosition(1);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+      pumpFake(async);
+      expect(readCalls, 2);
+      expect(puts, isEmpty);
+
+      // 后续保存进度恢复正常写入：100000 + 15 秒
+      fakeNowMs += 15 * 1000;
+      notifier.updatePosition(2);
+      unawaited(notifier.saveProgress());
+      pumpFake(async);
+      pumpFake(async);
+      expect(puts, hasLength(1));
+      expect(puts.single.readTime, 100000 + 15 * 1000);
+    });
+  });
+
   test('恢复等待读取设置期间再次暂停：不留下会话', () async {
     stubOpenBook();
     await pumpInit();

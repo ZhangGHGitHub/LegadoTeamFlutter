@@ -48,6 +48,32 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 进入阅读器前已累计的阅读时长（毫秒，对标 ReadBook.readRecord.readTime）
   int _baseReadTimeMs = 0;
 
+  /// [复核修复] 原有累计时长基数是否已成功读取完成：打开书籍流程开始时置
+  /// false，读取阅读记录成功并赋值后置 true，读取失败保持 false。未完成时
+  /// `_upReadTime` 不写入（避免用 0 覆盖历史累计时长）。
+  bool _readTimeBaseReady = false;
+
+  /// [复核修复] 当前累计时长基数所属的书籍地址：切换书籍后旧书在途的
+  /// 计时计算不得用新书基数写入旧书记录
+  String _baseReadTimeBookUrl = '';
+
+  /// [复核修复] 打开书籍流程是否已开始读取基数（或已由补触发开始读取），
+  /// 用于 `_upReadTime` 判断是否需要补触发读取
+  bool _readTimeBaseLoadStarted = false;
+
+  /// [复核修复] 补触发读取基数的进行中 Future（避免重复发起）
+  Future<void>? _readTimeBaseFallbackFuture;
+
+  /// [复核修复] 打开书籍会话初始化流程的 Future（恢复流程开启新会话前等待其完成）
+  Future<void>? _readSessionInitFuture;
+
+  /// [复核修复] 累计阅读时长已结算到的时刻（毫秒）：串行化计算据此去重，
+  /// 避免并发/连续保存进度对同一段前台时间重复累加
+  int _readTimeAccountedUntilMs = 0;
+
+  /// [复核修复] 累计阅读时长计算串行化队列尾部 Future
+  Future<void>? _upReadTimeQueue;
+
   // ─── [T2 项 4] 阅读会话（对齐参考版 ReadBook.startReadSession / initReadTime /
   // upReadTime / commitReadSession / startAutoSaveSession）──────────────
   /// 会话是否活跃
@@ -67,6 +93,16 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   /// 本段会话已计字数的章节索引：同章反复翻页/进度更新不重复累计
   final Set<int> _sessionCountedChapters = <int>{};
+
+  /// [DEF-539-01] 已计字章节集合当前归属的书籍身份：暂停恢复后同一本书
+  /// 保留该集合（同一章不因切后台而重复计字），换书/重新打开阅读页时清空
+  String _countedChaptersBookUrl = '';
+  String _countedChaptersBookName = '';
+  String _countedChaptersBookAuthor = '';
+
+  /// [DEF-539-01] 上一次阅读活动时刻（毫秒）：暂停恢复时若距此超过 20 分钟，
+  /// 视为两次独立阅读，清空已计字章节集合允许重新计字
+  int _sessionLastActivityMs = 0;
 
   /// 自动提交定时器（每 120 秒）
   Timer? _sessionAutoSaveTimer;
@@ -96,6 +132,11 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 生命周期代次号：暂停/销毁时自增，恢复流程在各异步等待后据此放弃恢复
   int _sessionLifecycleGeneration = 0;
 
+  /// 阅读页销毁代次号：仅在阅读页销毁（destroyReadSession / onDispose）时
+  /// 自增，暂停不递增。打开书籍流程只据此判断阅读页是否在等待期间被销毁，
+  /// 避免「等待期间切到后台（暂停）」中断基数读取
+  int _sessionDestroyGeneration = 0;
+
   /// 待处理的暂停结束时间（pauseReadSession 在第一次异步等待前锁定）
   int? _sessionPendingStopEndMs;
 
@@ -106,9 +147,23 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 最短会话门槛（10 秒，对齐参考版 ReadBook.MIN_READ_DURATION）
   static const int _minReadSessionMs = 10 * 1000;
 
+  /// 连续阅读会话间隔阈值（20 分钟，对齐参考版
+  /// `ReadRecordSession.kt` 的 CONTINUOUS_READ_SESSION_GAP_MILLIS）：暂停恢复后
+  /// 距上一次阅读活动超过该间隔视为两次独立阅读，已计字章节集合重新计算
+  static const int _continuousReadSessionGapMs = 20 * 60 * 1000;
+
   /// 测试注入口：会话时钟（默认系统当前毫秒）
   @visibleForTesting
   int Function() debugSessionNowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// 测试注入口：累计阅读时长时钟（默认系统当前毫秒，供 `_upReadTime` 使用）
+  @visibleForTesting
+  int Function() debugReadTimeNowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// 测试注入口：`_upReadTime` 读取全局「记录阅读时间」开关（默认走
+  /// SettingsService），便于测试挂起该异步等待以验证计时起点竞态
+  @visibleForTesting
+  Future<bool> Function()? debugUpReadTimeEnableReadRecord;
 
   /// 测试注入口：自动提交间隔（默认 120 秒，对齐参考版 AUTO_SAVE_INTERVAL）
   @visibleForTesting
@@ -212,6 +267,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
       _sessionAutoSaveTimer = null;
       _sessionPageAttached = false;
       _sessionDestroyed = true;
+      _sessionDestroyGeneration++;
     });
     // [M1 深色态默认修复] 主题切换时重新解析阅读背景默认（仅影响
     // 「从未显式设置」路径，尊重用户显式选择；toggleDayNight 经
@@ -561,7 +617,9 @@ class ReaderNotifier extends Notifier<ReaderState> {
         _cancelPreDownloadBatchFor(previousBookUrl);
       }
     }
-    await _beginReadRecordSession(book);
+    final initFuture = _beginReadRecordSession(book);
+    _readSessionInitFuture = initFuture;
+    await initFuture;
 
     try {
       final api = ref.read(bookApiProvider);
@@ -1160,6 +1218,12 @@ class ReaderNotifier extends Notifier<ReaderState> {
   Future<void> _saveProgress() async {
     final book = state.currentBook;
     if (book == null) return;
+    // [复核修复] 在任何异步等待之前锁定本轮累计时长的计时起点与当前时刻，
+    // 并传给 `_upReadTime`：若等待期间应用回到前台（恢复流程会重置计时起点），
+    // 暂停之前的前台时长仍按锁定值结算，后台时间不会被计入。
+    final readStartMs = _readStartMs;
+    final readNowMs = debugReadTimeNowMs();
+    final readBaseReady = _readTimeBaseReady;
     try {
       final api = ref.read(bookApiProvider);
       // [F1-hunt F6 | 2026-09-24] 哨兵归一：prevChapter 的 -1（跳末页
@@ -1172,7 +1236,12 @@ class ReaderNotifier extends Notifier<ReaderState> {
         chapterIndex: state.currentChapterIndex,
         chapterPos: pos,
       );
-      await _upReadTime(book);
+      await _upReadTime(
+        book,
+        startMs: readStartMs,
+        nowMs: readNowMs,
+        baseReady: readBaseReady,
+      );
       // [T2 项 4] 阅读进度落盘同样视为进度更新：延长会话结束时间并累计字数
       _touchReadSession(book: book);
     } catch (_) {
@@ -1224,9 +1293,15 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 其他作者行，第二会话起每会话都会把别人的时长重复叠加进主记录，热力图
   /// 与阅读记录页随之膨胀。选取口径见 [_primaryReadRecord]。
   Future<void> _beginReadRecordSession(Book book) async {
-    // 入口处记下生命周期代次：等待期间页面若被移除/暂停（代次变化），
-    // 流程必须直接放弃，不得清除销毁标记或开启会话（不再影响新会话）
-    final lifecycle = _sessionLifecycleGeneration;
+    // [复核修复] 打开书籍流程开始时基数尚未读取完成；失败时也保持未完成
+    _readTimeBaseReady = false;
+    _baseReadTimeBookUrl = '';
+    _readTimeBaseLoadStarted = true;
+    // [复核修复] 提前返回只依据「阅读页销毁代次」：等待期间切到后台（暂停）
+    // 不再放弃流程——仍须完成读取开关与阅读记录、给 `_baseReadTimeMs` 赋值
+    // （否则恢复后会用 0 或上一本书的累计时长覆盖本书历史记录）；是否开启
+    // 新会话在末尾按暂停状态另行判断。
+    final destroyGeneration = _sessionDestroyGeneration;
     // 打开书籍重新加载正文：旧正文归属立即失效，避免重新打开同一本书时
     // 在新正文加载完成前按旧正文计字
     _contentChapterIndex = -1;
@@ -1237,31 +1312,42 @@ class ReaderNotifier extends Notifier<ReaderState> {
     } else if (_sessionCommitFuture != null) {
       await _sessionCommitFuture;
     }
-    if (lifecycle != _sessionLifecycleGeneration) return;
+    if (destroyGeneration != _sessionDestroyGeneration) return;
     // 打开书籍由本流程负责清除「已销毁」标记（_ensureReadSession 不再无条件清除）
     _sessionDestroyed = false;
-    _readStartMs = DateTime.now().millisecondsSinceEpoch;
+    _readStartMs = debugReadTimeNowMs();
     _baseReadTimeMs = 0;
     var enable = false;
     try {
       enable = await _settings.getEnableReadRecord();
-      if (lifecycle != _sessionLifecycleGeneration) return;
+      if (destroyGeneration != _sessionDestroyGeneration) return;
       if (!enable) {
+        // 开关关闭未读取基数：复位「已开始读取」标记，之后开关恢复时
+        // 允许后续保存进度重新触发读取
+        _readTimeBaseLoadStarted = false;
         _stopReadSession();
         return;
       }
       final records = await ref.read(bookApiProvider).getReadRecords();
-      if (lifecycle != _sessionLifecycleGeneration) return;
+      if (destroyGeneration != _sessionDestroyGeneration) return;
       _baseReadTimeMs = _primaryReadRecord(records, book.name)?.readTime ?? 0;
+      _baseReadTimeBookUrl = book.bookUrl;
+      _readTimeBaseReady = true;
     } catch (_) {
-      // 忽略：阅读记录失败不阻断打开书籍；等待期间生命周期已变则放弃
-      if (lifecycle != _sessionLifecycleGeneration) return;
+      // 忽略：阅读记录失败不阻断打开书籍；读取失败保持基数未完成（不写入旧记录），
+      // 并复位「已开始读取」标记以允许之后的保存进度重试读取
+      if (destroyGeneration != _sessionDestroyGeneration) return;
+      _readTimeBaseLoadStarted = false;
     }
-    if (lifecycle != _sessionLifecycleGeneration) return;
+    if (destroyGeneration != _sessionDestroyGeneration) return;
     if (!enable || book.disableReadRecord) {
+      _readTimeBaseLoadStarted = false;
       _stopReadSession();
       return;
     }
+    // 等待期间应用已切到后台（暂停）：不在此开启会话；基数已备好，由
+    // 恢复流程（resumeReadSession）开启新会话
+    if (_sessionPaused) return;
     _ensureReadSession(book);
   }
 
@@ -1273,7 +1359,12 @@ class ReaderNotifier extends Notifier<ReaderState> {
 
   /// 开启新会话并启动 120 秒自动提交定时器（对齐 ReadBook.initReadTime /
   /// startAutoSaveSession）；同书已有活跃会话时沿用（不重置起点）
-  void _ensureReadSession(Book book) {
+  ///
+  /// [DEF-539-01] 已计字章节集合的保留规则：暂停后回到前台续读
+  /// （`preserveCountedChapters = true`）时，只要还是同一本书且距上一次阅读
+  /// 活动未超过 20 分钟就保留该集合（同一次阅读中同一章只计一次）；打开
+  /// 另一本书、重新打开阅读页，或距上一次阅读活动超过 20 分钟时才清空重新计字。
+  void _ensureReadSession(Book book, {bool preserveCountedChapters = false}) {
     // 阅读页已移除/会话已销毁时不得再开启会话（恢复与打开流程已先行确认）
     if (_sessionDestroyed) return;
     if (_sessionActive && _sessionMatchesBook(book)) return;
@@ -1285,10 +1376,22 @@ class ReaderNotifier extends Notifier<ReaderState> {
     _sessionBookAuthor = book.author;
     _sessionBookUrl = book.bookUrl;
     final now = debugSessionNowMs();
+    final sameCountedBook = _countedChaptersBookUrl == book.bookUrl &&
+        _countedChaptersBookName == book.name &&
+        _countedChaptersBookAuthor == book.author;
+    final activityGapExceeded =
+        _sessionLastActivityMs > 0 &&
+        now - _sessionLastActivityMs > _continuousReadSessionGapMs;
+    if (!preserveCountedChapters || !sameCountedBook || activityGapExceeded) {
+      _sessionCountedChapters.clear();
+    }
+    _countedChaptersBookUrl = book.bookUrl;
+    _countedChaptersBookName = book.name;
+    _countedChaptersBookAuthor = book.author;
     _sessionStartMs = now;
     _sessionEndMs = now;
+    _sessionLastActivityMs = now;
     _sessionWords = 0;
-    _sessionCountedChapters.clear();
     _startSessionAutoSaveTimer();
   }
 
@@ -1308,6 +1411,11 @@ class ReaderNotifier extends Notifier<ReaderState> {
   }
 
   /// 停止会话与定时器（不提交）
+  ///
+  /// [DEF-539-01] 不清空 `_sessionCountedChapters`：暂停提交也会经由这里停止
+  /// 会话，已计字章节集合需保留到恢复后的新会话；换书/重新打开阅读页由
+  /// `_ensureReadSession`（`preserveCountedChapters = false`）清空，恢复时
+  /// 距上次阅读活动超过 20 分钟也在 `_ensureReadSession` 中清空。
   void _stopReadSession() {
     _sessionGeneration++;
     _sessionAutoSaveTimer?.cancel();
@@ -1319,7 +1427,6 @@ class ReaderNotifier extends Notifier<ReaderState> {
     _sessionStartMs = 0;
     _sessionEndMs = 0;
     _sessionWords = 0;
-    _sessionCountedChapters.clear();
   }
 
   /// 阅读进度更新：延长会话结束时间并累计当前章节真实字数
@@ -1348,6 +1455,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
     unawaited(_stopSessionIfReadRecordDisabled(generation));
     final now = nowMs ?? debugSessionNowMs();
     if (now > _sessionEndMs) _sessionEndMs = now;
+    if (now > _sessionLastActivityMs) _sessionLastActivityMs = now;
     final chapterIndex = state.currentChapterIndex;
     if (_contentChapterIndex != chapterIndex) return;
     if (_sessionCountedChapters.contains(chapterIndex)) return;
@@ -1400,6 +1508,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
     _sessionDestroyed = true;
     _sessionPageAttached = false;
     _sessionLifecycleGeneration++;
+    _sessionDestroyGeneration++;
     _sessionAutoSaveTimer?.cancel();
     _sessionAutoSaveTimer = null;
     _touchReadSession();
@@ -1439,9 +1548,21 @@ class ReaderNotifier extends Notifier<ReaderState> {
     final lifecycle = _sessionLifecycleGeneration;
     final book = state.currentBook;
     if (book == null || _sessionDestroyed) return;
+    // [DEF-539-01 项三] 原有累计阅读时长同样不计后台停留：回到前台时重置
+    // `_upReadTime` 的计时起点（切后台时 saveProgress → _upReadTime 已按现有
+    // 方式结算到暂停时刻）。参考版 ReadBookViewModel.handleOnResume →
+    // ReadBook.startReadSession 重置 readStartTime；Android 原版
+    // ReadBookActivity.onResume 重置 ReadBook.readStartTime。
+    _readStartMs = debugReadTimeNowMs();
     final pending = _sessionCommitFuture;
     if (pending != null) {
       await pending;
+    }
+    // [复核修复] 等待打开书籍流程完成（基数读取完成）后再开启新会话；
+    // 等待之后仍做原有的生命周期、销毁与同书检查
+    final initFuture = _readSessionInitFuture;
+    if (initFuture != null) {
+      await initFuture;
     }
     if (!_canResumeReadSession(lifecycle, book)) return;
     if (book.disableReadRecord) return;
@@ -1455,9 +1576,10 @@ class ReaderNotifier extends Notifier<ReaderState> {
     if (!_canResumeReadSession(lifecycle, book)) return;
     if (!enable) return;
     if (_sessionActive) return;
-    // 确定开启新会话时才清除暂停标记
+    // 确定开启新会话时才清除暂停标记；暂停恢复续读保留已计字章节集合
+    // （同一本书且距上一次阅读活动未超过 20 分钟；超过则在新会话中清空）
     _sessionPaused = false;
-    _ensureReadSession(book);
+    _ensureReadSession(book, preserveCountedChapters: true);
   }
 
   /// 恢复流程的守卫：生命周期代次未变、未被销毁且仍是同一本书
@@ -1632,30 +1754,100 @@ class ReaderNotifier extends Notifier<ReaderState> {
   ///   起算，不把关闭期间算进下一次增量；
   /// - Rust 侧跳过（陈旧副本窗口）时 `putReadRecord` 返回 `false`，把本轮已
   ///   累加的 `delta` 从 `_baseReadTimeMs` 回滚，避免下次写入补记关闭时长。
-  Future<void> _upReadTime(Book book) async {
+  /// [复核修复] 计时起点与当前时刻由 `_saveProgress` 在任何异步等待前锁定
+  /// 并传入；本方法把多次计算串行排队，保证同一时刻只有一次计算在进行；
+  /// 基数未读取完成时不写入（只推进计时起点，避免用 0 覆盖历史累计时长），
+  /// 若打开书籍流程尚未开始读取基数则补触发读取。
+  Future<void> _upReadTime(
+    Book book, {
+    required int startMs,
+    required int nowMs,
+    required bool baseReady,
+  }) {
+    final previous = _upReadTimeQueue ?? Future<void>.value();
+    final future = () async {
+      // [复核修复] 队列连接处兜底：单次计算发生异常不影响后续计算
+      try {
+        await previous;
+      } catch (_) {
+        // 上一次计算异常忽略，继续本次
+      }
+      try {
+        await _performUpReadTime(
+          book,
+          startMs: startMs,
+          nowMs: nowMs,
+          baseReady: baseReady,
+        );
+      } catch (_) {
+        // 本次计算异常忽略，队列后续计算继续
+      }
+    }();
+    _upReadTimeQueue = future;
+    return future;
+  }
+
+  Future<void> _performUpReadTime(
+    Book book, {
+    required int startMs,
+    required int nowMs,
+    required bool baseReady,
+  }) async {
     try {
-      final enable = await _settings.getEnableReadRecord();
+      // [复核修复] 本轮记录时刻不晚于已结算时刻：该时段已经结算过（例如两次
+      // 保存进度完成顺序与记录时刻顺序相反），直接返回，不重复累加，也不把
+      // 已结算时刻往回改。
+      if (nowMs <= _readTimeAccountedUntilMs) return;
+      // [复核修复] 串行队列保证上一轮已结算；用已结算到的时刻避免同一段
+      // 前台时间被连续/并发计算重复累加。若恢复流程已把起点重置到本轮
+      // 记录时刻之后（回到前台），仍以入口锁定的起点结算，保留暂停前的
+      // 前台时长且不把后台时间计入。
+      var effectiveStart = startMs;
+      if (_readTimeAccountedUntilMs > effectiveStart &&
+          _readTimeAccountedUntilMs <= nowMs) {
+        effectiveStart = _readTimeAccountedUntilMs;
+      }
+      final enable = await (debugUpReadTimeEnableReadRecord?.call() ??
+          _settings.getEnableReadRecord());
       if (!enable || book.disableReadRecord) {
         // 关闭期间不计时：推进起点，使重开后首轮 delta 从重开时刻起算
-        _readStartMs = DateTime.now().millisecondsSinceEpoch;
+        final disabledNow = debugReadTimeNowMs();
+        _readStartMs = disabledNow;
+        if (disabledNow > _readTimeAccountedUntilMs) {
+          _readTimeAccountedUntilMs = disabledNow;
+        }
         return;
       }
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (_readStartMs <= 0) {
-        _readStartMs = now;
+      if (!baseReady || !_readTimeBaseReady) {
+        // [复核修复] 原有累计时长基数尚未读取完成：不写入（避免用 0 覆盖
+        // 历史累计），只推进计时起点，本轮时长不记入。
+        _advanceReadTimeMarker(startMs: effectiveStart, nowMs: nowMs);
+        _triggerReadTimeBaseLoadIfNeeded(book);
         return;
       }
-      final delta = now - _readStartMs;
+      if (_baseReadTimeBookUrl != book.bookUrl) {
+        // [复核修复] 当前基数的归属书籍与本轮要写入的书籍不一致（等待期间
+        // 切换了书籍并读完了新书基数）：跳过写入，只用本轮时刻推进计时标记，
+        // 避免把新书基数写进旧书的阅读记录。
+        _advanceReadTimeMarker(startMs: effectiveStart, nowMs: nowMs);
+        return;
+      }
+      if (effectiveStart <= 0) {
+        // 起点尚未初始化：仅在未被恢复流程重置时推进到本轮记录时刻
+        _advanceReadTimeMarker(startMs: effectiveStart, nowMs: nowMs);
+        return;
+      }
+      final delta = nowMs - effectiveStart;
       if (delta <= 0) return;
       _baseReadTimeMs += delta;
-      _readStartMs = now;
+      _advanceReadTimeMarker(startMs: effectiveStart, nowMs: nowMs);
       final written = await ref
           .read(bookApiProvider)
           .putReadRecord(
             ReadRecord(
               bookName: book.name,
               readTime: _baseReadTimeMs,
-              lastRead: now,
+              lastRead: nowMs,
             ),
             bookUrl: book.bookUrl,
           );
@@ -1667,6 +1859,53 @@ class ReaderNotifier extends Notifier<ReaderState> {
     } catch (_) {
       // 写记录失败不阻断阅读
     }
+  }
+
+  /// 推进原有累计时长的计时标记（`_readStartMs` 与已结算时刻）
+  ///
+  /// 若等待期间恢复流程已把起点重置到本轮记录时刻之后（回到前台），
+  /// 不得用旧值覆盖新起点；已结算时刻始终只前进，供后续计算去重。
+  void _advanceReadTimeMarker({required int startMs, required int nowMs}) {
+    if (_readStartMs <= nowMs) {
+      _readStartMs = nowMs;
+    }
+    if (nowMs > _readTimeAccountedUntilMs) {
+      _readTimeAccountedUntilMs = nowMs;
+    }
+  }
+
+  /// 打开书籍流程尚未开始读取累计时长基数时补触发读取（例如测试或某些
+  /// 入口直接开始阅读）：读取成功后恢复正常写入，失败保持未完成（继续不写入）
+  void _triggerReadTimeBaseLoadIfNeeded(Book book) {
+    if (_readTimeBaseLoadStarted || _readTimeBaseFallbackFuture != null) {
+      return;
+    }
+    _readTimeBaseLoadStarted = true;
+    final bookUrl = book.bookUrl;
+    final future = () async {
+      try {
+        final enable = await _settings.getEnableReadRecord();
+        if (!enable) {
+          // 开关关闭未读取：允许之后再次尝试
+          _readTimeBaseLoadStarted = false;
+          return;
+        }
+        final records = await ref.read(bookApiProvider).getReadRecords();
+        if (state.currentBook?.bookUrl != bookUrl) {
+          _readTimeBaseLoadStarted = false;
+          return;
+        }
+        _baseReadTimeMs = _primaryReadRecord(records, book.name)?.readTime ?? 0;
+        _baseReadTimeBookUrl = book.bookUrl;
+        _readTimeBaseReady = true;
+      } catch (_) {
+        // 读取失败：保持基数未完成，复位标记允许后续保存进度重试
+        _readTimeBaseLoadStarted = false;
+      } finally {
+        _readTimeBaseFallbackFuture = null;
+      }
+    }();
+    _readTimeBaseFallbackFuture = future;
   }
 
   /// 加载当前章节正文

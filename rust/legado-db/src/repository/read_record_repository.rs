@@ -15,8 +15,13 @@ use legado_core::{LegadoError, LegadoResult};
 /// 旧合并作者串前缀（仅解码历史数据，写入侧不再产生）
 const AUTHORS_PREFIX: &str = "\u{1E}authors:";
 
-/// 连续阅读会话合并阈值（20 分钟，对齐参考版
+/// 连续阅读会话归组阈值（20 分钟，对齐参考版
 /// `ReadRecordSession.kt:7` `CONTINUOUS_READ_SESSION_GAP_MILLIS`）
+///
+/// 参考版在展示/统计时把间隔 20 分钟以内的相邻会话归为一组
+/// （`ReadRecordViewModel.mergeContinuousSessions`），写入时不合并。
+/// 我方写入路径 `save_read_session` 每段会话单独保存（保留真实起止时间，
+/// 后台停留不计入会话跨度）；该常量保留给之后的统计界面按参考版规则归组。
 pub const CONTINUOUS_READ_SESSION_GAP_MS: i64 = 20 * 60 * 1000;
 
 /// readRecord 全列（顺序与建表语句一致，供 SELECT/INSERT 复用）
@@ -571,14 +576,14 @@ impl<'a> ReadRecordRepository<'a> {
 
     /// 提交一次阅读会话（事务），对齐参考版 `ReadRecordRepository.saveReadSession`
     ///
-    /// 流程（参考版 `ReadRecordRepository.kt:359-417`）：
+    /// 流程（参考版 `ReadRecordRepository.kt:359-418`）：
     /// 1. 非法会话（`endTime <= startTime`）跳过，返回 `false`；
     /// 2. 书级 `disableReadRecord` 为真时跳过（不写会话/明细）；
     /// 3. 书名/作者按参考版 `ReadRecordIdentity` 空白折叠归一化；
-    /// 4. 同一本书已存在覆盖该段区间的会话（开始时间不晚于本段开始、结束
-    ///    时间不早于本段结束）则幂等跳过（兼容两次会话合并后的重复提交）；
-    /// 5. 与同书同副本最近会话间隔 ≤20 分钟时并入同一会话（`endTime` 取新结束、
-    ///    `words` 累加），否则插入新会话；
+    /// 4. 同一本书、同一副本已存在覆盖该段区间的会话（开始时间不晚于本段
+    ///    开始、结束时间不早于本段结束）则幂等跳过；
+    /// 5. 每次提交都插入一行新会话记录，保留该段真实的开始/结束时间
+    ///    （**不在写入时合并相邻会话**，理由见下）；
     /// 6. 按本地时区自然日拆分时长，逐日累加 `readRecordDetail`（`readWords`
     ///    只计入会话开始日期；`firstReadTime/lastReadTime` 取本日段起止）。
     ///
@@ -592,11 +597,14 @@ impl<'a> ReadRecordRepository<'a> {
     /// 两条已确定的口径：
     /// - 会话字数只计入会话开始那一天（跨零点时后续日期 `readWords` 记 0），
     ///   与参考版一致；
-    /// - 间隔 20 分钟以内的相邻会话在写入时合并为同一个会话并把字数相加。
-    ///   参考版是在展示时合并、不累加字数（它记录的是章节序号）；我方记录的是
-    ///   章节真实字数，故合并时累加。
+    /// - 每一段会话单独保存，不做写入时的合并。参考版是在展示/统计时把间隔
+    ///   20 分钟以内的相邻会话归为一组（`ReadRecordViewModel` 的
+    ///   `mergeContinuousSessions`），而不是在写入时合并；我方现在只做数据
+    ///   记录，把每一段的真实起止时间原样保存，切到后台停留的时间才不会被
+    ///   并进同一行的起止跨度里算作阅读时长。以后做统计界面时，再按参考版
+    ///   的规则把相邻的会话归为一组。
     ///
-    /// 返回 `true` 表示实际写入（新会话或并入既有会话），`false` 表示跳过/重复。
+    /// 返回 `true` 表示实际写入新会话，`false` 表示跳过/重复。
     pub fn save_read_session(&self, session: &ReadRecordSession) -> LegadoResult<bool> {
         if session.end_time <= session.start_time {
             return Ok(false);
@@ -624,10 +632,9 @@ impl<'a> ReadRecordRepository<'a> {
         }
 
         crate::connection::in_transaction(self.conn, "提交阅读会话", |conn| {
-            // 1) 幂等去重：同一本书已存在覆盖该段区间的会话（开始时间不晚于
-            //    本段开始、结束时间不早于本段结束）即视为重复，直接跳过——
-            //    两次会话合并为一条记录后，再提交其中任意一段也不会新增记录
-            //    或重复累加逐日明细。
+            // 1) 幂等去重：同一本书、同一副本已存在覆盖该段区间的会话（开始
+            //    时间不晚于本段开始、结束时间不早于本段结束）即视为重复，直接
+            //    跳过，避免重复写入会话或重复累加逐日明细。
             let existing_id: Option<i64> = conn
                 .query_row(
                     "SELECT id FROM readRecordSession
@@ -650,52 +657,25 @@ impl<'a> ReadRecordRepository<'a> {
                 return Ok(false);
             }
 
-            // 2) 连续会话合并（20 分钟以内并入同一会话）或插入新会话
-            let latest: Option<(i64, i64, i64)> = conn
-                .query_row(
-                    "SELECT id, endTime, words FROM readRecordSession
-                     WHERE deviceId = ?1 AND bookName = ?2 AND bookAuthor = ?3
-                       AND bookUrl = ?4
-                     ORDER BY endTime DESC, id DESC LIMIT 1",
-                    params![device_id, book_name, book_author, book_url],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| LegadoError::Database(format!("查询最近阅读会话失败: {e}")))?;
-            let mut merged = false;
-            if let Some((id, last_end, last_words)) = latest {
-                if session.start_time >= last_end
-                    && session.start_time - last_end <= CONTINUOUS_READ_SESSION_GAP_MS
-                {
-                    conn.execute(
-                        "UPDATE readRecordSession SET endTime = ?1, words = ?2 WHERE id = ?3",
-                        params![
-                            session.end_time,
-                            last_words.saturating_add(session.words),
-                            id
-                        ],
-                    )
-                    .map_err(|e| LegadoError::Database(format!("合并阅读会话失败: {e}")))?;
-                    merged = true;
-                }
-            }
-            if !merged {
-                conn.execute(
-                    "INSERT INTO readRecordSession
-                     (deviceId, bookName, bookAuthor, bookUrl, startTime, endTime, words)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        device_id,
-                        book_name,
-                        book_author,
-                        book_url,
-                        session.start_time,
-                        session.end_time,
-                        session.words
-                    ],
-                )
-                .map_err(|e| LegadoError::Database(format!("写入阅读会话失败: {e}")))?;
-            }
+            // 2) 每次提交都单独插入一行新会话，原样保留该段真实的开始/结束时间。
+            //    不在写入时合并相邻会话：参考版在展示/统计时按 20 分钟间隔归组
+            //    （见方法文档），写入时每段独立保存，后台停留（暂停已拆段）
+            //    才不会混进某一行会话的起止跨度而被算作阅读时长。
+            conn.execute(
+                "INSERT INTO readRecordSession
+                 (deviceId, bookName, bookAuthor, bookUrl, startTime, endTime, words)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    device_id,
+                    book_name,
+                    book_author,
+                    book_url,
+                    session.start_time,
+                    session.end_time,
+                    session.words
+                ],
+            )
+            .map_err(|e| LegadoError::Database(format!("写入阅读会话失败: {e}")))?;
 
             // 3) 跨零点按本地日期拆分，逐日累加明细
             let segments = split_session_by_local_date(session.start_time, session.end_time)?;
@@ -1852,16 +1832,17 @@ mod tests {
         );
     }
 
-    /// 两次会话间隔 ≤20 分钟并入同一会话；超过 20 分钟另起新会话
+    /// 相邻会话（含恰好 20 分钟间隔边界）各自独立保存为两行：写入时不做合并，
+    /// 每一段保留真实起止时间；逐日明细时长为两段之和
     #[test]
-    fn test_save_read_session_merges_within_20_minutes() {
+    fn test_save_read_session_keeps_adjacent_sessions_separate() {
         let db = crate::init_in_memory_database().unwrap();
         let conn = db.connection();
         let repo = ReadRecordRepository::new(conn);
 
         let t0 = local_ms(2026, 6, 15, 10, 0);
         let t1 = t0 + 60_000;
-        // 第二次会话开始 = 第一次结束 + 恰好 20 分钟（边界值应合并）
+        // 第二次会话开始 = 第一次结束 + 恰好 20 分钟（边界值同样不合并）
         let t2 = t1 + CONTINUOUS_READ_SESSION_GAP_MS;
         let t3 = t2 + 30_000;
         assert!(repo
@@ -1872,33 +1853,39 @@ mod tests {
             .unwrap());
 
         let sessions = session_rows(conn);
-        assert_eq!(sessions.len(), 1, "20 分钟内间隔应并入同一会话");
+        assert_eq!(sessions.len(), 2, "两段会话应分别保存为两行，写入时不合并");
         assert_eq!(
             (sessions[0].1, sessions[0].2, sessions[0].3),
-            (t0, t3, 300),
-            "合并后取最早开始、最新结束，words 累加"
+            (t0, t1, 100),
+            "第一段保留自己的起止时间与字数"
+        );
+        assert_eq!(
+            (sessions[1].1, sessions[1].2, sessions[1].3),
+            (t2, t3, 200),
+            "第二段保留自己的起止时间与字数（不跨过后台/间隔）"
         );
         let details = detail_rows(conn);
         assert_eq!(details.len(), 1);
         assert_eq!(
             (details[0].1, details[0].2, details[0].3, details[0].4),
             (90_000, 300, t0, t3),
-            "明细时长/字数/首末阅读时间按两次会话累计"
+            "逐日明细时长为两段之和，字数累计，首末阅读时间取本日首末段"
         );
 
-        // 第三次会话与最近会话间隔 20 分钟 + 1ms → 另起会话
+        // 第三次会话与上一段间隔 20 分钟 + 1ms：同样单独保存
         let t4 = t3 + CONTINUOUS_READ_SESSION_GAP_MS + 1;
         let t5 = t4 + 10_000;
         assert!(repo
             .save_read_session(&make_session("连续书", "作者乙", "u://cont", t4, t5, 50))
             .unwrap());
         let sessions = session_rows(conn);
-        assert_eq!(sessions.len(), 2, "超过 20 分钟应另起会话");
-        assert_eq!((sessions[1].1, sessions[1].2, sessions[1].3), (t4, t5, 50));
+        assert_eq!(sessions.len(), 3, "超过 20 分钟同样单独保存");
+        assert_eq!((sessions[2].1, sessions[2].2, sessions[2].3), (t4, t5, 50));
+        let details = detail_rows(conn);
         assert_eq!(
-            detail_rows(conn)[0].1,
-            100_000,
-            "逐日明细继续累加第三次会话时长"
+            (details[0].1, details[0].2),
+            (100_000, 350),
+            "逐日明细继续累加第三段时长与字数"
         );
 
         // 会话提交不触碰既有 readRecord / readRecordDaily
@@ -2139,9 +2126,9 @@ mod tests {
         assert_eq!(primary.last_chapter_pos, 33);
     }
 
-    /// 合并后的会话再提交其中一段：不新增记录、不重复累加明细
+    /// 已保存的相邻会话重复提交：各自按覆盖区间幂等跳过，不新增记录、不重复累加明细
     #[test]
-    fn test_save_read_session_dedup_segment_after_merge() {
+    fn test_save_read_session_dedup_resubmitted_segments() {
         let db = crate::init_in_memory_database().unwrap();
         let conn = db.connection();
         let repo = ReadRecordRepository::new(conn);
@@ -2150,29 +2137,30 @@ mod tests {
         let t1 = t0 + 60_000;
         let t2 = t1 + 5 * 60 * 1000;
         let t3 = t2 + 30_000;
-        let first = make_session("合并去重书", "作者甲", "u://merge-dedup", t0, t1, 100);
-        let second = make_session("合并去重书", "作者甲", "u://merge-dedup", t2, t3, 200);
+        let first = make_session("相邻去重书", "作者甲", "u://adjacent-dedup", t0, t1, 100);
+        let second = make_session("相邻去重书", "作者甲", "u://adjacent-dedup", t2, t3, 200);
         assert!(repo.save_read_session(&first).unwrap());
         assert!(repo.save_read_session(&second).unwrap());
-        assert_eq!(session_rows(conn).len(), 1);
+        assert_eq!(
+            session_rows(conn).len(),
+            2,
+            "两段分别保存为两行，不做写入时合并"
+        );
         let details_before = detail_rows(conn);
 
-        // 合并后的会话覆盖 [t0, t3]：再提交其中任意一段都应视为重复
+        // 每段各自被自己的会话覆盖：再次提交任意一段都应视为重复
         assert!(
             !repo.save_read_session(&first).unwrap(),
-            "合并后重提前半段应幂等跳过"
+            "重提第一段应幂等跳过"
         );
         assert!(
             !repo.save_read_session(&second).unwrap(),
-            "合并后重提后半段应幂等跳过"
+            "重提第二段应幂等跳过"
         );
         let sessions = session_rows(conn);
-        assert_eq!(sessions.len(), 1, "不得新增重复会话");
-        assert_eq!(
-            (sessions[0].1, sessions[0].2, sessions[0].3),
-            (t0, t3, 300),
-            "既有会话不得被改动"
-        );
+        assert_eq!(sessions.len(), 2, "不得新增重复会话");
+        assert_eq!((sessions[0].1, sessions[0].2, sessions[0].3), (t0, t1, 100));
+        assert_eq!((sessions[1].1, sessions[1].2, sessions[1].3), (t2, t3, 200));
         assert_eq!(detail_rows(conn), details_before, "逐日明细不得重复累加");
     }
 
