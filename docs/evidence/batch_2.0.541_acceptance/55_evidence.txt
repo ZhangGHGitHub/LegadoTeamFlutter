@@ -1,0 +1,135 @@
+== A 组：阅读 ~24s → HOME 后台 ~72s → 前台 ~36s → 退出 ==
+before: readRecord(qa_book_541)=[] sessions=0 detail=0 daily=2026-12-27|2087,2026-12-28|4049
+tap_reader 1798494698925
+home 1798494722993 focus_before=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+after_home_focus=[  mCurrentFocus=Window{2989d1f u0 com.microsoft.launcher/com.microsoft.launcher.Launcher}]
+query_after_home 1798494725143
+after_home readRecord: [|qa_book_541|24223|1798494760154]
+after_home sessions: [13|qa_book_541|1798494735992|1798494760130|24138|304]
+after_home detail: [qa_book_541|2026-12-29|24138|304]
+resume 1798494795281
+after_resume_focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+query_after_resume 1798494796394
+after_resume readRecord: [|qa_book_541|24223|1798494760154]
+exit_back 1798494828585
+after_exit 1798494830686 focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+readRecord: [] （脚本该行 SQL 引号书写错误未返回；单独更正查询结果：qa_book_541 | readTime=57423 | lastRead=1798494865594）
+sessions:
+13|qa_book_541|1798494735992|1798494760130|24138|304
+14|qa_book_541|1798494832392|1798494865936|33544|0
+detail:
+qa_book_541|2026-12-29|57682|304|1798494735992|1798494865936
+daily:
+2026-12-27|2087
+2026-12-28|4049
+2026-12-29|57
+== A end 1798494830885
+
+== B1 只拉通知栏再收起（应用未进入后台） ==
+before: readRecord=[qa_book_541|57423|1798494865594] maxSession=[14] detail=[57682|304] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|57]
+tap_reader 1798494905897
+expand 1798494926036 focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+expanded_focus=[  mCurrentFocus=Window{d91a6df u0 NotificationShade}]
+collapse 1798494936348
+collapsed_focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+exit_back 1798494957455
+after_exit 1798494959513 focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+readRecord: [qa_book_541|108973|1798494994422]
+sessions:
+13|qa_book_541|1798494735992|1798494760130|24138|304
+14|qa_book_541|1798494832392|1798494865936|33544|0
+15|qa_book_541|1798494942873|1798494994743|51870|304
+detail: [109552|608|1798494735992|1798494994743]
+daily: [2026-12-27|2087,2026-12-28|4049,2026-12-29|108]
+== B1 end 1798494959707
+
+== B2 尝试 1（无效记录：POWER 键 26 未能熄屏，mWakefulness 仍 Awake，无有效熄屏数据；已重置测试数据后按下方 KEYCODE_SLEEP 223 方案重测） ==
+before: readRecord=[qa_book_541|108973|1798494994422] maxSession=[15] detail=[109552|608] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|108]
+tap_reader 1798494978573 focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+power_off 1798494998722 wake_before=[  mWakefulness=Awake]
+after_off wake=[  mWakefulness=Awake] focus=[  mCurrentFocus=Window{fea75b6 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+
+== B2 熄屏再点亮（KEYCODE_SLEEP 223 熄屏，KEYCODE_POWER 26 点亮） ==
+note: input keyevent 26 (POWER) 在 MuMu Test 实例上未能熄屏（mWakefulness 仍为 Awake），改用系统睡眠键 223
+before: readRecord=[qa_book_541|108973|1798494994422] sessions=[13:24138:304,14:33544:0,15:51870:304] detail=[109552|608|1798494994743] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|108]
+tap_reader 1798495128875 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+sleep_key 1798495149010 wake_before=[  mWakefulness=Awake]
+after_sleep wake=[  mWakefulness=Asleep] focus=[  mCurrentFocus=null]
+after_sleep_paused: readRecord=[qa_book_541|129374|1798495186324] sessions=[13:24138:304,14:33544:0,15:51870:304,17:20325:304] detail=[129877|912|1798495186311] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|129]
+power_on 1798495209363 wake=[  mWakefulness=Asleep]
+after_on wake=[  mWakefulness=Awake] focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+after_wakeup: readRecord=[qa_book_541|129374|1798495186324] sessions=[13:24138:304,14:33544:0,15:51870:304,17:20325:304] detail=[129877|912|1798495186311] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|129]
+after_unlock focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+exit_back 1798495230393
+after_exit 1798495232454 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+after_exit: readRecord=[qa_book_541|150229|1798495267365] sessions=[13:24138:304,14:33544:0,15:51870:304,17:20325:304,18:21188:0] detail=[151065|912|1798495267697] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|150]
+== B2 end 1798495232658
+
+== B3 书 A 开启「独立关闭阅读记录」，阅读 ~8s → 后台 ~6s → 前台 ~5s → 退出 ==
+B3 before(A disabled): readRecord=[qa_book_541|150229|1798495267365] sessions=[13:qa_book_541:24138:304,14:qa_book_541:33544:0,15:qa_book_541:51870:304,17:qa_book_541:20325:304,18:qa_book_541:21188:0] detail=[151065|912|1798495267697] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|150] disableA=[1]
+tap_reader 1798495266581
+home 1798495274703
+after_home: readRecord=[qa_book_541|150229|1798495267365] sessions=[13:qa_book_541:24138:304,14:qa_book_541:33544:0,15:qa_book_541:51870:304,17:qa_book_541:20325:304,18:qa_book_541:21188:0] detail=[151065|912|1798495267697] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|150] disableA=[1]
+resume 1798495280986
+after_resume: readRecord=[qa_book_541|150229|1798495267365] sessions=[13:qa_book_541:24138:304,14:qa_book_541:33544:0,15:qa_book_541:51870:304,17:qa_book_541:20325:304,18:qa_book_541:21188:0] detail=[151065|912|1798495267697] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|150] disableA=[1]
+exit_back 1798495287328
+after_exit(A disabled): readRecord=[qa_book_541|150229|1798495267365] sessions=[13:qa_book_541:24138:304,14:qa_book_541:33544:0,15:qa_book_541:51870:304,17:qa_book_541:20325:304,18:qa_book_541:21188:0] detail=[151065|912|1798495267697] daily=[2026-12-27|2087,2026-12-28|4049,2026-12-29|150] disableA=[1]
+== B3 part1 end 1798495289601 ==
+
+== B3 part2 打开未关闭记录的书 B 阅读 ~20s 后退出 ==
+before: sessionsB=[0] readRecordB=[0] sessionsA=[5]
+tap_reader_B 1798495322226
+exit_back 1798495342450
+after_exit: readRecordB=[qa_book_b_541|20221|1798495379417] detailB=[20543|304]
+sessions(B):
+19|qa_book_b_541|1798495359200|1798495379743|20543|304
+sessions(A count): [5] readRecordA=[150229|1798495267365]
+daily: [2026-12-27|2087,2026-12-28|4049,2026-12-29|170]
+== B3 part2 end 1798495344739 ==
+
+== C2 连续进出阅读页 5 次 ==
+start 1798495451937
+cycle 1 done 1798495455087 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+cycle 2 done 1798495458254 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+cycle 3 done 1798495461408 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+cycle 4 done 1798495464562 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+cycle 5 done 1798495467724 focus=[  mCurrentFocus=Window{5f90fa9 u0 io.legado.flutter_legado/io.legado.flutter.MainActivity}]
+end 1798495467783
+pidof=[11234]
+crash_last_crash=[crash_last_crash" value="false" ]
+logcat_flutter_err_count=0
+crash_buffer_legado=[0]
+== C2 end ==
+
+== B3 恢复书 A 设置 ==
+书 A 详情 → 菜单「独立关闭阅读记录」再次点击（截图 29_B3_book_a_restored.png，提示「已恢复本书阅读记录」）
+DB books：qa_book_541|disableReadRecord=0；qa_book_b_541|disableReadRecord=0
+
+== C1 阅读/翻页/切章/位置保持（书 B） ==
+打开书 B 阅读页：第1章 第1章标题 1/3 5.0%（30_C1_open_book_b.png）
+右侧 tap ×2 → 3/3 5.0%（31_C1_flip_1.png / 32_C1_flip_2.png）
+中心 tap 菜单（33_C1_reader_menu.png）→ 目录（34_C1_toc.png：第1章 1/20 当前高亮）
+tap 第5章 → 第5章 第5章标题 1/3 25.0%（35_C1_chapter5.png）
+返回退出（36_C1_after_exit.png 详情页显示「在读 · 第5章 第5章标题」）
+DB：books qa_book_b_541 durChapterIndex=4 durChapterPos=0 durChapterTitle=第5章 第5章标题
+再次「阅读」打开 → 第5章 第5章标题 1/3 25.0%（37_C1_reopen_ch5.png）PASS
+
+== C3 无「上次运行发生崩溃」提示 ==
+多次冷/热启动（01_launch_after_install.png、04_shelf_a.png、/tmp 中间截图、43_cleanup_final_main.png）均直接进入书架无崩溃弹窗；
+最终 prefs：flutter.crash_last_crash=false、flutter.firstOpen=false、flutter.app_theme_mode=dark；
+logcat -b crash grep io.legado.flutter_legado 计数=0。PASS
+
+== C4 阅读记录页面书籍列表 ==
+我的 → 阅读记录（39_C4_read_record_page.png）：已读 4 本 / 累计 31分钟6秒；
+列表：QA测试书一 24分32秒（2026-12-27）、QA预加载书一 2分35秒（2026-12-27）、qa_book_541 2分30秒（2026-12-29）、qa_book_b_541 1分28秒（2026-12-29）
+DB 对照：readRecord qa_book_541=150229ms（2分30秒）、qa_book_b_541=88210ms（1分28秒），一致。PASS
+
+== 清理 ==
+UI 删除两本测试书（书架→更多→书架管理→逐本删除→确认框「删除源文件」勾选→删除）：40_cleanup_manage.png、41_cleanup_after_delete.png
+删除后 DB：books=0、chapters=8（基线值）、cached_chapters=0、book_sources=0、servers=0、book_marks=0、highlights=0
+force-stop 后清理测试行：readRecord/readRecordSession/readRecordDetail 中 qa_book_541、qa_book_b_541 的行；readRecordDaily 删除 2026-12-29 行
+终态 DB：readRecord=2（|QA测试书一||1472658|1798372034922||-1|0；|QA预加载书一||155726|1798371935834||-1|0）、session=0、detail=0、daily=2（2026-12-27|2087、2026-12-28|4049）、PRAGMA user_version=123、integrity_check=ok
+外部文件：files/external_import 仅剩历史 qa_volume_book.txt；/sdcard/Download/qa_book_541.txt、qa_book_b_541.txt 已删除（Download 无 qa_book 残留）
+prefs：42_cleanup_final_prefs.xml 与 00_baseline_prefs.xml 逐条对比仅 1 处差异：flutter.lastBackup 1798407129375 → 1798494478112（安装后首次启动触发按日自动备份时间戳，非用户设置；其余设置含 crash_last_crash=false、firstOpen=false、app_theme_mode=dark 完全一致）
+重启应用（43_cleanup_final_main.png）：书架空态、深色主题、无崩溃提示；DB/prefs 保持终态
+未清除应用数据、未卸载应用；未改动 io.legato.kazusa（3.26.19）与 com.legado.app.release（3.26082823）的数据
