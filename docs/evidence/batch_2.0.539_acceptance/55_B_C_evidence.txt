@@ -1,0 +1,79 @@
+2.0.539 设备验证 —— 安装/版本/基线/阅读记录（B）与回归（C）证据文本
+设备：主验证设备 MuMu「Test测试」实例 index 1，192.168.100.62:5555（现场探测 wlan0），SM-G9900 / Android 15 / 1080x1920 / density 480 / uid=2000
+
+== 安装与版本 ==
+安装前：versionName=2.0.538 versionCode=539 DEBUGGABLE；firstInstallTime=2026-11-19 08:20:16
+构建：flutter build apk --debug EXIT=0，Gradle 43.3s，app-debug.apk 336,049,599 字节；构建日志 grep cargo|rustc = 0
+安装：adb -s 192.168.100.62:5555 install -r app-debug.apk → Success: streamed 336049599 bytes
+安装后：dumpsys package io.legado.flutter_legado → versionCode=540 versionName=2.0.539
+
+== 升级前基线（00_baseline_prefs.xml 与 DB 查询） ==
+DB（user_version=122）：books=0, book_sources=0, readRecord=2, chapters=8, cached_chapters=0；无 readRecordSession / readRecordDetail 表
+prefs 关键值：app_theme_mode=dark, reader_theme_current_id=builtin-preset-1, reader_theme_list=[], hideStatusBar=false, hideNavigationBar=false, crash_last_crash=false；无 firstOpen 键；无 defaultBookTreeUri 键
+
+== 升级后首启 ==
+PRAGMA user_version=123；sqlite_master 含 readRecord, readRecordDaily, readRecordDetail, readRecordSession
+prefs：flutter.firstOpen=false（闪屏读后即清）；其余基线键保留
+
+== B1 阅读 30s + 翻页 + 退出（qa_book_539，第 1 章） ==
+readRecordSession：
+  id=1 | qa_book_539 | author='' | bookUrl=/data/user/0/io.legado.flutter_legado/files/external_import/qa_book_539.txt | startTime=1798480746503 | endTime=1798480805670 | (end-start)/1000=59 | words=304
+readRecordDetail：
+  '' | qa_book_539 | '' | date=2026-12-29 | readTime=59167 | readWords=304 | firstReadTime=1798480746503 | lastReadTime=1798480805670
+readRecord（qa_book_539）：readTime=58833 | lastRead=1798480805333 | lastChapterTitle='' | lastChapterIndex=-1 | lastChapterPos=0
+（验证前 readRecord=2 行历史遗留：QA测试书一 1472658ms / QA预加载书一 155726ms）
+
+== B2 字数口径 ==
+文件：qa_book_539.txt，UTF-8，CRLF，17778 字节
+chapters 表第1章：index=0, title='第1章 第1章标题', start=32, end=915（字节）
+字节[32,915) 解码 = 319 个 UTF-16 码元 = 标题行 9 字 + CRLF(2) + 6 段×49 字(294) + 5 个段间 CRLF(10) + 末尾 CRLFCRLF(4)
+get_chapter_content_full 净化：去重复标题（-11）并修剪末尾空行（-4）→ 304 UTF-16 码元
+Dart _touchReadSession：words = state.chapterContent.length = 304；与 readRecordSession.words / readRecordDetail.readWords = 304 完全一致
+
+== B3 后台 60s 不计入 ==
+操作：进入阅读页(第1章 3/3) —约21.8s→ HOME（keyevent 3）→ 后台约64.7s → am start 回前台 → 约32.6s → 返回退出
+后台期间查询（pause 已提交）：
+  id=2 | startTime=1798480996252 | endTime=1798481018076 | 21s | words=304
+恢复+退出后查询：
+  id=2 | startTime=1798480996252 | endTime=1798481115375 | 119s | words=608   ← 20 分钟合并规则把两段合并，endTime 跨过后台间隔
+readRecordDetail：'' | qa_book_539 | '' | 2026-12-29 | readTime=54423 (21.8+32.6=54.4s，不含后台) | readWords=608 | firstReadTime=1798480996252 | lastReadTime=1798481115375
+readRecord.readTime：58833 → 169385（+110.6s，含后台；旧 _upReadTime 墙钟口径未改）
+结论：按任务书 B3「会话表各段时长之和 <90s 约 30s」口径 FAIL（合并后单行跨度 119s，含后台 64.7s；words 重复计 304×2=608）；明细 readTime 不含后台
+
+== B4 删书后 readRecord 保留 ==
+删除前：readRecord(qa_book_539) = '' , readTime=175746, lastRead=1798481288910, lastChapterTitle='', lastChapterIndex=-1, lastChapterPos=0
+删除路径：书架 → 更多(1024,135) → 书架管理 → 删除图标(944,402) → 确认框「删除书籍 / 确定要删除《qa_book_539》吗？」（删除源文件 已勾）→ 删除(775,1250)
+删除后：books 中 qa_book_539 行 = 0；chapters(qa_book_539)=0
+readRecord(qa_book_539) 仍存在：'' | readTime=175746 | lastRead=1798481288910 | lastChapterTitle='第1章 第1章标题' | lastChapterIndex=0 | lastChapterPos=2 | coverUrl=''
+readRecordSession=1 行、readRecordDetail=1 行（未删）
+
+== B5 阅读不足 10 秒不新增 ==
+打开阅读页约 3 秒后返回退出
+readRecordSession：仍只有 id=2 一行（无新增）；readRecordDetail 仍 1 行
+
+== C1 阅读/翻页/切章/重开位置 ==
+重新导入 qa_book_539 → 阅读页 1/3→翻页 2/3 → 菜单→目录→点第2章 → 「第2章 第2章标题」1/3 10.0%
+退出：books.durChapterIndex=1, durChapterPos=0, durChapterTitle='第2章 第2章标题'；详情页「在读·第2章 第2章标题｜共 20 章｜已读 2 章」
+重开：仍为第2章 1/3 10.0%
+
+== C2 阅读记录页面 ==
+已读 3 本，累计 31分钟20秒；按书/按天；阅读热力图展开：按时长/按本数、少→多图例、近期有深色格；
+列表：QA测试书一 24分32秒（最后 2026-12-27）、QA预加载书一 2分35秒（2026-12-27）、qa_book_539 4分12秒（2026-12-29）
+
+== C3 本地备份导出 ==
+路径：我的 → 设置 → 备份与恢复 → 备份（选「备份至本地」）→ 首次选备份路径（Pictures，授权）→ 再备份至本地
+生成：/sdcard/Pictures/legado_backup_1798481915532.json（13459 字节，version=7, backupTime=1798481915532）
+拉取到主机：docs/evidence/batch_2.0.539_acceptance/backup_main_legado_backup_1798481915532.json
+prefs 变化：flutter.app_backup_path=/storage/emulated/0/Pictures（新增键，清理时删除）
+主设备未执行恢复
+
+== C4 连续进出阅读页 5 次 ==
+logcat -c 后 5 轮「tap 阅读(892,1800) → sleep2 → keyevent 4 → sleep1」；
+结束 pidof=3795 存活；停在详情页「在读·第2章 第2章标题」；
+logcat -d grep 'E/flutter|FATAL EXCEPTION|Assertion|deactivated|Unhandled|Looking up a deactivated' → 0 条
+
+== C5 无崩溃提示 ==
+prefs flutter.crash_last_crash=false；logcat -b crash grep io.legado.flutter_legado → 0 条
+
+== 主设备 DB 状态快照（B/C 结束） ==
+books=1 (qa_book_539)，readRecord=3（QA测试书一, QA预加载书一, qa_book_539），readRecordSession=1（id=2 119s/608），readRecordDetail=1（54423ms/608）
