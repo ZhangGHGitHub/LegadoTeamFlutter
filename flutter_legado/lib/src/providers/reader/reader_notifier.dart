@@ -1224,6 +1224,11 @@ class ReaderNotifier extends Notifier<ReaderState> {
     final readStartMs = _readStartMs;
     final readNowMs = debugReadTimeNowMs();
     final readBaseReady = _readTimeBaseReady;
+    // [审查修复] 入口处是否已处于暂停状态：必须在任何异步等待之前读取。
+    // 暂停事件本身触发的保存进度，入口处尚未标记暂停；而暂停之后再次触发
+    // （如 paused 后又收到 detached / paused 重复）入口处已暂停，结算时不得
+    // 把后台停留时间计入累计阅读时长。
+    final readPaused = _sessionPaused;
     try {
       final api = ref.read(bookApiProvider);
       // [F1-hunt F6 | 2026-09-24] 哨兵归一：prevChapter 的 -1（跳末页
@@ -1241,6 +1246,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
         startMs: readStartMs,
         nowMs: readNowMs,
         baseReady: readBaseReady,
+        pausedAtEntry: readPaused,
       );
       // [T2 项 4] 阅读进度落盘同样视为进度更新：延长会话结束时间并累计字数
       _touchReadSession(book: book);
@@ -1512,6 +1518,9 @@ class ReaderNotifier extends Notifier<ReaderState> {
     _sessionAutoSaveTimer?.cancel();
     _sessionAutoSaveTimer = null;
     _touchReadSession();
+    // [审查修复] 页面销毁时一并清除「已暂停」标记：避免残留标记影响后续
+    // 其他书籍的会话开启（重新打开书籍流程会清除 destroyed 标记）
+    _sessionPaused = false;
     return _commitReadSessionInternal();
   }
 
@@ -1539,12 +1548,19 @@ class ReaderNotifier extends Notifier<ReaderState> {
     );
   }
 
-  /// 应用回到前台：等待暂停提交完成并停止旧会话后，重新开始一段新的会话
+  /// 应用回到前台：仅当此前确实暂停过时，等待暂停提交完成并停止旧会话后，
+  /// 重新开始一段新的会话
   ///
+  /// 未暂停过（例如仅收到 inactive 又直接 resumed，应用未真正进入后台；
+  /// 或桌面端未触发放置）时会话一直在进行中：直接返回，不重置计时起点、
+  /// 不打断当前会话，避免丢失上一次结算以来的前台阅读时长。
   /// 开始处记下生命周期代次，每次异步等待后都检查代次未变且阅读页未被
-  /// 销毁；不满足则放弃恢复。不在进入时清除「已暂停」，确定开启新会话前
-  /// 才清除。
+  /// 销毁；不满足则放弃恢复。确认应用确实回到前台（通过生命周期/销毁/
+  /// 同书检查）后先清除「已暂停」标记，再执行书级/全局开关等提前返回判断，
+  /// 避免关闭记录的书让标记残留、影响后续打开其他书时的会话开启。
   Future<void> resumeReadSession() async {
+    // 未暂停过：会话仍在进行中，什么都不做（不重置计时起点/不分段）
+    if (!_sessionPaused) return;
     final lifecycle = _sessionLifecycleGeneration;
     final book = state.currentBook;
     if (book == null || _sessionDestroyed) return;
@@ -1565,6 +1581,10 @@ class ReaderNotifier extends Notifier<ReaderState> {
       await initFuture;
     }
     if (!_canResumeReadSession(lifecycle, book)) return;
+    // [审查修复] 确认已回到前台（未再次暂停/未销毁/仍是同一本书）：先清除
+    // 暂停标记再走书级/全局开关的提前返回，避免开关导致标记残留，使之后
+    // 打开其他书籍时会话无法开启（要等下一次完整前后台切换才恢复）。
+    _sessionPaused = false;
     if (book.disableReadRecord) return;
     if (_sessionActive) return;
     var enable = true;
@@ -1576,9 +1596,8 @@ class ReaderNotifier extends Notifier<ReaderState> {
     if (!_canResumeReadSession(lifecycle, book)) return;
     if (!enable) return;
     if (_sessionActive) return;
-    // 确定开启新会话时才清除暂停标记；暂停恢复续读保留已计字章节集合
+    // 暂停恢复续读保留已计字章节集合
     // （同一本书且距上一次阅读活动未超过 20 分钟；超过则在新会话中清空）
-    _sessionPaused = false;
     _ensureReadSession(book, preserveCountedChapters: true);
   }
 
@@ -1758,11 +1777,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
   /// 并传入；本方法把多次计算串行排队，保证同一时刻只有一次计算在进行；
   /// 基数未读取完成时不写入（只推进计时起点，避免用 0 覆盖历史累计时长），
   /// 若打开书籍流程尚未开始读取基数则补触发读取。
+  /// [审查修复] `pausedAtEntry` 为 `_saveProgress` 入口处锁定的会话暂停状态：
+  /// 暂停后再次触发保存进度时不得把后台停留时间计入累计阅读时长。
   Future<void> _upReadTime(
     Book book, {
     required int startMs,
     required int nowMs,
     required bool baseReady,
+    required bool pausedAtEntry,
   }) {
     final previous = _upReadTimeQueue ?? Future<void>.value();
     final future = () async {
@@ -1778,6 +1800,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
           startMs: startMs,
           nowMs: nowMs,
           baseReady: baseReady,
+          pausedAtEntry: pausedAtEntry,
         );
       } catch (_) {
         // 本次计算异常忽略，队列后续计算继续
@@ -1792,6 +1815,7 @@ class ReaderNotifier extends Notifier<ReaderState> {
     required int startMs,
     required int nowMs,
     required bool baseReady,
+    required bool pausedAtEntry,
   }) async {
     try {
       // [复核修复] 本轮记录时刻不晚于已结算时刻：该时段已经结算过（例如两次
@@ -1806,6 +1830,14 @@ class ReaderNotifier extends Notifier<ReaderState> {
       if (_readTimeAccountedUntilMs > effectiveStart &&
           _readTimeAccountedUntilMs <= nowMs) {
         effectiveStart = _readTimeAccountedUntilMs;
+      }
+      // [审查修复] 入口处已处于暂停状态：暂停时已按暂停时刻结算过累计
+      // 时长，暂停后的再次保存进度（如 paused 后又收到 detached / paused
+      // 重复）不得把后台停留时间算进累计阅读时长；只推进计时标记丢弃这
+      // 一段后台时间。
+      if (pausedAtEntry) {
+        _advanceReadTimeMarker(startMs: effectiveStart, nowMs: nowMs);
+        return;
       }
       final enable = await (debugUpReadTimeEnableReadRecord?.call() ??
           _settings.getEnableReadRecord());

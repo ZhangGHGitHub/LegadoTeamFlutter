@@ -145,6 +145,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// [批4d] 已加载书签的书键（bookName + bookAuthor），避免重复查库
   String? _bookmarkBookKey;
 
+  /// 上一个应用生命周期状态：用于区分 hidden 是「进入后台/最小化」还是
+  /// 从后台回到前台的过渡态（移动端回前台顺序 paused → hidden → inactive
+  /// → resumed，只有紧跟在 paused 之后的 hidden 才是过渡态）
+  AppLifecycleState? _lastAppLifecycleState;
+
   /// [批4a] 点击 DOWN 坐标（九宫格分区用）与长按抑制标记
   ///
   /// 实测外层无竞争长按识别器时，长按释放仍会走 onTapUp；按审查允许的
@@ -660,21 +665,48 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   //
   // 不引入「章内翻页节流落库」：原版仅在 换章/后台/退出 时机落盘，
   // 逐页写库属超范围行为变更；C3 缺陷（后台/被杀丢位置）由本钩子完整修复。
+  // [2026-12-29 设备验证缺陷] 只有真正进入后台才保存进度并暂停会话：
+  // 应用从后台回到前台时系统依次发出 hidden → inactive → resumed，修复前
+  // 把 inactive/hidden 都当作进入后台，回到前台的过渡状态会用暂停时记下的
+  // 计时起点再结算一次，把后台停留时间算进累计阅读时长（实测前台 24s +
+  // 后台 72s + 前台 36s 被记成约 132s，预期 60s）。
+  // 处理口径：
+  // - paused/detached：进入后台/进程分离，保存进度并暂停会话；
+  // - inactive：不处理；
+  // - hidden：按前一个状态区分——前一个状态是 paused 说明应用正从后台回到
+  //   前台（移动端 paused → hidden → inactive → resumed），该 hidden 只是
+  //   过渡态，不处理；否则说明正在进入后台（移动端 inactive → hidden →
+  //   paused）或桌面端最小化（inactive → hidden），按进入后台处理，保存
+  //   进度并暂停会话（后续若再收到 paused 重复调用无副作用）；
+  // - resumed：调恢复会话（未暂停过时由 notifier 侧直接返回，不重置起点）。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final previous = _lastAppLifecycleState;
+    _lastAppLifecycleState = state;
     switch (state) {
       case AppLifecycleState.paused:
-      case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
-      case AppLifecycleState.hidden:
-        // 切后台/窗口分离/进程分离/窗口隐藏：当前章内位置立即落库
+        // 切后台/进程分离：当前章内位置立即落库
         unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
-        // [审查项6/复核] 进入后台/息屏/隐藏：先以暂停时刻提交当前会话段并
+        // [审查项6/复核] 进入后台/息屏：先以暂停时刻提交当前会话段并
         // 停止会话（可重复调用），后台停留时间不计入阅读时长
         unawaited(ref.read(readerNotifierProvider.notifier).pauseReadSession());
       case AppLifecycleState.resumed:
-        // [审查项6] 回到前台：重新开始一段新的阅读会话
+        // [审查项6] 回到前台：此前暂停过才重新开始一段新的阅读会话
         unawaited(ref.read(readerNotifierProvider.notifier).resumeReadSession());
+      case AppLifecycleState.inactive:
+        // 仅失去焦点/被部分遮挡的过渡状态：不保存进度、不暂停会话
+        break;
+      case AppLifecycleState.hidden:
+        if (previous == AppLifecycleState.paused) {
+          // 从后台回到前台的过渡态（paused → hidden → inactive → resumed）：
+          // 不重复结算阅读时长、不操作会话
+          break;
+        }
+        // 进入后台（inactive → hidden → paused）或桌面端最小化（inactive
+        // → hidden）：按进入后台处理；后续 paused 再触发一次也无副作用
+        unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
+        unawaited(ref.read(readerNotifierProvider.notifier).pauseReadSession());
     }
   }
 

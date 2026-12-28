@@ -1526,4 +1526,61 @@ void main() {
       expect(async.periodicTimerCount, 0);
     });
   });
+
+  test('书级关闭阅读记录：后台恢复后清除暂停标记，再打开另一本书会话正常开启并提交', () async {
+    stubOpenBook();
+    await pumpInit();
+    final notifier = newNotifier();
+    final disabledBook = bookA.copyWith(disableReadRecord: true);
+    await notifier.openBook(disabledBook);
+
+    // 切到后台再回来（书级关闭阅读记录，恢复时在书级开关判断处提前返回）
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+    await notifier.pauseReadSession();
+    await notifier.resumeReadSession();
+
+    // 打开另一本正常的书：会话应正常开启并提交
+    await notifier.openBook(bookB);
+    final start = fakeNowMs;
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+    await notifier.commitReadSession();
+
+    expect(commits, hasLength(1), reason: '新书会话应正常开启并提交');
+    expect(commits.single.bookName, bookB.name);
+    expect(commits.single.bookUrl, bookB.bookUrl);
+    expect(commits.single.startTime, start);
+    expect(commits.single.endTime, start + 15 * 1000);
+  });
+
+  test('全局关闭阅读记录：后台恢复后清除暂停标记，重开开关后打开书会话正常开启并提交',
+      () async {
+    SharedPreferences.setMockInitialValues({'enableReadRecord': false});
+    stubOpenBook();
+    await pumpInit();
+    final notifier = newNotifier();
+    await notifier.openBook(bookA);
+
+    // 切到后台再回来（全局开关关闭，恢复时在全局开关判断处提前返回）
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+    await notifier.pauseReadSession();
+    await notifier.resumeReadSession();
+
+    // 重新开启全局开关后打开另一本正常的书
+    SharedPreferences.setMockInitialValues({'enableReadRecord': true});
+    await pumpInit();
+    await notifier.openBook(bookB);
+    final start = fakeNowMs;
+    fakeNowMs += 15 * 1000;
+    notifier.updatePosition(1);
+    await notifier.commitReadSession();
+
+    expect(commits, hasLength(1), reason: '全局开关重开后的新书会话应正常开启并提交');
+    expect(commits.single.bookName, bookB.name);
+    expect(commits.single.bookUrl, bookB.bookUrl);
+    expect(commits.single.startTime, start);
+    expect(commits.single.endTime, start + 15 * 1000);
+  });
 }
