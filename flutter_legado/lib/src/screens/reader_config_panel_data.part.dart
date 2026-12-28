@@ -6,10 +6,11 @@ part of 'reader_config_panel.dart';
 class ReaderAdvancedConfig {
   static const _prefix = 'reader_adv_';
 
-  // 自动翻页
-  bool autoPageTurn;
-  double autoPageTurnInterval; // 秒
-  bool autoPageTurnForward; // true=下一章 false=上一章
+  /// 自动翻页速度（秒，键 autoReadSpeed，默认 10，范围 1~120）
+  ///
+  /// 自动翻页的开关是阅读页运行时状态（不持久化，见 ReaderScreen），
+  /// 仅速度持久化；对齐参考版/原版 PreferKey.autoReadSpeed。
+  int autoReadSpeed;
 
   // 点击区域映射（旧三区；批4a 起仅保留读取做一次性迁移，UI/分发改用
   // 下方九宫格字段。字段保留避免其它引用编译错误。）
@@ -259,9 +260,7 @@ class ReaderAdvancedConfig {
   int bookmarkBadgeSize;
 
   ReaderAdvancedConfig({
-    this.autoPageTurn = false,
-    this.autoPageTurnInterval = 10,
-    this.autoPageTurnForward = true,
+    this.autoReadSpeed = 10,
     this.leftAction = TapAction.prevPage,
     this.centerAction = TapAction.toggleControls,
     this.rightAction = TapAction.nextPage,
@@ -589,11 +588,30 @@ class ReaderAdvancedConfig {
       await prefs.setBool(brightnessModeMigratedKey, true);
     }
 
+    // 自动翻页速度迁移：对齐参考版/原版键 `autoReadSpeed`（整数秒，默认 10，
+    // 范围 1~120）。新键缺失且旧键 `reader_adv_auto_interval` 有值时，把旧值
+    // 限制到 1~120 写入新键，随后按新键读取；旧键不再读取（不主动删除）。
+    Object? autoReadSpeedRaw = prefs.get('autoReadSpeed');
+    if (autoReadSpeedRaw == null) {
+      final legacy = prefs.get('${_prefix}auto_interval');
+      if (legacy is num) {
+        final migrated = legacy.round().clamp(1, 120).toInt();
+        await prefs.setInt('autoReadSpeed', migrated);
+        autoReadSpeedRaw = migrated;
+      }
+    }
+    int autoReadSpeedValue(Object? raw) {
+      if (raw is int) return raw.clamp(1, 120).toInt();
+      if (raw is num) return raw.round().clamp(1, 120).toInt();
+      if (raw is String) {
+        final parsed = int.tryParse(raw);
+        if (parsed != null) return parsed.clamp(1, 120).toInt();
+      }
+      return 10;
+    }
+
     return ReaderAdvancedConfig(
-      autoPageTurn: prefs.getBool('${_prefix}auto_page_turn') ?? false,
-      autoPageTurnInterval: (prefs.getDouble('${_prefix}auto_interval') ?? 10)
-          .clamp(3.0, 120.0),
-      autoPageTurnForward: prefs.getBool('${_prefix}auto_forward') ?? true,
+      autoReadSpeed: autoReadSpeedValue(autoReadSpeedRaw),
       leftAction: legacyLeft,
       centerAction: legacyCenter,
       rightAction: legacyRight,
@@ -807,9 +825,7 @@ class ReaderAdvancedConfig {
     }
     final lp = layoutPrefix(shareLayout: shareLayout, isNight: night);
 
-    await prefs.setBool('${_prefix}auto_page_turn', autoPageTurn);
-    await prefs.setDouble('${_prefix}auto_interval', autoPageTurnInterval);
-    await prefs.setBool('${_prefix}auto_forward', autoPageTurnForward);
+    await prefs.setInt('autoReadSpeed', autoReadSpeed.clamp(1, 120).toInt());
     // [批4a] 九宫格为唯一写入源；旧三区键停止更新（仅迁移读取）
     await prefs.setInt(PrefKeys.clickActionTopLeft, tapTopLeft.code);
     await prefs.setInt(PrefKeys.clickActionTopCenter, tapTopCenter.code);
@@ -1031,9 +1047,7 @@ class ReaderAdvancedConfig {
   }
 
   ReaderAdvancedConfig copy() => ReaderAdvancedConfig(
-    autoPageTurn: autoPageTurn,
-    autoPageTurnInterval: autoPageTurnInterval,
-    autoPageTurnForward: autoPageTurnForward,
+    autoReadSpeed: autoReadSpeed,
     leftAction: leftAction,
     centerAction: centerAction,
     rightAction: rightAction,

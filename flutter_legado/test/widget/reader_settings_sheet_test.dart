@@ -93,7 +93,7 @@ void main() {
     expect(
       find.text('自动翻页'),
       findsNothing,
-      reason: '自动翻页已移入「更多」，不再占据菜单页',
+      reason: '自动翻页设置已从高级配置面板移除（速度改在阅读菜单速度页调整）',
     );
 
     // [更多全高形态 | Qoder UI] 点「更多」页签 → 全高独立弹层覆盖打开
@@ -107,8 +107,9 @@ void main() {
     expect(find.text('行距'), findsOneWidget);
     expect(find.text('字重'), findsOneWidget);
     expect(find.text('共用布局'), findsOneWidget);
-    // [批3a] 原「菜单」页三卡移入 more 页，功能不丢失
-    expect(find.text('自动翻页'), findsWidgets);
+    // [批3a] 原「菜单」页多卡移入 more 页，功能不丢失；
+    // 自动翻页分组按参考版移除（改在阅读菜单「自动翻页速度」页调整）
+    expect(find.text('自动翻页'), findsNothing);
     expect(find.text('点击区域设置'), findsOneWidget);
     expect(find.text('亮度控制'), findsOneWidget);
     // 全高几何：弹层高度 ≈ 屏高 92%

@@ -122,6 +122,9 @@ class RestoreIgnorePrefs {
     'hideStatusBar',
     'hideNavigationBar',
     'autoReadSpeed',
+    // 旧版自动翻页间隔键（迁移源）：同样归入阅读配置，避免恢复旧备份并
+    // 勾选「忽略阅读配置」时写入后被迁移覆盖本机速度
+    'reader_adv_auto_interval',
     'clickActionTL',
     'clickActionTC',
     'clickActionTR',

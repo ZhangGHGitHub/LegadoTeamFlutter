@@ -247,6 +247,47 @@ void main() {
       expect(prefs.getBool(SettingsService.bookshelfShowCustomTagsKey), isFalse);
     });
 
+    /// 自动翻页速度键与旧迁移源键（reader_adv_auto_interval）归入阅读配置：
+    /// 勾选「忽略阅读配置」时既不导出也不恢复，避免旧备份写入旧键后被迁移
+    /// 覆盖本机速度值。
+    test('自动翻页速度与旧迁移键受 readConfig 忽略项约束', () async {
+      SharedPreferences.setMockInitialValues({
+        'autoReadSpeed': 25,
+        'reader_adv_auto_interval': 30.0,
+      });
+      final collected = await RestoreIgnorePrefs.collectForBackup(const {});
+      expect(collected['autoReadSpeed'], 25);
+      expect(collected['reader_adv_auto_interval'], 30.0);
+
+      final ignoredCollect = await RestoreIgnorePrefs.collectForBackup({
+        'readConfig': true,
+      });
+      expect(ignoredCollect.containsKey('autoReadSpeed'), isFalse);
+      expect(ignoredCollect.containsKey('reader_adv_auto_interval'), isFalse);
+
+      // 忽略阅读配置 → 两个键都不写入本机
+      SharedPreferences.setMockInitialValues({});
+      await RestoreIgnorePrefs.applyFromBackup(collected, {'readConfig': true});
+      final ignored = await SharedPreferences.getInstance();
+      expect(ignored.getInt('autoReadSpeed'), isNull);
+      expect(ignored.get('reader_adv_auto_interval'), isNull);
+
+      // 不忽略 → 按备份恢复
+      SharedPreferences.setMockInitialValues({});
+      await RestoreIgnorePrefs.applyFromBackup(collected, const {});
+      final restored = await SharedPreferences.getInstance();
+      expect(restored.getInt('autoReadSpeed'), 25);
+      expect(restored.getDouble('reader_adv_auto_interval'), 30.0);
+
+      for (final key in const ['autoReadSpeed', 'reader_adv_auto_interval']) {
+        expect(
+          RestoreIgnorePrefs.keyIsNotIgnore(key, {'readConfig': true}),
+          isFalse,
+          reason: '$key 应受 readConfig 忽略项覆盖',
+        );
+      }
+    });
+
     /// [批33] 正文上下边距联动随 JSON 备份 appPrefs 往返；
     /// 勾选「忽略阅读配置」时按 readPrefKeys 一并过滤。
     test('边距上下联动偏好随备份往返且受 readConfig 忽略项约束', () async {

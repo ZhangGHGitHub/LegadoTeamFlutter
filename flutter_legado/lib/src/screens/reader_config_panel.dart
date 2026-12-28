@@ -71,7 +71,6 @@ enum ReaderConfigSection { all, margins, statusBar, menu, more }
 /// 阅读器高级配置面板
 ///
 /// 以底部弹出面板形式展示，支持：
-/// - 自动翻页（开关 / 间隔 / 方向）
 /// - 点击区域九宫格（3×3，入口打开 ClickActionConfigSheet）
 /// - 段落间距调节
 /// - 状态栏提示栏项配置（电量 / 时间 / 进度 / 章节名）
@@ -214,8 +213,6 @@ class _ReaderConfigPanelState extends ConsumerState<ReaderConfigPanel> {
       case ReaderConfigSection.menu:
         // [UI_SYNC_REFACTOR S5 修] 阅读界面弹层「菜单」页 — Qoder
         children = [
-          _groupCard(_buildAutoPageTurn()),
-          const SizedBox(height: 12),
           _groupCard(_buildClickActionEntry()),
           const SizedBox(height: 12),
           _groupCard(_buildKeyPageControls()),
@@ -226,11 +223,10 @@ class _ReaderConfigPanelState extends ConsumerState<ReaderConfigPanel> {
       case ReaderConfigSection.more:
         // [UI_SYNC_REFACTOR S5 修] 阅读界面弹层「更多」页（排版与
         // 更多配置 + 页面边距入口）— Qoder
-        // [批3a] 原「菜单」页的自动翻页/点击区域/亮度三卡移入本页，
+        // [批3a] 原「菜单」页的点击区域/亮度两卡移入本页，
         // 功能不丢失；「菜单」页改为菜单系统三子页（ReaderMenuSystemPanel）。
+        //（自动翻页分组按参考版移除，速度在阅读菜单「自动翻页速度」页调整）
         children = [
-          _groupCard(_buildAutoPageTurn()),
-          const SizedBox(height: 12),
           _groupCard(_buildClickActionEntry()),
           const SizedBox(height: 12),
           _groupCard(_buildKeyPageControls()),
@@ -283,9 +279,6 @@ class _ReaderConfigPanelState extends ConsumerState<ReaderConfigPanel> {
           const SizedBox(height: 8),
           // [LAYOUT_PLAN P1] 配置分组走 Card 分组（圆角 16dp，见 _groupCard）
           _groupCard(_buildFlipMode()),
-          const SizedBox(height: 12),
-          // [LAYOUT_PLAN P1] 配置分组走 Card 分组（圆角 16dp）
-          _groupCard(_buildAutoPageTurn()),
           const SizedBox(height: 12),
           // [LAYOUT_PLAN P1] 配置分组走 Card 分组（圆角 16dp）
           _groupCard(_buildClickActionEntry()),

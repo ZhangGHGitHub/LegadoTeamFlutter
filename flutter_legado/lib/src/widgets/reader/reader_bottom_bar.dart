@@ -8,7 +8,6 @@ import '../../l10n/app_strings.dart';
 import '../../providers/audio/audio_notifier.dart';
 import '../../providers/reader/reader_notifier.dart';
 import '../../providers/theme/theme_notifier.dart';
-import '../../screens/reader_config_panel.dart';
 import '../../services/system_brightness.dart';
 
 /// 阅读器底部工具栏
@@ -50,6 +49,9 @@ class ReaderBottomBar extends ConsumerStatefulWidget {
   /// 自动翻页开关（对标原版 fabAutoPage）
   final VoidCallback? onToggleAutoPage;
 
+  /// 自动翻页进行中（运行时状态，由调用方传入；仅用于按钮选中态）
+  final bool autoPageActive;
+
   /// 打开替换规则（对标原版 fabReplaceRule）
   final VoidCallback? onOpenReplaceRules;
 
@@ -65,6 +67,7 @@ class ReaderBottomBar extends ConsumerStatefulWidget {
     this.onSeekPage,
     this.styleFollowPage = false,
     this.onToggleAutoPage,
+    this.autoPageActive = false,
     this.onOpenReplaceRules,
     this.visible = true,
   });
@@ -166,8 +169,7 @@ class _ReaderBottomBarState extends ConsumerState<ReaderBottomBar>
     // （对标原版 ReadMenu immersiveMenu）— Qoder
     final followColor = widget.styleFollowPage ? state.backgroundColor : null;
     final foreground = widget.styleFollowPage ? state.textColor : null;
-    final adv = ref.watch(readerAdvConfigProvider);
-    final autoPageActive = adv?.autoPageTurn ?? false;
+    final autoPageActive = widget.autoPageActive;
 
     final bar = Positioned(
       bottom: 0,

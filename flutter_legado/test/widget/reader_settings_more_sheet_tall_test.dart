@@ -96,9 +96,12 @@ void main() {
   testWidgets('高屏：初始内容不超过一屏，亮度控件加载完成后弹层仍停留在顶部',
       (tester) async {
     mockBrightness(delay: const Duration(milliseconds: 200));
-    // 高屏（逻辑 360×4680，超过内容总高）：加载占位内容不超过一屏（
-    // maxScrollExtent=0），亮度控件展开后内容超过一屏
-    await openMoreSheet(tester, const Size(360, 4680));
+    // 高屏（逻辑 360×4500，超过加载占位内容总高）：加载占位内容不超过一屏（
+    // maxScrollExtent=0），亮度控件展开后内容超过一屏。
+    // 自动翻页分组移除后内容变矮，原 4680 调整为 4500；该值为维持前提的
+    // 经验值（实测 4300 时初始占位已可滚动 maxScrollExtent=134，4500 时
+    // 初始不可滚动且展开后可滚动），余量有限，若弹层内容高度再变化需复核
+    await openMoreSheet(tester, const Size(360, 4500));
 
     final position = morePosition(tester);
     expect(

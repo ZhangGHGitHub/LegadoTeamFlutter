@@ -2166,8 +2166,7 @@ class AppStrings {
   static String get bookshelfTagContent => _get('标签显示内容', 'Tag display content');
   static String get bookshelfTagNone => _get('未选择显示内容', 'Nothing selected');
   static String get autoPageTurn => _get('自动翻页', 'Auto scroll');
-  static String get autoPageSlower => _get('减慢翻页', 'Slower');
-  static String get autoPageFaster => _get('加快翻页', 'Faster');
+  static String get autoPageSpeed => _get('自动翻页速度', 'Auto page speed');
   static String get autoPageStop => _get('停止自动翻页', 'Stop auto scroll');
   static String get switchingSourceInProgress => _get('正在更换书源…', 'Switching source...');
   static String get singleChapterChangeSource => _get('单章换源', 'Change chapter source');
@@ -2489,9 +2488,6 @@ class AppStrings {
   static String matchScore(String score) => _locale == 'zh'
       ? '匹配 $score'
       : 'Match $score';
-  static String secondsLabel(String seconds) => _locale == 'zh'
-      ? '$seconds 秒'
-      : '$seconds s';
   static String chapterContentReplaced(String source) => _locale == 'zh'
       ? '已替换本章正文（$source）'
       : 'Chapter content replaced ($source)';
@@ -4613,8 +4609,6 @@ class AppStrings {
       '所选书源没有可移除的分组', 'The selected sources have no removable group');
 
   // ─── L10N 批 2 组 A：阅读器配置 / 主题 / 设置页 ───
-  static String get enableAutoPageTurn => _get('启用自动翻页', 'Enable auto page turn');
-  static String get pageTurnDirection => _get('翻页方向', 'Direction');
   static String get nineGridZonesHint =>
       _get('9 个区域（3×3 九宫格）', '9 zones (3x3 grid)');
   static String get pageKeysNotSet =>
@@ -5036,8 +5030,6 @@ class AppStrings {
       _get('=== 调试完成 ===', '=== Debug finished ===');
 
   // ─── L10N 批 2 组 A：参数化文案 ───
-  static String autoPageTurnIntervalLabel(String seconds) =>
-      _locale == 'zh' ? '间隔 $seconds 秒' : 'Interval: ${seconds}s';
   static String pageKeysSummary(String prev, String next) =>
       _locale == 'zh' ? '上一页 $prev / 下一页 $next' : 'Previous $prev / Next $next';
   static String bookmarkBadgeSaveFailed(String error) => _locale == 'zh'

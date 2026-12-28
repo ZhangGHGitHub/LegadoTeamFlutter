@@ -67,6 +67,7 @@ void main() {
     EdgeInsets outerPadding = EdgeInsets.zero,
     Brightness brightness = Brightness.light,
     bool visible = true,
+    bool autoPageActive = false,
     GlobalKey? repaintKey,
   }) => UncontrolledProviderScope(
     container: container,
@@ -101,6 +102,7 @@ void main() {
                   onReadAloud: () {},
                   onToggleAutoPage: () {},
                   onOpenReplaceRules: () {},
+                  autoPageActive: autoPageActive,
                     parentHandlesBottomInset: parentHandlesBottomInset,
                   ),
                   ],
@@ -137,6 +139,7 @@ void main() {
     EdgeInsets outerPadding = EdgeInsets.zero,
     Brightness brightness = Brightness.light,
     bool visible = true,
+    bool autoPageActive = false,
     GlobalKey? repaintKey,
   }) async {
     final container = makeContainer();
@@ -151,6 +154,7 @@ void main() {
         outerPadding: outerPadding,
         brightness: brightness,
         visible: visible,
+        autoPageActive: autoPageActive,
         repaintKey: repaintKey,
       ),
     );
@@ -377,10 +381,9 @@ void main() {
 
     testWidgets('自动翻页运行中：pause 图标 + secondaryContainer 选中态', (tester) async {
       SharedPreferences.setMockInitialValues({
-        'reader_adv_auto_page_turn': true,
         PrefKeys.readBarStyle: 0,
       });
-      await pumpMenu(tester, currentBook: book);
+      await pumpMenu(tester, currentBook: book, autoPageActive: true);
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(

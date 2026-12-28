@@ -58,6 +58,30 @@ class ReaderMenuPanel extends ConsumerStatefulWidget {
   final VoidCallback onToggleAutoPage;
   final VoidCallback onOpenReplaceRules;
 
+  /// 自动翻页进行中（阅读页运行时状态，由 ReaderScreen 传入，不持久化）
+  final bool autoPageActive;
+
+  /// 是否显示菜单内「自动翻页速度」页（受控，由 ReaderScreen 维护）
+  final bool autoReadPageOpen;
+
+  /// 自动翻页速度（秒，1~120，键 autoReadSpeed）
+  final int autoPageSpeedSeconds;
+
+  /// 调整自动翻页速度（已限制在 1~120）
+  final ValueChanged<int>? onAutoPageSpeedChanged;
+
+  /// 速度滑条松手（可落盘保存）
+  final ValueChanged<int>? onAutoPageSpeedChangeEnd;
+
+  /// 从「自动翻页速度」页返回主菜单
+  final VoidCallback? onBackFromAutoReadPage;
+
+  /// 停止自动翻页（速度页「停止」按钮）
+  final VoidCallback? onStopAutoPage;
+
+  /// 打开翻页动画设置（速度页「设置」按钮）
+  final VoidCallback? onOpenPageAnimSettings;
+
   /// 亮度条模式三档（'0'=不显示 / '1'=横条 / '2'=竖条，对齐参考版
   /// PreferKey.readBrightnessMode；[批1b-1] 取代旧布尔 showBrightnessView）
   final String brightnessMode;
@@ -97,6 +121,14 @@ class ReaderMenuPanel extends ConsumerStatefulWidget {
     required this.onReadAloud,
     required this.onToggleAutoPage,
     required this.onOpenReplaceRules,
+    this.autoPageActive = false,
+    this.autoReadPageOpen = false,
+    this.autoPageSpeedSeconds = 10,
+    this.onAutoPageSpeedChanged,
+    this.onAutoPageSpeedChangeEnd,
+    this.onBackFromAutoReadPage,
+    this.onStopAutoPage,
+    this.onOpenPageAnimSettings,
     this.brightnessMode = '0',
     this.brightnessVwPos = '1',
     this.progressBehavior = 'chapter',
@@ -207,8 +239,7 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       // [批3a P2-3] paletteStyle='' 时跟随应用主题调色板
       appPaletteStyle: uiSettingsListenable.value.themeStyle,
     );
-    final adv = ref.watch(readerAdvConfigProvider);
-    final autoPageActive = adv?.autoPageTurn ?? false;
+    final autoPageActive = widget.autoPageActive;
     // [批3b] 菜单模糊只由 readMenu*BlurMode 控制（移除全局 enableBlur 硬编码）；
     // 顶栏模糊时 Material 透明，由 _wrapMenuSurface 的 BackdropFilter 承载。
     final topBarBlurMode = _effectiveBlurMode(menuStyle, isTopBar: true);
@@ -266,7 +297,7 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
             // ReadBookMenuBar.kt:189-274 CenterStart/CenterEnd + 圆角 40
             // 胶囊形态）；与底部面板/顶部栏不重叠，滑动手势区域独立，
             // 不遮挡翻页点击区（菜单展开时翻页手势本已停用）— 全栈工程师
-            if (widget.brightnessMode == '2')
+            if (widget.brightnessMode == '2' && !widget.autoReadPageOpen)
               // [批3a P2-11] 竖条前景与胶囊底色 cs.surface 同源
               _buildVerticalBrightnessBar(
                 context,
@@ -526,19 +557,197 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // [批1b-1 审查回修 P1-1] 亮度横条（模式='1'）：挂进菜单底部
-              // 面板进度行上方（对齐参考版 ReadBookMenuBarBottom.kt:138
-              // showBrightnessView=="1" → BrightnessBar(horizontal) 行）；
-              // ReaderBottomBar 已被本面板取代、生产不再挂载，横条消费点
-              // 收敛到唯一生产路径 — 全栈工程师
-              if (widget.brightnessMode == '1')
-                _buildHorizontalBrightnessRow(context, colors.text),
-              _buildProgressRow(context, notifier, state, colors),
-              _buildActionRow(
-                context,
-                style: style,
-                colors: colors,
-                autoPageActive: autoPageActive,
+              if (widget.autoReadPageOpen)
+                _buildAutoReadPage(context, colors)
+              else ...[
+                // [批1b-1 审查回修 P1-1] 亮度横条（模式='1'）：挂进菜单底部
+                // 面板进度行上方（对齐参考版 ReadBookMenuBarBottom.kt:138
+                // showBrightnessView=="1" → BrightnessBar(horizontal) 行）；
+                // ReaderBottomBar 已被本面板取代、生产不再挂载，横条消费点
+                // 收敛到唯一生产路径 — 全栈工程师
+                if (widget.brightnessMode == '1')
+                  _buildHorizontalBrightnessRow(context, colors.text),
+                _buildProgressRow(context, notifier, state, colors),
+                _buildActionRow(
+                  context,
+                  style: style,
+                  colors: colors,
+                  autoPageActive: autoPageActive,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 菜单内「自动翻页速度」页（对齐参考版 ReadBookMenuBar.kt:883-905 的
+  /// ReadBookMenuRoutePage(AutoRead) + AutoReadSheet.kt AutoReadContent）
+  ///
+  /// 顶部标题行（返回 + 「自动翻页速度」）→ 居中显示当前秒数 →
+  /// 1~120 秒滑条（步进 1，拖动即时更新内存配置，松手落盘）→
+  /// 目录 / 停止 / 设置三按钮；高度上限 0.64 窗高，超出可滚动。
+  Widget _buildAutoReadPage(
+    BuildContext context,
+    ResolvedReaderMenuColors colors,
+  ) {
+    final ts = Theme.of(context).textTheme;
+    final speed = widget.autoPageSpeedSeconds.clamp(1, 120).toInt();
+
+    Widget actionButton({
+      required String id,
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton.filledTonal(
+            key: ValueKey('reader-auto-read-$id'),
+            icon: Icon(icon, size: 22),
+            tooltip: label,
+            onPressed: onTap,
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: ts.labelSmall?.copyWith(color: colors.text)),
+        ],
+      );
+    }
+
+    // 最大高度对齐参考版 ReadBookMenuBar.kt:388-391（AutoRead 路由 0.64 倍
+    // 窗高）；内容超出最大高度时在页内滚动，避免横屏/大字体时溢出
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.64;
+    return ConstrainedBox(
+      key: const ValueKey('reader-auto-read-page'),
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: SingleChildScrollView(
+        key: const ValueKey('reader-auto-read-scroll'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    key: const ValueKey('reader-auto-read-back'),
+                    icon: Icon(
+                      Symbols.arrow_back_rounded,
+                      size: 20,
+                      color: colors.text,
+                    ),
+                    tooltip: AppStrings.back,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 40,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => widget.onBackFromAutoReadPage?.call(),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      AppStrings.autoPageSpeed,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ts.titleMedium?.copyWith(color: colors.text),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    AppStrings.autoPageSpeed,
+                    style: ts.titleSmall?.copyWith(color: colors.text),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${speed}s',
+                    style: ts.bodyLarge?.copyWith(color: colors.text),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            AppStrings.autoPageSpeed,
+                            style: ts.bodyMedium?.copyWith(color: colors.text),
+                          ),
+                        ),
+                        Text(
+                          '${speed}s',
+                          style: ts.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      key: const ValueKey('reader-auto-read-slider'),
+                      value: speed.toDouble(),
+                      min: 1,
+                      max: 120,
+                      divisions: 119,
+                      label: '${speed}s',
+                      onChanged: (v) {
+                        final next = v.round().clamp(1, 120).toInt();
+                        if (next == speed) return;
+                        widget.onAutoPageSpeedChanged?.call(next);
+                      },
+                      onChangeEnd: (v) {
+                        final next = v.round().clamp(1, 120).toInt();
+                        widget.onAutoPageSpeedChangeEnd?.call(next);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  actionButton(
+                    id: 'catalog',
+                    icon: Symbols.format_list_bulleted_rounded,
+                    label: AppStrings.catalog,
+                    onTap: () {
+                      ref.read(readerNotifierProvider.notifier).hideControls();
+                      widget.onOpenCatalog();
+                    },
+                  ),
+                  actionButton(
+                    id: 'stop',
+                    icon: Symbols.stop_circle_rounded,
+                    label: AppStrings.stop,
+                    onTap: () {
+                      widget.onStopAutoPage?.call();
+                      ref.read(readerNotifierProvider.notifier).hideControls();
+                    },
+                  ),
+                  actionButton(
+                    id: 'settings',
+                    icon: Symbols.settings_rounded,
+                    label: AppStrings.settings,
+                    onTap: () {
+                      ref.read(readerNotifierProvider.notifier).hideControls();
+                      widget.onOpenPageAnimSettings?.call();
+                    },
+                  ),
+                ],
               ),
             ],
           ),

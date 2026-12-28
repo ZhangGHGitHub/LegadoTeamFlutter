@@ -449,6 +449,25 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   /// 当前页索引
   int get currentPageIndex => _currentPageIndex;
 
+  /// 自动翻页：当前位置是否还能向后翻（翻页模式用于书末自动停止）
+  ///
+  /// 滚动模式恒 true（对齐参考版 ReaderCanvasSurface.kt:898 滚动模式到书末
+  /// 不自动关闭自动翻页）；无分页数据时返回 true，由后续翻页逻辑按原有
+  /// 方式处理；翻页模式按与翻页视图相同的屏/跨页算法（双页以 `_currentPageIndex
+  /// ~/ 2` 为屏号）判断是否还有下一屏或下一章。
+  bool canAutoPageAdvance() {
+    final state = ref.read(readerNotifierProvider);
+    if (state.pageTurnMode == PageTurnMode.scroll) return true;
+    if (_paginatedPages.isEmpty) return true;
+    if (_isDoublePage) {
+      final screenIndex = _currentPageIndex ~/ 2;
+      final screenCount = (_paginatedPages.length + 1) ~/ 2;
+      return screenIndex + 1 < screenCount || state.hasNextChapter;
+    }
+    return _currentPageIndex + 1 < _paginatedPages.length ||
+        state.hasNextChapter;
+  }
+
   // [UI-fix v2.0.4 | 2026-08-08] 鼠标滚轮翻页节流时间戳（300ms 防连翻，
   // 对标原版 ReadView 滚轮事件单次翻页语义）— Qoder
   DateTime _lastWheelTurn = DateTime.fromMillisecondsSinceEpoch(0);

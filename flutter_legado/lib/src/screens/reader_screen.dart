@@ -8,6 +8,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'
     hide Provider, ChangeNotifierProvider;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/pref_keys.dart';
 import '../l10n/app_strings.dart';
@@ -32,7 +33,6 @@ import '../services/system_bar_service.dart';
 import '../utils/app_route_observer.dart';
 import '../utils/book_open_utils.dart';
 import '../widgets/reader/read_aloud_bar.dart';
-import '../widgets/reader/auto_turn_panel.dart';
 // [背景图片/背景透明度] 背景图作用域 + 固定层（滚动/瞬态/状态栏条带兜底）
 import '../widgets/reader/reader_background_image.dart';
 import '../widgets/reader/reader_page_chrome.dart';
@@ -101,6 +101,9 @@ Future<bool> refreshReaderBookAfterToc(
   }
 }
 
+/// 阅读菜单内的页面（对齐参考版 ReadBookMenuRoute：主菜单 / 自动翻页速度）
+enum _ReaderMenuRoute { main, autoRead }
+
 /// 阅读器页面（Riverpod ConsumerStatefulWidget 薄壳）
 ///
 /// 状态由 [ReaderNotifier] 管理；分页/翻页渲染由 [ReaderPageView] 承担；
@@ -123,7 +126,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   final GlobalKey<ReaderPageViewState> _pageViewKey =
       GlobalKey<ReaderPageViewState>();
 
-  /// 阅读器高级配置（自动翻页/点击区域/段距/状态栏）
+  /// 阅读器高级配置（点击区域/段距/状态栏/排版与自动翻页速度等）
   ReaderAdvancedConfig _advConfig = ReaderAdvancedConfig();
 
   /// [批9c] dispose 阶段不能读 ref；提前捕获用于离页撤销私密授权
@@ -186,6 +189,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   /// 自动翻页定时器
   Timer? _autoTimer;
+
+  /// 自动翻页运行时开关（对齐参考版 state.isAutoPage：仅阅读页运行时状态，
+  /// 不持久化；退出阅读页/切书即停止，重新进入不会自动开始）
+  bool _autoPageActive = false;
+
+  /// 菜单内当前页面（主菜单 / 自动翻页速度）
+  _ReaderMenuRoute _menuRoute = _ReaderMenuRoute.main;
+
+  /// 阅读页之上是否存在其它路由（设置面板/弹层/整页）：存在期间自动翻页暂停计时
+  bool _coveredByChildRoute = false;
 
   /// 上一章是否处于加载状态（用于检测章节加载完成以触发预加载）
   bool _wasLoading = false;
@@ -502,11 +515,30 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (route == null) return;
     final routes = opaquePageRouteObserver.routeStack;
     if (routes.isEmpty || !routes.contains(route)) return; // 未跟踪/本页已移除
+    final coveredByChildRoute = _hasAnyRouteAbove;
+    if (coveredByChildRoute != _coveredByChildRoute) {
+      _coveredByChildRoute = coveredByChildRoute;
+      _syncAutoTimer();
+    }
     if (_hasOpaquePageAbove) {
       _onOpaqueRouteCovered();
     } else {
       _onOpaqueRouteRevealed();
     }
+  }
+
+  /// 本页之上是否存在任意路由（设置面板/弹窗/整页）：自动翻页暂停计时用
+  ///
+  /// 与 [_hasOpaquePageAbove] 同源，但不区分是否不透明：底部面板、对话框
+  /// 等浮层同样算「显示期间暂停」。
+  bool get _hasAnyRouteAbove {
+    final route = _pageRoute;
+    if (route == null) return false;
+    final routes = opaquePageRouteObserver.routeStack;
+    if (routes.isEmpty) return !route.isCurrent;
+    final index = routes.indexOf(route);
+    if (index < 0) return true;
+    return index < routes.length - 1;
   }
 
   /// [深色状态栏图标] 本页之上是否存在不透明页面级路由（或本页已不在路由
@@ -584,6 +616,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     appRouteObserver.unsubscribe(this);
     opaquePageRouteObserver.revision.removeListener(_onRouteStackChanged);
     _autoTimer?.cancel();
+    _autoTimer = null;
+    _autoPageActive = false;
     // [审查 P2-1] 段评摘要失败退避定时器随页面销毁取消（防销毁后回调）
     _reviewRetryTimer?.cancel();
     // [批1b-2a] 清空音量键节流状态（无 Timer，重置即无残留；防跨书/重进
@@ -686,6 +720,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     switch (state) {
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        // 切后台/进程分离：自动翻页停止（对齐参考版 ReadBookController.onPause）
+        _stopAutoPage();
         // 切后台/进程分离：当前章内位置立即落库
         unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
         // [审查项6/复核] 进入后台/息屏：先以暂停时刻提交当前会话段并
@@ -705,6 +741,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         }
         // 进入后台（inactive → hidden → paused）或桌面端最小化（inactive
         // → hidden）：按进入后台处理；后续 paused 再触发一次也无副作用
+        _stopAutoPage();
         unawaited(ref.read(readerNotifierProvider.notifier).saveProgress());
         unawaited(ref.read(readerNotifierProvider.notifier).pauseReadSession());
     }
@@ -996,22 +1033,51 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     return _handleVolumeKey(isVolDown ? 'down' : 'up', event is KeyRepeatEvent);
   }
 
-  /// 根据配置同步自动翻页定时器
+  /// 同步自动翻页定时器（按运行时开关 / 暂停条件 / 速度重建）
+  ///
+  /// - 未开启：取消定时器；
+  /// - 阅读菜单 / 自动翻页速度页显示期间暂停（对齐参考版
+  ///   `autoPagePaused = state.menuVisible`）；其它设置面板/弹窗/页面覆盖
+  ///   阅读页期间同样暂停（[_hasAnyRouteAbove]）；
+  /// - 关闭之后重新计满一个间隔（对齐参考版墨水屏 DISCRETE 分支：
+  ///   pause 取消 delay，resume 重新 delay 完整 pageDurationMillis）；
+  /// - 速度取 `autoReadSpeed`（1~120 秒，默认 10）。
   void _syncAutoTimer() {
     _autoTimer?.cancel();
     _autoTimer = null;
-    final cfg = _advConfig;
-    if (!cfg.autoPageTurn) return;
-    final seconds = cfg.autoPageTurnInterval.round().clamp(3, 120);
+    if (!mounted || !_autoPageActive) return;
+    if (ref.read(readerNotifierProvider).showControls) return;
+    if (_coveredByChildRoute || _hasAnyRouteAbove) return;
+    final seconds =
+        ((ref.read(readerAdvConfigProvider) ?? _advConfig).autoReadSpeed)
+            .clamp(1, 120)
+            .toInt();
     _autoTimer = Timer.periodic(Duration(seconds: seconds), (_) {
-      if (!mounted) return;
+      if (!mounted || !_autoPageActive) return;
+      final state = ref.read(readerNotifierProvider);
+      // 兜底暂停判定：面板/浮层显示期间不翻页
+      if (state.showControls) return;
+      if (_hasAnyRouteAbove) return;
+      // 章节加载中：本次不翻页也不停止，避免加载超过间隔时重复跳章/误判书末
+      if (state.isLoading) return;
       final pageView = _pageViewKey.currentState;
-      if (pageView == null) return;
-      if (cfg.autoPageTurnForward) {
-        pageView.nextPageOrChapter();
-      } else {
-        pageView.prevPageOrChapter();
+      // 分页视图被替换（图片主导正文）或尚未挂载：无法继续翻页 → 停止
+      if (pageView == null) {
+        _stopAutoPage();
+        return;
       }
+      // 非加载中但分页仍停留在别的章（加载失败或没有可显示正文）：无法
+      // 继续翻页 → 停止（对齐参考版无法翻页即停）
+      if (pageView.currentPageChapterIndex != state.currentChapterIndex) {
+        _stopAutoPage();
+        return;
+      }
+      // 翻页模式到达书末（无法再翻到下一页）自动停止；滚动模式恒可继续
+      if (!pageView.canAutoPageAdvance()) {
+        _stopAutoPage();
+        return;
+      }
+      pageView.nextPageOrChapter();
     });
   }
 
@@ -1344,8 +1410,29 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
   }
 
+  /// 返回键处理（对齐参考版 ReadBookRouteScreen.kt BackHandler 顺序）
+  ///
+  /// 底部面板/对话框等 Flutter 路由由 Navigator 先行关闭；这里处理阅读页自身：
+  /// 1. 自动翻页进行中 → 只停止自动翻页（不退出阅读页）；菜单/自动翻页速度页
+  ///    若正打开保持原样，不关闭；
+  /// 2. 再按返回键：菜单内「自动翻页速度」页 → 返回主菜单；
+  /// 3. 其余情况走原有退出判定（[_onExitPop]）。
+  Future<void> _handleBack(BuildContext context) async {
+    if (_autoPageActive) {
+      _stopAutoPage();
+      return;
+    }
+    if (_menuRoute == _ReaderMenuRoute.autoRead &&
+        ref.read(readerNotifierProvider).showControls) {
+      setState(() => _menuRoute = _ReaderMenuRoute.main);
+      return;
+    }
+    await _onExitPop(context);
+  }
+
   /// 退出判定入口（PopScope 拦截所有 pop 尝试后调用）
   Future<void> _onExitPop(BuildContext context) async {
+    _stopAutoPage();
     // [批1a 审查回修 | 2026-10-31] disableReturnKey 语义对齐原版
     // ReadBookActivity.kt:391-414（onBackPressed）：
     // `if (getPrefBoolean("disableReturnKey") && !menuLayoutIsVisible)
@@ -1527,9 +1614,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       next,
     ) {
       if (prev != next) {
+        // 菜单收起：菜单内页面回到主菜单；菜单显隐切换触发自动翻页
+        // 暂停/恢复计时（对齐参考版 autoPagePaused = state.menuVisible）
+        if (!next && _menuRoute != _ReaderMenuRoute.main) {
+          _menuRoute = _ReaderMenuRoute.main;
+        }
         _applySystemChrome(_advConfig, menuVisible: next);
         _syncVolumeKeyCapture();
+        _syncAutoTimer();
       }
+    });
+    // 自动翻页速度（autoReadSpeed）变化 → 按新间隔重建定时器
+    ref.listen(readerAdvConfigProvider.select((c) => c?.autoReadSpeed), (
+      prev,
+      next,
+    ) {
+      if (prev != next) _syncAutoTimer();
     });
     // [深色状态栏图标] 当前主题切换/主题内容变化（面板改图标开关、
     // 恢复应用预设等）→ 按新内容重设状态栏图标深浅
@@ -1572,6 +1672,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       next,
     ) {
       if (prev == next) return;
+      // 切书（含同页换书）停止自动翻页（对齐参考版退出/换书即停止）
+      if (prev != null && (next == null || prev != next)) {
+        if (_autoPageActive) _stopAutoPage();
+      }
       if (next == null) {
         _disableNativeVolumeKeyCapture();
         return;
@@ -1630,7 +1734,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           // [设备验收 P1] 裸 pop 兜底：同样通知朗读退出（幂等）
           _notifyReadAloudExit();
         } else {
-          unawaited(_onExitPop(context));
+          unawaited(_handleBack(context));
         }
       },
       child: Scaffold(
@@ -1640,6 +1744,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           builder: (context) {
             final cfg = ref.watch(readerAdvConfigProvider) ?? _advConfig;
             Widget body = GestureDetector(
+              // 滚动模式下正文短于视口时空白区也需命中点击分区（否则无法呼出
+              // 菜单/自动翻页速度页）
+              behavior: imageDominant
+                  ? HitTestBehavior.deferToChild
+                  : HitTestBehavior.opaque,
               onTapDown: imageDominant
                   ? null
                   : (details) {
@@ -1746,7 +1855,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       readBodyToLh: cfg.readBodyToLh,
                       // [UI-fix v2.0.3 | 2026-08-08] MoreConfig 第①批：长按选择
                       // 文本开关与滚动翻页无动画接入内容区 — Qoder
-                      selectText: _advConfig.selectText,
+                      // 自动翻页期间禁用长按选区（对齐参考版 ReaderCanvasSurface
+                      // latestAutoPageActive 门控）
+                      selectText: _advConfig.selectText && !_autoPageActive,
                       noAnimScroll: _advConfig.noAnimScrollPage,
                       // [UI-fix v2.0.4 | 2026-08-08] 界面面板字重/自定义文字色与
                       // MoreConfig 第②批鼠标滚轮翻页接入内容区 — Qoder
@@ -1821,43 +1932,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         ),
                       ),
                     ),
-                  // [C10 对齐 | Qoder UI] 自动翻页运行时浮条：翻页进行中、菜单未展开
-                  //（朗读浮条为底部另一占用方，互斥显示）时浮于正文底部，支持速度
-                  // 步进与 目录/停止/设置 快捷操作（对齐参考版「即开即调」形态）
-                  if (_advConfig.autoPageTurn &&
-                      !state.showControls &&
-                      !aloudActive)
-                    Positioned(
-                      bottom: 24,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        // 浮条自身消费点击：避免点在标签/空白处透传到正文显隐手势
-                        child: GestureDetector(
-                          onTap: () {},
-                          child: AutoTurnPanel(
-                            intervalSeconds: _advConfig.autoPageTurnInterval,
-                            onIntervalChanged: _setAutoPageInterval,
-                            onStop: _toggleAutoPage,
-                            onOpenCatalog: () => unawaited(_openToc()),
-                            onOpenSettings: () =>
-                                ReaderSettingsSheet.show(context),
-                          ),
-                        ),
-                      ),
-                    ),
                   // [UI_SYNC_REFACTOR S2-1] 单块底部面板（五分区，替代顶/底栏
                   // 两块分立；朗读态与面板互斥显示——S2-2 将朗读条并入面板路由页）
                   if (aloudActive && !_aloudBarHidden)
                     ReadAloudBar(
                       onDismiss: () => setState(() => _aloudBarHidden = true),
                       onOpenCatalog: () => unawaited(_openToc()),
-                      onBackstage: () => Navigator.of(context).maybePop(),
+                      // 「转后台」= 退出阅读器、朗读继续（对标 ll_to_backstage）；
+                      // 顶栏退出直接走退出判定，不经过 maybePop/返回键流程
+                      onBackstage: () => unawaited(_onExitPop(context)),
                     )
                   else
                     ReaderMenuPanel(
                       visible: state.showControls,
-                      onBack: () => Navigator.of(context).maybePop(),
+                      // 参考版 ReadBookMenuBarTitle.kt:187：顶栏按钮直接
+                      // CloseReadBook()，不经过系统返回键语义
+                      onBack: () => unawaited(_onExitPop(context)),
                       onAddBookmark: () => unawaited(_addBookmark(state)),
                       onOpenCatalog: () => unawaited(_openToc()),
                       onOpenSettings: () => ReaderSettingsSheet.show(context),
@@ -1867,6 +1957,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       onToggleAutoPage: _toggleAutoPage,
                       onOpenReplaceRules: () =>
                           Navigator.pushNamed(context, AppRoutes.replaceRules),
+                      autoPageActive: _autoPageActive,
+                      autoReadPageOpen: _menuRoute == _ReaderMenuRoute.autoRead,
+                      autoPageSpeedSeconds:
+                          (ref.watch(readerAdvConfigProvider) ?? _advConfig)
+                              .autoReadSpeed,
+                      onAutoPageSpeedChanged: _setAutoPageSpeed,
+                      onAutoPageSpeedChangeEnd: _commitAutoPageSpeed,
+                      onBackFromAutoReadPage: () =>
+                          setState(() => _menuRoute = _ReaderMenuRoute.main),
+                      onStopAutoPage: _stopAutoPage,
+                      onOpenPageAnimSettings: _openPageAnimSettings,
                       brightnessMode: _advConfig.readBrightnessMode,
                       brightnessVwPos: _advConfig.readBrightnessVwPos,
                       progressBehavior: _advConfig.progressBarBehavior,
@@ -1880,6 +1981,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 ],
               ),
             );
+            // 阅读页根节点占满可用区域：滚动模式正文短于视口时 Stack 不随
+            // 正文收缩，空白区域仍可命中点击分区（呼出菜单/自动翻页速度页）
+            body = SizedBox.expand(child: body);
             // F6：填充刘海 / 扩展到刘海
             if (cfg.paddingDisplayCutouts) {
               final vp = MediaQuery.viewPaddingOf(context);
@@ -1987,23 +2091,119 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     unawaited(_startReadAloud(state));
   }
 
-  /// 底栏自动翻页 FAB（对标原版 fabAutoPage → autoPage）
+  /// 底栏/顶栏「自动翻页」按钮（对齐参考版 ReadMenuActionDefs.kt:448-455）
+  ///
+  /// - 未在自动翻页：开启自动翻页（正在朗读先停止朗读）并关闭阅读菜单；
+  /// - 正在自动翻页：打开菜单内「自动翻页速度」页。
   void _toggleAutoPage() {
-    _advConfig = _advConfig.copy()..autoPageTurn = !_advConfig.autoPageTurn;
-    unawaited(_advConfig.save());
-    ref.read(readerAdvConfigProvider.notifier).apply(_advConfig.copy());
+    if (_autoPageActive) {
+      _openAutoReadSpeedPage();
+      return;
+    }
+    // 图片主导正文无分页视图：不开启自动翻页，菜单保持原样
+    if (!_startAutoPage()) return;
+    ref.read(readerNotifierProvider.notifier).hideControls();
+  }
+
+  /// 开启自动翻页（对齐参考版 ReadBookController.toggleAutoPage）
+  ///
+  /// 返回是否已进入自动翻页：当前分页视图未挂载（如图片主导正文）时
+  /// 不开启并返回 false，调用方不关闭菜单。注意此守卫只检查分页视图是否存在，
+  /// 不判断章节加载状态。
+  bool _startAutoPage() {
+    if (_autoPageActive) return true;
+    if (_pageViewKey.currentState == null) return false;
+    // 正在朗读：先停止朗读（参考版 ReadAloud.stop）
+    final book = ref.read(readerNotifierProvider).currentBook;
+    final audio = ref.read(audioNotifierProvider);
+    if (book != null &&
+        audio.bookUrl == book.bookUrl &&
+        audio.state != PlayerState.idle) {
+      ref.read(audioNotifierProvider.notifier).stop();
+    }
+    setState(() {
+      _autoPageActive = true;
+      _menuRoute = _ReaderMenuRoute.main;
+    });
+    // 开启/停止自动翻页重置保持亮屏计时（对齐参考版 onScreenOffTimerStart）
+    _reprioritizeKeepLight();
     _syncAutoTimer();
+    return true;
+  }
+
+  /// 停止自动翻页（对齐参考版 ReadBookController.stopAutoPage）
+  void _stopAutoPage() {
+    if (!_autoPageActive) return;
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    _autoPageActive = false;
+    if (mounted) setState(() {});
+    // 开启/停止自动翻页重置保持亮屏计时（对齐参考版 onScreenOffTimerStart）
+    _reprioritizeKeepLight();
+  }
+
+  /// 打开菜单内「自动翻页速度」页（对齐参考版 showComposeActionMenu /
+  /// ReadMenuActionDefs：自动翻页中点击屏幕呼出菜单区域 → 打开速度页）
+  void _openAutoReadSpeedPage() {
+    if (!_autoPageActive) return;
+    if (!ref.read(readerNotifierProvider).showControls) {
+      ref.read(readerNotifierProvider.notifier).toggleControls();
+    }
+    if (_menuRoute != _ReaderMenuRoute.autoRead) {
+      setState(() => _menuRoute = _ReaderMenuRoute.autoRead);
+    }
+    _syncAutoTimer();
+  }
+
+  /// 拖动调整自动翻页速度（1~120 秒）：更新内存配置与共享 Provider，
+  /// 让界面/定时器立即使用新速度；同时只写 `autoReadSpeed` 这一个键
+  /// （参考版每次也只写该键），避免每移动一格都 save() 一百多项设置；
+  /// 松手（onChangeEnd）再由 [_commitAutoPageSpeed] 执行完整 save()。
+  void _setAutoPageSpeed(int seconds) {
+    final clamped = seconds.clamp(1, 120).toInt();
+    final current = ref.read(readerAdvConfigProvider) ?? _advConfig;
+    if (current.autoReadSpeed == clamped) return;
+    final next = current.copy()..autoReadSpeed = clamped;
+    _advConfig = next;
+    ref.read(readerAdvConfigProvider.notifier).apply(next.copy());
+    unawaited(_persistAutoReadSpeedOnly(clamped));
+    _syncAutoTimer(); // 速度变更需重建定时器周期
     if (mounted) setState(() {});
   }
 
-  /// 调整自动翻页间隔（运行时浮条速度步进；范围与定时器 clamp(3,120) 一致）
-  void _setAutoPageInterval(double seconds) {
-    _advConfig = _advConfig.copy()
-      ..autoPageTurnInterval = seconds.clamp(3, 120);
-    unawaited(_advConfig.save());
-    ref.read(readerAdvConfigProvider.notifier).apply(_advConfig.copy());
-    _syncAutoTimer(); // 间隔变更需重建定时器周期
+  /// 拖动过程中只写 autoReadSpeed 单键（完整 save 在松手时执行）
+  Future<void> _persistAutoReadSpeedOnly(int seconds) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('autoReadSpeed', seconds.clamp(1, 120).toInt());
+    } catch (_) {
+      // 单键写入失败不阻断拖动预览；松手时完整 save 会再次写入
+    }
+  }
+
+  /// 速度滑条松手：按当前内存配置落盘（save 全量设置）
+  void _commitAutoPageSpeed(int seconds) {
+    final clamped = seconds.clamp(1, 120).toInt();
+    var current = ref.read(readerAdvConfigProvider) ?? _advConfig;
+    if (current.autoReadSpeed != clamped) {
+      current = current.copy()..autoReadSpeed = clamped;
+      ref.read(readerAdvConfigProvider.notifier).apply(current.copy());
+      _syncAutoTimer();
+    }
+    _advConfig = current;
+    unawaited(
+      current.save(isNight: Theme.of(context).brightness == Brightness.dark),
+    );
     if (mounted) setState(() {});
+  }
+
+  /// 打开翻页动画设置（对齐参考版 AutoReadContent onShowPageAnimConfig）
+  void _openPageAnimSettings() {
+    final state = ref.read(readerNotifierProvider);
+    final notifier = ref.read(readerNotifierProvider.notifier);
+    unawaited(
+      showReaderPageTurnDialog(context, state: state, notifier: notifier),
+    );
   }
 
   /// 启动当前书的朗读（链路：AudioNotifier.startReadAloud → play → audioSpeak）
@@ -2012,6 +2212,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   /// 播放器（对齐参考版「默认朗读界面：播放器」）；经典模式下保持阅读器
   /// 内朗读条，不跳页。
   Future<void> _startReadAloud(ReaderState state) async {
+    // 开始朗读：正在自动翻页先停止（参考版 toggleReadAloud → StopAutoPage）
+    if (_autoPageActive) _stopAutoPage();
     final book = state.currentBook;
     if (book == null) {
       ScaffoldMessenger.of(
@@ -2115,6 +2317,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     );
     if (zoneIndex < 0) return;
     final action = _advConfig.tapActionAt(zoneIndex);
+
+    // 自动翻页进行中：点击呼出主菜单的区域改为打开「自动翻页速度」页
+    // （对齐参考版 showComposeActionMenu：isAutoPage → OpenReadMenuRoute.AutoRead；
+    // 用于翻页的点击区域照常翻页）
+    if (_autoPageActive && action == ReaderTapAction.menu) {
+      _openAutoReadSpeedPage();
+      return;
+    }
 
     final readerState = ref.read(readerNotifierProvider);
     final audioNotifier = ref.read(audioNotifierProvider.notifier);

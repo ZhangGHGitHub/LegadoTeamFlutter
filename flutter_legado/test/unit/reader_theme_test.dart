@@ -489,8 +489,7 @@ void main() {
 
     test('withThemeStyle 覆盖排版字段且不动其它阅读偏好', () {
       final base = ReaderAdvancedConfig()
-        ..autoPageTurn = true
-        ..autoPageTurnInterval = 30
+        ..autoReadSpeed = 30
         ..hideStatusBar = true;
       const style = ReaderThemeStyle(
         textColor: 0xFF596C44,
@@ -518,8 +517,7 @@ void main() {
       expect(applied.textBold, 2);
       expect(applied.italic, isTrue);
       // 非主题字段保持
-      expect(applied.autoPageTurn, isTrue);
-      expect(applied.autoPageTurnInterval, 30);
+      expect(applied.autoReadSpeed, 30);
       expect(applied.hideStatusBar, isTrue);
       // 原实例不被修改
       expect(base.customTextColor, 0);

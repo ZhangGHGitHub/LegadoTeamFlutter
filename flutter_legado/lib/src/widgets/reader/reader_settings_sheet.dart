@@ -20,6 +20,50 @@ part 'reader_settings_sheet_font_panel.part.dart';
 // ↑ [C3 形态对齐 | full-stack-engineer + UI] Tt 行内字体面板 part（参照
 // reader_config_panel 既有 part 拆法）：与主文件同 library，可共享私有成员。
 
+/// 翻页动画标签（顺序对齐原版 page_anim 数组；阅读界面「翻页动画」行与
+/// 自动翻页速度页「设置」弹窗共用）
+Map<PageTurnMode, String> readerFlipModeLabels() => {
+  PageTurnMode.cover: AppStrings.flipCover,
+  PageTurnMode.slide: AppStrings.flipSlide,
+  PageTurnMode.simulate: AppStrings.flipSimulate,
+  PageTurnMode.scroll: AppStrings.flipScroll,
+  PageTurnMode.none: AppStrings.flipNone,
+};
+
+/// 翻页动画选择弹窗（对齐参考版 PageAnimConfigSheet / ShowPageAnimConfig）
+///
+/// 阅读界面「翻页动画」行与自动翻页速度页「设置」按钮共用：列出五种翻页
+/// 模式，选中即写回 ReaderNotifier 并关闭。
+Future<void> showReaderPageTurnDialog(
+  BuildContext context, {
+  required ReaderState state,
+  required ReaderNotifier notifier,
+}) {
+  final labels = readerFlipModeLabels();
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) => SimpleDialog(
+      title: Text(AppStrings.pageTurnAnimation),
+      children: [
+        for (final mode in PageTurnMode.values)
+          ListTile(
+            title: Text(labels[mode] ?? mode.name),
+            trailing: state.pageTurnMode == mode
+                ? Icon(
+                    Icons.check,
+                    color: Theme.of(dialogContext).colorScheme.primary,
+                  )
+                : null,
+            onTap: () {
+              Navigator.pop(dialogContext);
+              notifier.updatePageTurnMode(mode);
+            },
+          ),
+      ],
+    ),
+  );
+}
+
 /// 阅读界面设置弹层（「界面」面板）
 ///
 /// [UI_SYNC_REFACTOR S5 修 | 2026-09-06] 一比一对齐参考版「阅读界面」
@@ -83,13 +127,7 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
   ];
 
   /// 翻页动画标签（顺序对齐原版 page_anim 数组）
-  Map<PageTurnMode, String> get _flipLabels => {
-    PageTurnMode.cover: AppStrings.flipCover,
-    PageTurnMode.slide: AppStrings.flipSlide,
-    PageTurnMode.simulate: AppStrings.flipSimulate,
-    PageTurnMode.scroll: AppStrings.flipScroll,
-    PageTurnMode.none: AppStrings.flipNone,
-  };
+  Map<PageTurnMode, String> get _flipLabels => readerFlipModeLabels();
 
   /// 自定义配色对话框可选色板（自绘色块网格，不引入 pub 依赖）
   static const List<Color> _palette = [
@@ -817,25 +855,8 @@ class _ReaderSettingsSheetState extends ConsumerState<ReaderSettingsSheet> {
 
   /// 翻页动画五选弹窗（顺序对齐原版 page_anim 数组）
   void _showFlipPicker(ReaderState state, ReaderNotifier notifier) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        title: Text(AppStrings.pageTurnAnimation),
-        children: [
-          for (final mode in PageTurnMode.values)
-            ListTile(
-              title: Text(_flipLabels[mode] ?? mode.name),
-              trailing: state.pageTurnMode == mode
-                  ? Icon(Icons.check,
-                      color: Theme.of(dialogContext).colorScheme.primary)
-                  : null,
-              onTap: () {
-                Navigator.pop(dialogContext);
-                notifier.updatePageTurnMode(mode);
-              },
-            ),
-        ],
-      ),
+    unawaited(
+      showReaderPageTurnDialog(context, state: state, notifier: notifier),
     );
   }
 
