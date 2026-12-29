@@ -1,0 +1,194 @@
+2.0.542 设备验收证据汇总（MuMu「Test测试」instance 1，192.168.100.62:5555）
+
+== 设备与环境 ==
+MuMuManager info -v all: 实例 1 name="Test测试" is_android_started=true player_state=start_finished
+MuMuManager sh -v 1 -c "ip addr show": wlan0 inet 192.168.100.62/24
+adb connect 192.168.100.62:5555; adb shell id: uid=2000(shell) gid=2000(shell)
+getprop ro.product.model = SM-G9900; ro.build.version.release = 15
+wm size = 1080x1920; wm density = 480
+dumpsys SurfaceFlinger --display-id: Display 4619827820427265280 (HWC display 0)
+截图: adb -s 192.168.100.62:5555 exec-out screencap -p -d 4619827820427265280
+输入: adb -s 192.168.100.62:5555 shell input -d 0 tap/swipe/keyevent
+
+== 构建 / 安装 / 版本 ==
+仓库 HEAD 91050fb3c9（chore: 版本递增 2.0.542+543）；本批功能提交 710e91d13f（feat(ui): 自动翻页改成参考版的形态）；验证开始工作区干净。
+flutter build apk --debug -> EXIT=0；Gradle 15.3s；APK 336,120,391 字节；构建日志 grep -cE 'cargo|rustc' = 0（未重新编译 Rust）
+adb install -r app-debug.apk -> Success: streamed 336120391 bytes
+dumpsys package io.legado.flutter_legado: versionName=2.0.542, versionCode=543, lastUpdateTime=2026-12-29 07:26:29, firstInstallTime=2026-11-19 08:20:16（未卸载、未清数据）
+基线 prefs（安装后、导入前）md5=51c397303d67fe14aa93a12d85c70018，14717 字节；与导入测试书后（00_baseline_prefs_after_import.xml）逐字节相同。
+基线 DB（安装后、导入前，sqlite3 app_flutter/legado.db）：
+  books=0, chapters=8, book_sources=0, cached_chapters=0, user_version=123, integrity_check=ok
+  readRecord 2 行: |QA测试书一||1472658|1798372034922||-1|0 ; |QA预加载书一||155726|1798371935834||-1|0
+  readRecordDaily: 2026-12-27|2087, 2026-12-28|4049
+说明：上一批清理后设备书架为空（books=0），本次临时导入 qa_book_542.txt（20 章，内容同上一批 QA 书）完成验证；
+      验证结束后已通过书架管理删除该书（勾选「删除源文件」），并清理阅读记录、恢复 prefs 基线。
+导入详情：DB books.bookUrl=/data/user/0/io.legado.flutter_legado/files/external_import/qa_book_542.txt；20 章；来源 qa_book_542.txt。
+
+== 项目 1 开启 ==
+04_reader_open.png / .xml：第1章 1/3 5.0%（初始阅读页）
+05_reader_menu.png：点击屏幕中央呼出菜单；底部五项 全文搜索[96,1704][216,1824]/自动翻页[288,1704][408,1824]/目录/朗读/设置
+点击自动翻页(348,1764)：
+06_autopage_menu_closed.png：+1s 菜单已收起；md5 == 04_reader_open.png（8d9a1e68d43f637f038461fc5b7c0798），页面尚未翻
+07_autopage_after_12s.png：+13s md5=dd00017a4e6a6b46b7fd5e1497651e3f（已翻页）
+08_state_now.png / 08_state_now.xml（后续）：第8章 1/3 40.0%；09/10 state dump：第10章 1/4 50.0% → 第11章 1/4 55.0%
+  → 菜单立即收起并开始自动翻页，10s 间隔推进（含跨章）。PASS
+
+== 项目 2 速度界面 ==
+12_auto_read_speed_page.png / .xml（点击中央打开）：
+  返回[96,1134][216,1254]；标题「自动翻页速度」[252,1158][984,1230]；居中「自动翻页速度」+「10s」[636,1278][722,1350]
+  「自动翻页速度」[108,1374][892,1440] + 右侧「10s」[892,1374][972,1440]
+  SeekBar[168,1440][312,1584] content-desc="8%, 10s"
+  三个带文字按钮：目录[210,1620][354,1764]、停止[468,1620][612,1764]、设置[726,1620][870,1764]（下方文字节点 y1776..1824）
+界面显示期间不翻页：12 dump 与 13_back_step1 dump 均为 第11章 1/4 55.0%（12 截图 07:44:33，13 截图 07:45:59，约 86s，≥8 个 10s 间隔；期间无翻页）。PASS
+
+== 项目 3 返回键顺序 ==
+① 速度界面打开+自动翻页进行中按返回键：
+  13_back_step1.png / .xml：阅读页未退出（focus=io.legado.flutter_legado/MainActivity），速度界面仍打开（自动翻页速度/停止/目录/设置 节点齐全），页面仍 第11章 1/4
+  复验（速度 7s）：121_item3_speed_page.png/xml → 按返回键 → 122_item3_after_back1.png/xml（与121 md5 相同 b96dcf443f8a6ca1ed8918e6bf18a3b9）
+  → 点空白关闭速度页 → 等待 8.5s（>1 个 7s 间隔）页面无变化 → 124_item3_center_after 点击中央打开主菜单（全文搜索/自动翻页/目录/朗读/设置），
+    非速度页 ⇒ 自动翻页已停止。PASS
+② 再按返回键：
+  14_back_step2_main_menu.png / .xml：回到主菜单（全文搜索/自动翻页/目录/朗读/设置 + 顶栏 退出阅读/更多），
+  节点 自动翻页 selected="false"（菜单上的自动翻页按钮未选中）。PASS
+③ 再按返回键：
+  15_back_step3.png / .xml：退出阅读页回到书籍详情（节点：Back/编辑书籍信息/分享/更多/qa_book_542/已在书架/共20章/在读·第11章/阅读）。
+  实际行为记录：在主菜单（非速度页、自动翻页已停）按返回键 = 退出阅读页到书籍详情。PASS
+
+== 项目 4 返回键直接停止 ==
+16_item4_reader_open（第11章 1/4 55%）→ 17 menu → 点自动翻页 → 18 menu closed → 按返回键 →
+19_item4_back_stop.png/xml（阅读页仍打开，第11章 1/4；focus 应用）
+等待 13s（>10s 间隔）：20_item4_after13s.png md5 == 19（2dabd045d9dd67c18381874de3b7bc87）→ 无翻页 ⇒ 已停止
+21_item4_center_menu.png/xml：点击中央正常打开主菜单（全文搜索/自动翻页/目录/朗读/设置）。PASS
+
+== 项目 5 滑条 ==
+较小：22 speed page 10s → 拖到 1s → 23_item5_speed_small.png/xml 显示 "1s"（SeekBar "0%, 1s"）；prefs autoReadSpeed=1
+  关闭菜单于 1798501935757；22 dump 页面 第11章 1/4 55.0%；到 1798501942297（6.54s）24_item5_small_run_end.png 已是 第12章 3/4 60.0%
+  （约 6 页/6.5s ≈ 1s/页）⇒ 立即生效
+较大：拖到 57s → 26_item5_speed_large_drag.png/xml 显示 "57s"（SeekBar "47%, 57s"）；prefs autoReadSpeed=57
+  关闭菜单于 1798502005140；逐帧采样：+57442ms 画面变化、+58054ms（翻页动画结束）→ 27_item5_large_run_end.png 第20章 4/4 100.0%
+  ⇒ 间隔约 57.4s，与 57s 设置一致；立即生效
+持久化：退出阅读页(47)后重新打开(48)，再打开速度页 49_item13_speed_page.xml content-desc 含 "1s"（两个 1s 节点 + "0%, 1s"），无 "10s"；
+  当时 prefs autoReadSpeed=1 ⇒ 上次设置值保留。PASS
+
+== 项目 6 菜单显示期间暂停 ==
+36_item6_ch1_reader（第1章 1/3 5.0%）→ 37 自动翻页开（菜单收起）→ 38 speed page（tap center）→ 点速度页左上角返回箭头(156,1194)
+→ 39_item6_main_menu.png/xml（主菜单：全文搜索/自动翻页/目录/朗读/设置，速度页消失）
+速度 1s，等待 4.5s（≥4 个间隔）：40_item6_menu_paused.png 与 39 md5 相同（741778f08416c785181de0e8ee28e5e7）⇒ 不翻页
+点菜单外空白关闭菜单 → 41_item6_resumed.png（hash 改变）⇒ 继续翻页。PASS
+
+== 项目 7 切到后台停止 ==
+42_item7_before_home.png（采集前 2.2s 内画面仍在变化，自动翻页运行中）→ HOME (keyevent 3) → 43_item7_home_screen.png（focus=Launcher）
+等待 4.5s（速度 1s，≥4 个间隔）→ am start 回前台 → 44_item7_returned.png/xml（第6章 2/3 25.0%，focus 应用）
+停留 3s：hash 不变（h3==h4）⇒ 不再翻页；45_item7_center_menu.png/xml 点击中央打开主菜单（非速度页）⇒ 自动翻页已停止。PASS
+
+== 项目 8 与朗读互斥 ==
+① 自动翻页进行中 → 主菜单开始朗读：
+  59_item8a_main_menu_auto_active（自动翻页已开，需先中心→速度页→返回箭头回主菜单）
+  点朗读(732,1764) → 60_item8a_after_tap_aloud.png：朗读控制条「正在朗读…」「未配置可用朗读引擎，将按估算节奏朗读」
+  60/62 dump 均 第12章 1/4 60.0%（等待>3s 未翻页，速度1s）⇒ 自动翻页停止，朗读开始
+  点「停止朗读」(96,1704) → 62_item8a_aloud_stopped.png（回主菜单）；dumpsys audio 事件日志：08:01:30 requestAudioFocus / 08:01:43 abandonAudioFocus（对应朗读开始/停止）。PASS
+② 先朗读再从菜单开启自动翻页：
+  63_item8b_aloud_started（朗读条显示）→ 收起朗读面板(996,1332) → 67_item8b_bar_collapsed（朗读条隐藏）
+  → 68_item8b_menu_open（主菜单）→ 点自动翻页(348,1764) → 69 menu closed → 70_item8b_flipping（第12章→第15章，page flipping）
+  dumpsys audio 事件日志：08:02:06:977 requestAudioFocus（8b 开始朗读）/ 08:03:00:307 abandonAudioFocus（开启自动翻页后朗读停止）。
+  ⇒ 朗读停止，自动翻页开始。PASS
+
+== 项目 9 到达书末停止 / 跨章 ==
+跨章：自动翻页过程章节连续推进（07→08/09/10：第1章→第8章→第10章→第11章；24 第12章；27/28 第20章；70 第15章；108 第1章等），
+  说明翻页模式自动翻页可跨章。
+书末：27_item5_large_run_end.png 到达 第20章 4/4 100.0%；30 将速度设 1s 关闭菜单，31 点中央打开主菜单（非速度页）⇒ 已停止
+  复验：32_item9_start_at_end_menu_closed（主菜单点自动翻页）→ 2s 画面无变化（h1==h2）→ 33_item9_center_after_start_at_end.png/xml 点中央打开主菜单
+  ⇒ 书末无法前进时自动翻页自动停止。PASS
+
+== 项目 10 长按选字 ==
+自动翻页（7s）进行中长按正文 (400,800) 900ms：
+  82_item10_longpress_during_auto.png/xml：无 复制/全选/选择/分享/朗读/高亮/笔记/搜索 节点（未出现选区工具条）。证据另见 dump 字段检查：均为 0。
+停止自动翻页（返回键）→ 83_item10_after_back_stop → 长按同一位置：
+  84_item10_longpress_after_stop.png/xml：出现工具条（复制[36,893][165,1067]、分享、浏览器、朗读、书签、笔记、更多、管理选择菜单），可正常选择文字。PASS
+
+== 项目 11 不保留开关 ==
+85_item11_auto_started（主菜单点自动翻页，菜单收起）→ 1.5s 后返回键停止 → 86_item11_after_back_stop（截图与 85 md5 同 7400ea08df9ef4a0c196f2db7e483922）
+→ 87 menu open（主菜单）→ 点顶栏 退出阅读(108,144) → 88_item11_after_exit（书籍详情，含 共20章）
+→ 重新打开书 → 89_item11_reopened（第2章 1/3 10.0%）；等待 16s（>2 个 7s 间隔）→ 90_item11_after_wait 与 89 md5 相同 ⇒ 不翻页
+→ 91_center 打开主菜单（非速度页）⇒ 不会自动开始。PASS
+
+== 项目 12 顶栏退出按钮 ==
+46_item12_speed_page_before_exit（速度界面打开、自动翻页进行中）→ 点顶栏 退出阅读(108,144) → 47_item12_after_topbar_exit.png/xml：
+直接回到书籍详情页（Back/编辑书籍信息/分享/更多/qa_book_542/已在书架/共20章/阅读），未停留阅读页。PASS
+
+== 项目 13 速度界面三个按钮 ==
+目录：49 speed page → 点目录(282,1692) → 50_item13_catalog_from_speed（目录页 Tab 目录/书签/标注 + 章节列表）；返回(51) → 52 hash 改变（2.5s内继续翻页）⇒ 返回后自动翻页继续。PASS
+设置：53 speed page → 点设置(798,1692) → 54_item13_settings_dialog.png/xml：「翻页动画」SimpleDialog，选项 滚动/滑动/仿真/无动画/覆盖。PASS
+停止：56 speed page → 点停止(540,1692) → 57_item13_after_stop.png/xml（菜单关闭，页面停止 2.5s 无变化）；58 中心打开主菜单（非速度页）。PASS
+
+== 项目 14 移除的内容 ==
+顶栏「更多」popup（92_item14_top_more.png/xml）：添加书签/高亮规则/使用替换规则/重新分段/管理替换规则/文字处理/有效替换规则/查看目录/目录显示反转/界面设置/日/夜切换/上一章
+  ——无 自动翻页/启用自动翻页/间隔/翻页方向
+阅读界面「设置」弹层（95/96/97 settings sheet 四页签 全局/菜单/信息/更多）→「更多」页签（含内嵌 ReaderConfigPanel section=more）：
+  行距/字重/点击区域设置/自定义翻页键/按键长按翻页/段落间距/更多配置/共用布局——无 自动翻页 分组（xml 搜索「自动翻页」「启用自动翻页」「间隔」「翻页方向」均无）
+自动翻页时正文底部无浮动条：07/24/27/82 等自动翻页截图（菜单关闭状态）画面纯正文；
+  auto page dump 无 减慢翻页/加快翻页/浮动条 节点。PASS
+
+== 项目 15 滚动模式 ==
+翻页方式：103_item15_global_scrolled 全局页签 翻页动画=覆盖 → 104 对话框 → 选 滚动 → 105_item15_scroll_selected（行显示 滚动）
+自动翻页（1s 时先设 7s）：107 speed page（scroll 模式 全局页 1/69）；108_item15_scroll_auto_started → 109 8s 后画面变化 → 110 16s 后再次变化
+  ⇒ 按间隔向下滚动
+111_item15_scroll_after_back：返回键后 8s 无变化 ⇒ 停止（与翻页模式一致）
+112_item15_scroll_auto2（重新开启）→ 113 HOME → 114_item15_back_from_home（与 112 md5 相同 723a74ca8c16e103437a2a37171c321c，之后 8s 无变化）⇒ 后台停止
+恢复：117 对话框 → 选 覆盖(540,1398) → 118_item15_flip_done → 119 reader；prefs reader_flip_mode_name=cover（原始为默认覆盖模式，已恢复）；
+  最终清理阶段 prefs 恢复基线文件（见下）。PASS
+
+== 项目 16 回归项 ==
+普通翻页：125（第2章 1/2 10%）→ 点右侧(900,960) → 126（2/2）→ 点左侧(180,960) → 127（1/2） PASS
+切换章节：131 TOC（第5章[0,960][1080,1104]）→ 点第5章 → 132_item16_chapter5（第5章 1/2 25.0%） PASS
+退出重开位置：132 第5章 1/2 25% → 133 退出回到详情（共20章）→ 134 重新打开（第5章 1/2 25.0%） PASS
+朗读开始/停止：60 正在朗读（按估算节奏）→ 62 停止朗读回主菜单；63 再开始 → 70 自动翻页使其停止 PASS
+其他菜单按钮：全文搜索 128_item16_content_search（搜索内容页，输入关键词开始搜索正文）→ 130 返回菜单；目录 131；设置 95；更多 92；朗读 60/63 PASS
+阅读总时长（清理前 DB 查询）：readRecord(qa_book_542) readTime=2098113ms lastRead=1798503470493；
+  readRecordDetail(qa_book_542|2026-12-29) readTime=2089973ms readWords=14730 firstRead=1798501151335 lastRead=1798503470829；
+  readRecordDaily 2026-12-29|2098（≈35 分钟，> 1 分钟）PASS
+补充：无 TTS 引擎，朗读条显示「未配置可用朗读引擎，将按估算节奏朗读」（环境观察）。PASS
+
+== 项目 17 与参考版对照 ==
+参考版 io.legato.kazusa 3.26.19（同机）：launch → 书架（斗罗大陆/斗破苍穹）→ 打开《斗罗大陆》（141_ref_reader.png）
+→ 菜单（142_ref_menu.png）：功能行 全文搜索/自动翻页/目录/朗读/设置；底部同样有 自动翻页
+→ 点自动翻页(324,1758)（143_ref_autopage_on.png）→ 点中央 → 144_ref_speed_page.png + ref_speed.xml：
+  返回[69,1233][123,1287]；标题「自动翻页速度」[180,1224][888,1296]；居中「自动翻页速度 10s」[359,1362][614,1423]/[638,1356][721,1428]
+  速度卡片：「自动翻页速度」+「10s」；右侧步进控件：减小[700,1509][754,1563] / 数字「10」[817,1512][858,1560] / 增大[921,1509][975,1563]
+  底部三按钮（图标+文字）：目录[222,1704][294,1776]/停止[504,1704][576,1776]/设置[786,1704][858,1776]
+停止自动翻页（点停止 540,1740）→ 145_ref_after_stop.png → 返回(4) → 146_ref_after_back.png（MainActivity 书架）
+我方同界面：12_auto_read_speed_page.png
+相同点：底部面板半透明深色；顶部返回箭头+标题「自动翻页速度」；中间一行「自动翻页速度 10s」；
+  底部三个带文字的按钮 目录/停止/设置，水平均匀分布；面板覆盖正文，显示期间不翻页（我方已验证）。
+不同点：
+  - 参考版速度调节是卡片内「自动翻页速度 10s」+ 减小/数字10/增大 步进按钮（无滑条）；我方是「自动翻页速度」标签+右侧10s+横向滑条（1~120）；
+  - 参考版速度控件有独立圆角卡片背景；我方无卡片背景（直接在面板上）；
+  - 停止按钮图标：参考版为退出/导出箭头形图标，我方为圆内方块（filledTonal）；
+  - 参考版顶部还保留了阅读页的功能图标行（搜索/自动翻页/目录/朗读/设置）与书源行；我方速度页只显示顶栏（退出阅读/书名/TXT 目录规则/设置编码/更多）和底部速度页；
+  - 参考版秒数在卡片内同时显示 10s 与数字 10；我方仅显示 10s。
+差异属形态细节（参考版为步进控件，任务书描述为滑条），不作为缺陷。
+
+== 页面/崩溃检查 ==
+logcat -b crash | grep -c io.legado.flutter_legado = 0；全程无崩溃/无响应；最终 focus=MainActivity，pid 存活（am start 正常）。
+首次安装后启动直接进书架，无「上次运行发生崩溃」提示；最终 159_cleanup_final_main.png 书架空态（深色主题）。
+
+== 改动过的设置与恢复 ==
+验证过程中临时设置：
+- 自动翻页速度 autoReadSpeed（原始键不存在、默认 10）：曾设为 1、57、1、7；清理时用 00_baseline_prefs.xml 还原 prefs 文件（md5 相同，键消失）。
+- 翻页动画：曾改为 滚动 验证滚动模式，后经界面改回 覆盖（reader_flip_mode_name=cover）；最终 prefs 文件恢复基线（原始默认覆盖）。
+- 阅读主题/字号：验证中误触「阅读主题」应用了「微信读书」，随后点「预设1」恢复（期间字号 28→20、文字色/背景自定义标志变化）；
+  最终清理时整份 prefs 从基线还原（md5=51c397303d67fe14aa93a12d85c70018 完全一致）。
+- 临时导入测试书 qa_book_542（原书架为空）；验证后经书架管理删除（勾选删除源文件）、清理 readRecord/readRecordDetail/readRecordSession/readRecordDaily(2026-12-29)，
+  恢复 DB 基线（见下）；/sdcard/Download/qa_book_542.txt 已删除；files/external_import 仅剩 qa_volume_book.txt。
+- 参考版 io.legato.kazusa：仅打开已有书《斗罗大陆》查看自动翻页速度界面，开启自动翻页后已点停止并返回书架；未修改其设置；未做其他数据操作。
+
+== 最终清理核对 ==
+DB (sqlite3 app_flutter/legado.db)：
+  books=0, chapters=8, book_sources=0, cached_chapters=0, book_marks=0, highlights=0
+  readRecord=2: |QA测试书一||1472658|1798372034922||-1|0|||QA测试书一||0 ; |QA预加载书一||155726|1798371935834||-1|0|||QA预加载书一||0
+  readRecordDetail=0, readRecordSession=0
+  readRecordDaily: 2026-12-27|2087, 2026-12-28|4049
+  pragma user_version=123; pragma integrity_check=ok
+prefs：prefs_final.xml 与 00_baseline_prefs.xml md5 相同（51c397303d67fe14aa93a12d85c70018）；启动应用后 prefs_final2.xml 仍完全一致（无新增差异）
+应用重启：159_cleanup_final_main.png 书架空态（深色主题），versionName=2.0.542/versionCode=543，crash buffer 0。
+外部文件：/sdcard/Download 无 qa_book_*；files/external_import 仅 qa_volume_book.txt。
