@@ -325,6 +325,10 @@ void main() {
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
     expect(find.text('自动翻页速度'), findsWidgets);
     expect(find.text('1s'), findsNWidgets(2));
+    // 速度卡片默认折叠：展开后显示 1~120 滑条
+    expect(find.byKey(const ValueKey('reader-auto-read-slider')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    await tester.pumpAndSettle();
     final slider = tester.widget<Slider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
@@ -385,6 +389,9 @@ void main() {
       reason: '前置条件：尚未执行完整 save()',
     );
 
+    // 速度卡片默认折叠，点击标题区域展开滑条
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    await tester.pumpAndSettle();
     var slider = tester.widget<Slider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
@@ -1013,5 +1020,37 @@ void main() {
       reason: '进入图片主导章节后自动翻页应停止（保持未开启 play 图标）',
     );
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsNothing);
+  });
+
+  testWidgets('速度页每次打开默认折叠（不保留上次展开状态）', (tester) async {
+    final container = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    await _startAutoPageFromMenu(tester, container);
+    await _tapCenter(tester);
+    expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsOneWidget,
+    );
+
+    // 返回主菜单后再次进入速度页：恢复默认折叠
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-back')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reader-auto-read-page')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader-menu-action-自动翻页')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-menu-action-自动翻页')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsNothing,
+      reason: '重新打开速度页应默认折叠',
+    );
   });
 }

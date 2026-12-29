@@ -2167,6 +2167,8 @@ class AppStrings {
   static String get bookshelfTagNone => _get('未选择显示内容', 'Nothing selected');
   static String get autoPageTurn => _get('自动翻页', 'Auto scroll');
   static String get autoPageSpeed => _get('自动翻页速度', 'Auto page speed');
+  static String get autoPageSpeedDecrease => _get('减小', 'Decrease');
+  static String get autoPageSpeedIncrease => _get('增大', 'Increase');
   static String get autoPageStop => _get('停止自动翻页', 'Stop auto scroll');
   static String get switchingSourceInProgress => _get('正在更换书源…', 'Switching source...');
   static String get singleChapterChangeSource => _get('单章换源', 'Change chapter source');
