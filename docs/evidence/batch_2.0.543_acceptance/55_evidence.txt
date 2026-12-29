@@ -1,0 +1,131 @@
+2.0.543 设备验收证据汇总（MuMu「Test测试」instance 1，192.168.100.62:5555）
+
+== 环境 ==
+MuMuManager info -v all: 实例 1 name="Test测试" is_android_started=true player_state=start_finished
+MuMuManager sh -v 1 -c "ip addr show": wlan0 inet 192.168.100.62/24
+adb connect 192.168.100.62:5555; adb shell id: uid=2000(shell)
+SM-G9900 / Android 15 / 1080x1920 / density 480
+截图: exec-out screencap -p -d 4619827820427265280（HWC display 0）；输入 input -d 0 tap/swipe/keyevent；坐标换算 3px = 1dp
+
+== 构建 / 安装 / 版本 ==
+HEAD e8aea5a268（版本递增 2.0.543+544）；功能提交 1d1ee7b127（自动翻页速度界面的控件和图标与参考版不一致）
+flutter build apk --debug -> EXIT=0（Gradle 13.9s）；APK 336,128,271 字节；00_build_log.txt grep -cE 'cargo|rustc' = 0（未重编 Rust）
+adb install -r -> Success: streamed 336128271 bytes（00_install_log.txt）
+dumpsys package: versionName=2.0.543 versionCode=544 lastUpdateTime=2026-12-29 08:47:21 firstInstallTime=2026-11-19 08:20:16（未卸载/未清数据）
+
+== 验证前基线（安装后、导入测试书前） ==
+00_baseline_prefs.xml md5=51c397303d67fe14aa93a12d85c70018（与 2.0.542 基线一致）
+DB: books=0, chapters=8, readRecord=2（QA测试书一 1472658 / QA预加载书一 155726）, readRecordDetail=0, readRecordSession=0,
+    readRecordDaily=2026-12-27|2087, 2026-12-28|4049；user_version=123；integrity_check=ok
+设备书架为空，临时导入 qa_book_543.txt（内容同上一批 QA 书，20 章）；导入后 DB books=qa_book_543。
+
+== 结构对照原始节点（px / dp=px/3） ==
+我方折叠（08_our_speed_page_collapsed.xml）:
+ 返回 Button [96,1164][216,1284] = (32,388,72,428)dp
+ 标题 View [252,1188][984,1260] = (84,396,328,420)
+ 居中 自动翻页速度 [358,1314][612,1374] = (119.3,438,204,458)；10s [636,1308][722,1380] = (212,436,240.7,460)
+ 卡片标题+值 View(clickable) [96,1416][631,1560] = (32,472,210.3,520) content-desc「自动翻页速度\n10s」
+ 减小 Button [631,1440][727,1536] = (210.3,480,242.3,512)
+ 数值 View [769,1464][810,1512] = (256.3,488,270,504)
+ 增大 Button [852,1440][948,1536] = (284,480,316,512)
+ 目录 Button [210,1620][354,1764] = (70,540,118,588)；停止 [468,1620][612,1764]=(156,540,204,588)；设置 [726,1620][870,1764]=(242,540,290,588)
+ 标签: 目录(82.7,592,105.3,608) 停止(168.7,592,191.3,608) 设置(254.7,592,277.3,608)
+我方展开（09_our_speed_page_expanded.xml）:
+ 返回 [96,984][216,1104]=(32,328,72,368)；标题 [252,1008][984,1080]=(84,336,328,360)
+ 居中 自动翻页速度(119.3,378,204,398)；10s(212,376,240.7,400)
+ 卡片标题+值 [96,1236][631,1380]=(32,412,210.3,460)
+ 减小(210.3,420,242.3,452) 数值(256.3,428,270,444) 增大(284,420,316,452)
+ SeekBar [188,1392][332,1536]=(62.7,464,110.7,512) content-desc「8%, 10s」（语义边界为滑块尺寸；轨道全宽未出现在语义树）
+ 目录/停止/设置与折叠相同
+参考版折叠（ref_speed_collapsed.xml）:
+ 返回 clickable View [24,1188][168,1332]=(8,396,56,444)；返回图标[69,1233][123,1287]=(23,411,41,429)
+ 标题 TextView [180,1224][888,1296]=(60,408,296,432)
+ 居中 自动翻页速度 [359,1362][614,1423]=(119.7,454,204.7,474.3)；10s [638,1356][721,1428]=(212.7,452,240.3,476)
+ 卡片 clickable View [48,1452][1032,1620]=(16,484,344,540)
+   标题 [84,1482][339,1543]=(28,494,113,514.3)；当前值 10s [84,1543][143,1591]=(28,514.3,47.7,530.3)
+ 减小 clickable [655,1464][799,1608]=(218.3,488,266.3,536)；文本/图标 [700,1509][754,1563]=(233.3,503,251.3,521)
+ 数值 [817,1512][858,1560]=(272.3,504,286,520)
+ 增大 clickable [876,1464][1020,1608]=(292,488,340,536)；文本/图标 [921,1509][975,1563]=(307,503,325,521)
+ 目录 clickable [186,1668][330,1812]=(62,556,110,604)；图标[222,1704][294,1776]=(74,568,98,592)；标签[224,1824][293,1872]=(74.7,608,97.7,624)
+ 停止 clickable [468,1668][612,1812]=(156,556,204,604)；图标(168,568,192,592)；标签(168.7,608,191.7,624)
+ 设置 clickable [750,1668][894,1812]=(250,556,298,604)；图标(262,568,286,592)；标签(262.7,608,285.7,624)
+参考版展开（ref_speed_expanded.xml）:
+ 返回 clickable [24,1008][168,1152]=(8,336,56,384)；标题 [180,1044][888,1116]=(60,348,296,372)
+ 居中 自动翻页速度(119.7,394,204.7,414.3)；10s(212.7,392,240.3,416)
+ 卡片 clickable [48,1272][1032,1620]=(16,424,344,540)
+   标题(28,434,113,454.3)；10s(28,454.3,47.7,470.3)
+ 减小 clickable(218.3,428,266.3,476)；数值(272.3,444,286,460)；增大 clickable(292,428,340,476)
+ SeekBar [54,1446][1026,1578]=(18,482,342,526) 无 content-desc（另有同 bounds View desc 自动翻页速度）
+ 目录/停止/设置与折叠相同
+
+== 外观取样（截图像素） ==
+我方 08：卡片底 #1d2024；数值框底 #595959；底部圆形按钮 #803a32（应用主题色）
+参考 ref_speed_collapsed：卡片底 #191c20；数值框底 #272a2f；底部圆形按钮 #3b4857
+步进圆可视直径（像素亮度扫描）：我方 [632..726]x[1440..1535] = 95x96px=32dp；参考 [679..774]x[1488..1583]=96x96px=32dp
+
+== 步进按钮 ==
+08 折叠10s -> 点增大 -> 11_stepper_increased.png/xml: desc 11s/11，pref autoReadSpeed=11
+ -> 点减小 -> 12_stepper_decreased.png/xml: desc 10s/10，pref=10
+2s -> 点增大 -> 21_step_to_3s: pref=3；关闭菜单采样（raw-3s）：详见下
+3s -> 点减小 -> 22_step_back_to_2s: pref=2；关闭菜单采样（raw-2s）
+最小边界：14_slider_min 显示 1s（SeekBar "0%, 1s"）pref=1；15_min_boundary_click_decrease：仍 1s/pref=1，按钮 enabled=true clickable=true
+最大边界：25_slider_max 显示 120s（SeekBar "100%, 120s"）pref=120；26_max_boundary_click_increase：仍 120s/pref=120，按钮 enabled=true clickable=true；26b.xml 按钮属性打印 enabled="true" clickable="true"
+间隔采样（截图哈希变化时间，ms 相对采样开始；括号内为翻页动画连续帧）：
+ raw-2s: (124小变化) 1185..1558, 3226..3458, 5169..5535, 7261..7501 -> 起始间隔 2041 / 1943 / 2092 ms ≈ 2.0s
+ raw-3s: (136) 2807..3058, 5786..6123, 8750..9119, 11862..12086 -> 起始间隔 2979 / 2964 / 3112 ms ≈ 3.0s
+ 2s-again（3s 点减小回 2s 后）: cluster starts 118,1962,3807,5675,7915 -> diffs 1844/1845/1868/2240 ms ≈ 1.9s
+
+== 展开/折叠 / 一致性 / 不保留展开 / 速度保留 ==
+08 默认折叠（无 SeekBar）→ 09 点卡片标题(300,1488)展开（有 SeekBar）→ 10 再点(300,1308)收起（无 SeekBar）
+13 展开 10s -> 14 拖滑条到 1s，pref=1（松手保存）
+17 步进到 2s，pref=2 -> 18 展开：SeekBar「1%, 2s」与数值一致
+24 展开 3s：SeekBar「2%, 3s」；25 拖到最大：SeekBar「100%, 120s」，pref=120
+26 处于展开状态(120s) -> 点空白关闭速度页 -> 27 重新打开：无 SeekBar（折叠），仍显示 120s，pref=120
+29 拖到 8s，30 点减小 -> 7s（30_set_to_7s：7s，pref=7）
+30 → 点空白关菜单 → 返回键停止（31）→ 中心主菜单（32）→ 顶栏退出阅读（33 详情页，共20章）→ 重新打开书（34 第14章 3/4 65.0%）
+→ 菜单点自动翻页 → 中心打开速度页（35）：显示 7s、无 SeekBar（折叠）、pref=7
+raw-7s（关闭菜单后采样）: changes (107 menu) 5975..7079, 13764..14147 -> 翻页起始间隔 7789ms ≈ 7.8s（与 7s 设置一致，含动画/采样误差；首段由关闭菜单至首次翻页约 6.4s）
+
+== 三个按钮 / 回归 ==
+51 速度页 -> 目录(282,1692) -> 52 TOC（目录/书签/标注 Tab + 章节列表）；返回 53 回阅读页
+54 速度页 -> 停止(540,1692) -> 55 菜单关闭，无翻页；56 中心打开主菜单（非速度页）=> 自动翻页已停
+37/54 速度页 -> 设置(798,1692) -> 40_page_anim_dialog（翻页动画：滚动/滑动/仿真/无动画/覆盖）
+57 主菜单点自动翻页 -> 菜单收起；等待 8.5s 截图哈希变化（58）=> 已开始翻页
+59 中心打开速度页；60 返回键后截图/xml 仍为速度页（同一截图 162187），自动翻页停止；61 再按返回键回主菜单
+62 自动翻页中长按(400,800) 900ms：无 复制/全选/高亮/分享/笔记 节点；63 返回键停止
+logcat -b crash grep io.legado = 0；无崩溃
+清理前 DB：readRecord(qa_book_543)=561700ms；readRecordDetail(qa_book_543|2026-12-29)=561970ms/4906字；readRecordDaily 2026-12-29|561；readRecordSession=5；prefs autoReadSpeed=7
+
+== 参考版采集（io.legato.kazusa 3.26.19） ==
+a. 64_ref_shelf.png/xml 书架；65_ref_reader.png 阅读页；ref_menu.png/xml 主菜单（顶栏 返回/离线缓存/刷新章节/换源/更多操作；书名/章节/书源；
+   功能行 全文搜索/自动翻页/目录/朗读/设置；亮度/进度/上一章/下一章；底部同五项按钮）
+b. ref_selection.png（长按后选区+工具条：复制/分享/浏览器/朗读/书签/笔记 + 齿轮图标）；ref_selection.xml 只含正文节点
+   （选区工具条是独立「弹出式窗口」Window #5，uiautomator dump 仅导出主窗口，无法采到工具条节点；已重试 dump 一次仍同结果）
+   点齿轮（更多/设置按钮）→ ref_selection_more.png/xml：底部「编辑选择菜单」工作表（关闭工作表/拖动手柄/编辑选择菜单/保存/
+   多行展示/展示图标/一级菜单/复制/折叠菜单/已隐藏项目/调整复制顺序）；点「关闭工作表」关闭，未点保存；返回键取消选区（68_ref_selection_cancelled.png）
+c. 重新打开书 → 主菜单 → 目录（540,1758）→ ref_toc.png/xml（初始目录页）
+   ref_toc_info.png/xml（信息：作者 唐家三少/书源/内容简介）
+   ref_toc_toc.png/xml（目录：Tab 信息/目录/书签/笔记；搜索章节/使用替换规则/显示字数/反转目录/更多菜单；章节列表含字数）
+   ref_toc_toc_more.png/xml（右上「更多菜单」：一键缓存[612,1041][782,1102]、更新目录[612,1209][782,1270]）；返回键关闭
+   ref_toc_bookmark.png/xml（暂无书签）
+   ref_toc_note.png/xml（暂无划线笔记）
+d. 主菜单（ref_menu_for_progress.png/xml）中按住进度条 [216,1512][864,1644]：
+   命令支持 motionevent：input -d 0 motionevent DOWN 540 1578 -> shot ref_progress_down.png；
+   input -d 0 motionevent MOVE 600 1578 -> shot ref_progress_hold_moved.png（手指未松开时截图成功）；
+   dump ref_progress_hold.xml；再 motionevent UP 600 1578 -> ref_progress_after_up.png；菜单保持打开。
+e. 参考版速度界面：ref_speed_collapsed.png/xml（折叠，卡片样式：左标题+10s，右 减小/10/增大，底部 目录/停止/设置）
+   → 点卡片标题区(200,1520) → ref_speed_expanded.png/xml（出现滑条 SeekBar[54,1446][1026,1578]）
+   → 再点(200,1340) → ref_speed_collapsed_again.png/xml（无 SeekBar）
+   → 点停止(540,1740)（74_ref_after_stop.png）→ 返回（75_ref_back_to_shelf.png/xml）回到书架。
+   未修改参考版任何设置/书签/笔记/书籍；打开书与拖动进度条使该书的阅读位置发生变化（不可避免，已记录）。
+
+== 清理 ==
+UI 删书：76 shelf → 77 更多菜单包含 书架管理 → 78 管理页 qa_book_543 → 79 删除确认框「删除源文件」checked="true" → 删除 → 80 → 81 空书架
+force-stop 后 sqlite3：
+ delete from readRecord/readRecordDetail/readRecordSession where bookName='qa_book_543'（21? 实际 wal_checkpoint 返回 0|20|20）
+ delete from readRecordDaily where date='2026-12-29'
+恢复 prefs：00_baseline_prefs.xml 通过 run-as cat 写回 shared_prefs/FlutterSharedPreferences.xml；md5 与基线一致 51c397303d67fe14aa93a12d85c70018
+删除 /sdcard/Download/qa_book_543.txt；files/external_import 只剩 qa_volume_book.txt
+最终 DB：books=0, chapters=8, book_sources=0, cached_chapters=0, readRecord=2（两条基线行）, readRecordDetail=0, readRecordSession=0,
+  readRecordDaily=2（2026-12-27|2087, 2026-12-28|4049）, user_version=123, integrity_check=ok
+重启应用：82_cleanup_final_main.png/xml 书架空态；prefs_final2.xml 与基线 md5 相同；versionName=2.0.543 versionCode=544；crash buffer 0
