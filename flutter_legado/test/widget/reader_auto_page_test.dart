@@ -37,6 +37,7 @@ import 'package:flutter_legado/src/screens/reader_screen.dart';
 import 'package:flutter_legado/src/services/headset_media_button_service.dart';
 import 'package:flutter_legado/src/widgets/error_view.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_image_dominant_body.dart';
+import 'package:flutter_legado/src/widgets/reader/reader_menu_slider.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_page_view.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_text_content.dart';
 
@@ -329,7 +330,7 @@ void main() {
     expect(find.byKey(const ValueKey('reader-auto-read-slider')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
     await tester.pumpAndSettle();
-    final slider = tester.widget<Slider>(
+    final slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
     expect(slider.min, 1);
@@ -392,7 +393,7 @@ void main() {
     // 速度卡片默认折叠，点击标题区域展开滑条
     await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
     await tester.pumpAndSettle();
-    var slider = tester.widget<Slider>(
+    var slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
     slider.onChanged!(120);
@@ -411,7 +412,7 @@ void main() {
       reason: '拖动中未执行完整 save()（否则会写全量配置键）',
     );
 
-    slider = tester.widget<Slider>(
+    slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
     expect(slider.value, 120);
@@ -425,7 +426,7 @@ void main() {
       reason: '松手后执行完整 save()（全量配置键已写入）',
     );
 
-    slider = tester.widget<Slider>(
+    slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
     slider.onChanged!(0);
@@ -859,6 +860,51 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsNothing);
+  });
+
+  testWidgets('关闭速度页淡出期间保持速度页样式，重新打开显示主菜单', (tester) async {
+    final container = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    await _startAutoPageFromMenu(tester, container);
+    await _tapCenter(tester);
+    expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-stop')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(container.read(readerNotifierProvider).showControls, isFalse);
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-page')),
+      findsOneWidget,
+      reason: '菜单收起淡出期间仍保持速度页内容',
+    );
+    expect(
+      find.byKey(const ValueKey('reader-bottom-panel-floating')),
+      findsNothing,
+      reason: '淡出期间继续全宽贴底，不切回浮动面板',
+    );
+
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-page')),
+      findsNothing,
+      reason: '淡出结束后面板卸载',
+    );
+
+    // 重新打开菜单：路由已重置为主菜单
+    await _tapCenter(tester);
+    expect(container.read(readerNotifierProvider).showControls, isTrue);
+    expect(
+      find.byKey(const ValueKey('reader-menu-action-自动翻页')),
+      findsOneWidget,
+      reason: '重新打开菜单应显示主菜单',
+    );
+    expect(find.byKey(const ValueKey('reader-auto-read-page')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader-bottom-panel-floating')),
+      findsOneWidget,
+      reason: '主菜单恢复默认浮动底栏样式',
+    );
   });
 
   testWidgets('滚动模式短正文：点击正文下方空白可呼出菜单/速度页', (tester) async {

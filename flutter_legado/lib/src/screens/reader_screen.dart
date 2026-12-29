@@ -1614,9 +1614,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       next,
     ) {
       if (prev != next) {
-        // 菜单收起：菜单内页面回到主菜单；菜单显隐切换触发自动翻页
-        // 暂停/恢复计时（对齐参考版 autoPagePaused = state.menuVisible）
-        if (!next && _menuRoute != _ReaderMenuRoute.main) {
+        // 菜单重新显示：菜单内页面回到主菜单；收起后的淡出动画期间保留
+        // 原页面路由（速度页保持全宽贴底，避免淡出中突然切回浮动样式）。
+        // 菜单显隐切换同时触发自动翻页暂停/恢复计时（对齐参考版
+        // autoPagePaused = state.menuVisible）。
+        if (next && _menuRoute != _ReaderMenuRoute.main) {
           _menuRoute = _ReaderMenuRoute.main;
         }
         _applySystemChrome(_advConfig, menuVisible: next);

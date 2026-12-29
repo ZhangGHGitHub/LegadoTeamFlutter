@@ -27,6 +27,7 @@ import 'effective_replaces_sheet.dart';
 import 'reader_charset_dialog.dart';
 import 'reader_download_dialog.dart';
 import 'reader_action_helpers.dart';
+import 'reader_menu_slider.dart';
 import 'reader_menu_style.dart';
 import 'reader_toc_rule_dialog.dart';
 import 'reader_top_bar_actions.dart';
@@ -248,7 +249,10 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
         ? menuColors.background.withValues(alpha: menuStyle.blurAlpha / 100)
         : Colors.transparent;
     final radius = menuStyle.bottomCornerRadius.toDouble();
-    final panelRadius = menuStyle.floatingBottomBar
+    // 自动翻页速度页对齐参考版展开路由（ReadBookMenuRoutePage）：
+    // 全宽贴底，避免浮动底栏外边距与页内边距叠加导致整体右/上移。
+    final speedPageFullBleed = widget.autoReadPageOpen;
+    final panelRadius = menuStyle.floatingBottomBar && !speedPageFullBleed
         ? BorderRadius.circular(radius)
         : BorderRadius.vertical(top: Radius.circular(radius));
     // [批3b P2-5] 淡入淡出只作用于内容；模糊/边框层在 FadeTransition 外
@@ -515,9 +519,12 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       fade: fade,
       child: surface,
     );
-    if (!style.floatingBottomBar) return surface;
+    // 速度页：去掉浮动底栏自身外边距，与页内 16dp 边距只保留一层，
+    // 使卡片/标题/按钮位置与参考版 ReadBookMenuRoutePage 一致。
+    if (!style.floatingBottomBar || widget.autoReadPageOpen) return surface;
     // [批3a P1-1] 浮动形态：外边距 16 + 系统导航栏/手势条高度；
-    // 面板内部 SafeArea(bottom:false)，避免同一 padding.bottom 双计。
+    // 面板内部 SafeArea(bottom:false)，避免同一 padding.bottom 双计
+    // （速度页走上面的全宽贴底分支，SafeArea 改由面板自身避让导航栏）。
     // 父级（reader_screen paddingDisplayCutouts）已加底部 inset 时传 0。
     final bottomInset = widget.parentHandlesBottomInset
         ? 0.0
@@ -548,9 +555,11 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
-        // 浮动形态底部留白已由外层 Padding 计入；贴底形态仍需 SafeArea
-        // 导航栏（父级已处理时不再重复）
-        bottom: !style.floatingBottomBar && !widget.parentHandlesBottomInset,
+        // 浮动形态底部留白已由外层 Padding 计入（速度页改为全宽贴底，
+        // 仍需 SafeArea 避让导航栏）；贴底形态同样需要
+        bottom:
+            (!style.floatingBottomBar || widget.autoReadPageOpen) &&
+            !widget.parentHandlesBottomInset,
         child: IconTheme(
           data: IconThemeData(color: colors.text),
           child: Column(
@@ -585,10 +594,12 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
   /// 菜单内「自动翻页速度」页（对齐参考版 ReadBookMenuBar.kt:883-905 的
   /// ReadBookMenuRoutePage(AutoRead) + AutoReadSheet.kt AutoReadContent）
   ///
-  /// 顶部标题行（返回 + 「自动翻页速度」）→ 居中显示当前秒数 →
-  /// 速度卡片（TinySettingItem + ValueStepper 步进按钮，点击标题展开 1~120
-  /// 秒滑条，默认折叠）→ 目录 / 停止 / 设置三按钮；高度上限 0.64 窗高，
-  /// 超出可滚动。
+  /// 布局（360dp 宽参考，页全宽贴底）：
+  /// - 页顶 8dp（48dp 触控返回按钮比 32dp 视觉按钮上下各外扩 8dp）；
+  /// - 标题行：返回触控容器 x=8..56，标题 x=60 起，尾部留 48dp；
+  /// - 内容左右 16dp：居中秒数 → 8dp → 速度卡片（全宽 328dp）→ 12dp →
+  ///   目录 / 停止 / 设置（48dp 触控、24dp 图标、labelSmall）；
+  /// - 页底 16dp；高度上限 0.64 窗高，超出可滚动。
   Widget _buildAutoReadPage(
     BuildContext context,
     ResolvedReaderMenuColors colors,
@@ -605,9 +616,11 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // 参考版 ActionButton：FilledTonalIconButton（视觉 40dp、触控 48dp）
+          // + 4dp 间距 + labelSmall；图标 24dp
           IconButton.filledTonal(
             key: ValueKey('reader-auto-read-$id'),
-            icon: Icon(icon, size: 22),
+            icon: Icon(icon, size: 24),
             tooltip: label,
             onPressed: onTap,
           ),
@@ -616,6 +629,45 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
         ],
       );
     }
+
+    // 返回按钮：参考版 SmallTonalButton 视觉 32dp 圆（surfaceContainerLow
+    // 底、18dp 图标），触控/语义容器 48dp；位于标题行左侧 x=8..56。
+    final backButton = Tooltip(
+      message: AppStrings.back,
+      child: Semantics(
+        container: true,
+        button: true,
+        label: AppStrings.back,
+        child: SizedBox(
+          key: const ValueKey('reader-auto-read-back'),
+          width: 48,
+          height: 48,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => widget.onBackFromAutoReadPage?.call(),
+              child: Center(
+                child: Container(
+                  key: const ValueKey('reader-auto-read-back-visual'),
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: colors.container,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Symbols.arrow_back_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
     // 最大高度对齐参考版 ReadBookMenuBar.kt:388-391（AutoRead 路由 0.64 倍
     // 窗高）；内容超出最大高度时在页内滚动，避免横屏/大字体时溢出
@@ -626,99 +678,109 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       child: SingleChildScrollView(
         key: const ValueKey('reader-auto-read-scroll'),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          // 页 top 8 + 48 触控标题行 = 视觉 16dp 上边距 + 32dp 按钮 +
+          // 16dp 标题行下边距（与参考 ReadBookMenuRoutePage 等效）
+          padding: const EdgeInsets.only(top: 8, bottom: 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    key: const ValueKey('reader-auto-read-back'),
-                    icon: Icon(
-                      Symbols.arrow_back_rounded,
-                      size: 20,
-                      color: colors.text,
-                    ),
-                    tooltip: AppStrings.back,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 40,
-                      height: 40,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => widget.onBackFromAutoReadPage?.call(),
+              Padding(
+                padding: const EdgeInsets.only(left: 8, right: 16),
+                child: SizedBox(
+                  height: 48,
+                  child: Row(
+                    children: [
+                      backButton,
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          AppStrings.autoPageSpeed,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: ts.titleMedium?.copyWith(color: colors.text),
+                        ),
+                      ),
+                      const SizedBox(width: 48),
+                    ],
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      AppStrings.autoPageSpeed,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: ts.titleMedium?.copyWith(color: colors.text),
-                    ),
-                  ),
-                ],
+                ),
               ),
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    AppStrings.autoPageSpeed,
-                    style: ts.titleSmall?.copyWith(color: colors.text),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${speed}s',
-                    style: ts.bodyLarge?.copyWith(color: colors.text),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              _AutoReadSpeedCard(
-                colors: colors,
-                speedSeconds: speed,
-                onSpeedChanged: widget.onAutoPageSpeedChanged,
-                onSpeedChangeEnd: widget.onAutoPageSpeedChangeEnd,
-              ),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  actionButton(
-                    id: 'catalog',
-                    // 参考版 ic_toc 为 Material Symbols format_list_bulleted
-                    // outlined 形状（圆点列表）
-                    icon: Symbols.format_list_bulleted,
-                    label: AppStrings.catalog,
-                    onTap: () {
-                      ref.read(readerNotifierProvider.notifier).hideControls();
-                      widget.onOpenCatalog();
-                    },
-                  ),
-                  actionButton(
-                    id: 'stop',
-                    // 参考版 ic_auto_page_stop 路径与 Material Symbols
-                    // logout outlined 一致（左半页框 + 向右箭头）
-                    icon: Symbols.logout,
-                    label: AppStrings.stop,
-                    onTap: () {
-                      widget.onStopAutoPage?.call();
-                      ref.read(readerNotifierProvider.notifier).hideControls();
-                    },
-                  ),
-                  actionButton(
-                    id: 'settings',
-                    // 参考版 ic_settings 为 Material Symbols settings outlined
-                    icon: Symbols.settings,
-                    label: AppStrings.settings,
-                    onTap: () {
-                      ref.read(readerNotifierProvider.notifier).hideControls();
-                      widget.onOpenPageAnimSettings?.call();
-                    },
-                  ),
-                ],
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          AppStrings.autoPageSpeed,
+                          style: ts.titleSmall?.copyWith(color: colors.text),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${speed}s',
+                          style: ts.bodyLarge?.copyWith(color: colors.text),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _AutoReadSpeedCard(
+                      colors: colors,
+                      speedSeconds: speed,
+                      onSpeedChanged: widget.onAutoPageSpeedChanged,
+                      onSpeedChangeEnd: widget.onAutoPageSpeedChangeEnd,
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        actionButton(
+                          id: 'catalog',
+                          // 参考版 ic_toc 为 Material Symbols
+                          // format_list_bulleted outlined 形状（圆点列表）
+                          icon: Symbols.format_list_bulleted,
+                          label: AppStrings.catalog,
+                          onTap: () {
+                            ref
+                                .read(readerNotifierProvider.notifier)
+                                .hideControls();
+                            widget.onOpenCatalog();
+                          },
+                        ),
+                        actionButton(
+                          id: 'stop',
+                          // 参考版 ic_auto_page_stop 路径与 Material Symbols
+                          // logout outlined 一致（左半页框 + 向右箭头）
+                          icon: Symbols.logout,
+                          label: AppStrings.stop,
+                          onTap: () {
+                            widget.onStopAutoPage?.call();
+                            ref
+                                .read(readerNotifierProvider.notifier)
+                                .hideControls();
+                          },
+                        ),
+                        actionButton(
+                          id: 'settings',
+                          // 参考版 ic_settings 为 Material Symbols settings
+                          // outlined
+                          icon: Symbols.settings,
+                          label: AppStrings.settings,
+                          onTap: () {
+                            ref
+                                .read(readerNotifierProvider.notifier)
+                                .hideControls();
+                            widget.onOpenPageAnimSettings?.call();
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -1993,12 +2055,27 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
   }
 }
 
+/// 数值框底色：参考版 TextCard 用 surfaceContainerHigh，卡片用
+/// surfaceContainerLow（比卡片高一级）。
+///
+/// 统一取「卡片色叠加 5% onSurface」：深色主题下比卡片略亮、浅色主题下
+/// 比卡片略暗，形成参考版「高一级」的相邻表面层级；不直接取主题 sCH，
+/// 避免我方部分调色板（如 def 深色 sCH #595959）与卡片 #1d2024 跳档过亮。
+/// def 深色下结果约 #272a2e，贴近参考 #272a2f。
+Color _resolveAutoReadValueBoxColor(ResolvedReaderMenuColors colors) {
+  return Color.alphaBlend(
+    colors.onSurface.withValues(alpha: 0.05),
+    colors.container,
+  );
+}
+
 /// 自动翻页速度卡片（对齐参考版 TinySettingItems.kt 的
 /// TinySliderSettingItem + TinySettingItem + ValueStepper）
 ///
 /// 默认折叠：左侧标题「自动翻页速度」+ 描述当前秒数，右侧 ValueStepper
-/// （减小 / 数值 / 增大）；点击标题区展开卡片内滑条（1~120，119 刻度）。
-/// 每次进入速度页重建组件，默认折叠（参考版不保存展开状态）。
+/// （减小 / 数值 / 增大）；整卡可点击（步进按钮除外）展开/收起卡片内
+/// 共用滑条 ReaderMenuSlider（1~120，119 刻度）。每次进入速度页重建组件，
+/// 默认折叠（参考版不保存展开状态）。
 class _AutoReadSpeedCard extends StatefulWidget {
   final ResolvedReaderMenuColors colors;
   final int speedSeconds;
@@ -2039,6 +2116,7 @@ class _AutoReadSpeedCardState extends State<_AutoReadSpeedCard> {
     final colors = widget.colors;
     final speed = widget.speedSeconds.clamp(1, 120).toInt();
     final outline = cs.outlineVariant;
+    final valueBoxColor = _resolveAutoReadValueBoxColor(colors);
 
     return Padding(
       // TinySettingItem.modifier.padding(bottom = 4.dp)
@@ -2050,23 +2128,22 @@ class _AutoReadSpeedCardState extends State<_AutoReadSpeedCard> {
         color: colors.container,
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 56),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      key: const ValueKey('reader-auto-read-card-title'),
-                      onTap: _toggleExpanded,
+        child: InkWell(
+          key: const ValueKey('reader-auto-read-card-tap'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: _toggleExpanded,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 56),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
+                        key: const ValueKey('reader-auto-read-card-title'),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -2093,98 +2170,109 @@ class _AutoReadSpeedCardState extends State<_AutoReadSpeedCard> {
                         ),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _StepperButton(
-                          key: const ValueKey('reader-auto-read-decrease'),
-                          icon: Symbols.remove,
-                          label: AppStrings.autoPageSpeedDecrease,
-                          onTap: () => _step(-1),
-                          foreground: colors.onSurfaceVariant,
-                          outline: outline,
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          key: const ValueKey('reader-auto-read-value'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            // 参考版 TextCard backgroundColor =
-                            // surfaceContainerHigh；我方 background 为
-                            // surfaceContainerHigh 语义
-                            color: colors.background,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '$speed',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: ts.labelSmall?.copyWith(
-                              fontWeight: FontWeight.w500,
-                              color: colors.onSurface,
+                    Padding(
+                      // 视觉右侧留白 12dp（按钮视觉圆 32 + 触控盒 48 向右
+                      // 多出 8dp，故 Row 右内边距取 4dp）
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // 参考版步进三件套：48dp 触控盒、32dp 视觉圆、
+                          // 间距 6dp；布局宽 48 后整体右对齐，通过 +4/+2
+                          // 位移还原参考版视觉/触控坐标（见对照表）。
+                          Transform.translate(
+                            offset: const Offset(4, 0),
+                            child: _StepperButton(
+                              key: const ValueKey('reader-auto-read-decrease'),
+                              icon: Symbols.remove,
+                              label: AppStrings.autoPageSpeedDecrease,
+                              onTap: () => _step(-1),
+                              foreground: colors.onSurfaceVariant,
+                              outline: outline,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        _StepperButton(
-                          key: const ValueKey('reader-auto-read-increase'),
-                          icon: Symbols.add,
-                          label: AppStrings.autoPageSpeedIncrease,
-                          onTap: () => _step(1),
-                          foreground: colors.onSurfaceVariant,
-                          outline: outline,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // 参考版 TinySettingItem 的 AnimatedVisibility(expanded)：
-            // 展开内容 padding start/end/bottom 12dp（此处用 AnimatedSize 近似）
-            AnimatedSize(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeInOut,
-              alignment: Alignment.topCenter,
-              child: _expanded
-                  ? Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                      child: Slider(
-                        key: const ValueKey('reader-auto-read-slider'),
-                        value: speed.toDouble(),
-                        min: 1,
-                        max: 120,
-                        divisions: 119,
-                        label: '${speed}s',
-                        onChanged: (v) {
-                          final next = v.round().clamp(1, 120).toInt();
-                          if (next == speed) return;
-                          widget.onSpeedChanged?.call(next);
-                        },
-                        onChangeEnd: (v) {
-                          final next = v.round().clamp(1, 120).toInt();
-                          widget.onSpeedChangeEnd?.call(next);
-                        },
+                          Transform.translate(
+                            offset: const Offset(2, 0),
+                            child: Container(
+                              key: const ValueKey('reader-auto-read-value'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: valueBoxColor,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '$speed',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: ts.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                          _StepperButton(
+                            key: const ValueKey('reader-auto-read-increase'),
+                            icon: Symbols.add,
+                            label: AppStrings.autoPageSpeedIncrease,
+                            onTap: () => _step(1),
+                            foreground: colors.onSurfaceVariant,
+                            outline: outline,
+                          ),
+                        ],
                       ),
-                    )
-                  : const SizedBox(width: double.infinity),
-            ),
-          ],
+                    ),
+                  ],
+                ),
+              ),
+              // 参考版 TinySettingItem 的 AnimatedVisibility(expanded)：
+              // 展开内容 padding start/end/bottom 12dp（此处用 AnimatedSize 近似）。
+              // 滑条语义节点对齐参考版 324dp 宽（paint 轨道视觉保持 300dp）：
+              // 外层左右 2dp + 组件 trackInset=12dp（10dp 语义触摸扩展 + 2dp
+              // Material 轨道内缩）。
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeInOut,
+                alignment: Alignment.topCenter,
+                child: _expanded
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 12),
+                        child: ReaderMenuSlider(
+                          key: const ValueKey('reader-auto-read-slider'),
+                          value: speed.toDouble(),
+                          min: 1,
+                          max: 120,
+                          divisions: 119,
+                          semanticLabel: AppStrings.autoPageSpeed,
+                          semanticValue: '${speed}s',
+                          trackInset: 12,
+                          onChanged: (v) {
+                            final next = v.round().clamp(1, 120).toInt();
+                            if (next == speed) return;
+                            widget.onSpeedChanged?.call(next);
+                          },
+                          onChangeEnd: (v) {
+                            final next = v.round().clamp(1, 120).toInt();
+                            widget.onSpeedChangeEnd?.call(next);
+                          },
+                        ),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// 步进按钮（对齐参考版 ValueStepper 内的 SmallOutlinedButton：32dp 圆形、
-/// 1dp outlineVariant 描边、18dp 图标；按钮始终可点击，边界由
-/// [_AutoReadSpeedCardState._step] 夹取处理）
+/// 步进按钮（对齐参考版 ValueStepper 内的 SmallOutlinedButton：32dp 视觉圆、
+/// 1dp outlineVariant 描边、18dp 图标；触控/语义容器 48dp；按钮始终可点击，
+/// 边界由 [_AutoReadSpeedCardState._step] 夹取处理）
 class _StepperButton extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -2206,19 +2294,28 @@ class _StepperButton extends StatelessWidget {
     return Tooltip(
       message: label,
       child: Semantics(
+        container: true,
         button: true,
         label: label,
-        child: Material(
-          color: Colors.transparent,
-          shape: CircleBorder(side: BorderSide(width: 1, color: outline)),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap,
-            child: SizedBox(
-              width: 32,
-              height: 32,
-              child: Icon(icon, size: 18, color: foreground),
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: Center(
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: outline),
+                  ),
+                  child: Icon(icon, size: 18, color: foreground),
+                ),
+              ),
             ),
           ),
         ),

@@ -2,8 +2,9 @@
 // widget 测试
 //
 // 覆盖：卡片默认折叠布局（标题/当前值/减小/数值/增大）、步进增减与 1/120
-// 边界、点击标题展开/收起滑条、展开后拖动滑条（松手保存）、目录/停止/设置
-// 回调、横屏小高度大字体不溢出可滚动。
+// 边界、整卡点击展开/收起（步进按钮除外）、步进/返回 48dp 触控范围、
+// 动作图标 24dp、展开后拖动滑条（松手保存）、参考版位置对照、目录/停止/
+// 设置回调、横屏小高度大字体不溢出可滚动。
 library;
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_menu_panel.dart';
+import 'package:flutter_legado/src/widgets/reader/reader_menu_slider.dart';
 
 import '../mocks/mocks.dart';
 
@@ -102,6 +104,7 @@ void main() {
     VoidCallback? onOpenPageAnimSettings,
     Size? surfaceSize,
     double textScale = 1.0,
+    ThemeData? theme,
   }) async {
     if (surfaceSize != null) {
       tester.view.physicalSize = surfaceSize;
@@ -112,6 +115,7 @@ void main() {
       ProviderScope(
         overrides: [bookApiProvider.overrideWithValue(mockApi)],
         child: MaterialApp(
+          theme: theme,
           home: Builder(
             builder: (context) => MediaQuery(
               data: MediaQuery.of(
@@ -255,7 +259,7 @@ void main() {
       find.byKey(const ValueKey('reader-auto-read-slider')),
       findsOneWidget,
     );
-    final slider = tester.widget<Slider>(
+    final slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
     expect(slider.min, 1);
@@ -354,5 +358,320 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('reader-auto-read-settings')));
     await tester.pump();
     expect(settings, isTrue);
+  });
+
+  testWidgets('整卡可点击展开/收起：标题外区域与数值框均可，步进按钮不触发折叠', (tester) async {
+    await pumpAutoReadPage(tester, speed: 25);
+    expect(find.byKey(const ValueKey('reader-auto-read-slider')), findsNothing);
+
+    // 点击标题文字右侧、步进按钮左侧的空白处（真正位于步进按钮方形触控
+    // 范围之外）应展开
+    final cardRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    final titleTextRect = tester.getRect(inCard(find.text('自动翻页速度')));
+    final decreaseRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-decrease')),
+    );
+    final blankX = (titleTextRect.right + decreaseRect.left) / 2;
+    expect(blankX, lessThan(decreaseRect.left));
+    await tester.tapAt(Offset(blankX, cardRect.center.dy));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsOneWidget,
+      reason: '整卡点击（不含步进按钮）应展开滑条',
+    );
+
+    // 点击数值框区域收起（非步进按钮）
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-value')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsNothing,
+      reason: '整卡点击数值框区域也应切换展开状态',
+    );
+
+    // 点击步进按钮不触发卡片折叠/展开
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-increase')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsNothing,
+      reason: '步进按钮点击不应展开卡片',
+    );
+    expect(inCard(find.text('26')), findsOneWidget);
+  });
+
+  testWidgets('点击滑条本身不会折叠卡片', (tester) async {
+    await pumpAutoReadPage(tester, speed: 25);
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsOneWidget,
+    );
+
+    final sliderRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+    );
+    await tester.tapAt(sliderRect.centerRight - const Offset(12, 0));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsOneWidget,
+      reason: '滑条交互不应冒泡为整卡点击折叠',
+    );
+  });
+
+  testWidgets('步进按钮与返回按钮触控范围 48dp，视觉按钮 32dp；图标 24dp', (tester) async {
+    var back = 0;
+    final changes = <int>[];
+    await pumpAutoReadPage(
+      tester,
+      speed: 25,
+      onBack: () => back++,
+      onSpeedChanged: changes.add,
+    );
+
+    final backBox = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-back')),
+    );
+    expect(backBox.size, const Size(48, 48));
+    final backVisual = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-back-visual')),
+    );
+    expect(backVisual.size, const Size(32, 32));
+    // 点击 48dp 容器边缘（视觉圆外）也能返回
+    await tester.tapAt(backBox.centerLeft + const Offset(2, 0));
+    await tester.pump();
+    expect(back, 1, reason: '返回按钮 48dp 触控容器边缘可点击');
+
+    for (final id in ['decrease', 'increase']) {
+      final rect = tester.getRect(find.byKey(ValueKey('reader-auto-read-$id')));
+      expect(rect.size, const Size(48, 48), reason: '$id 触控范围 48dp');
+    }
+    final decreaseRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-decrease')),
+    );
+    // 视觉圆 32dp 居中于 48dp 触控盒中，圆心左右各 8dp 为外扩触控区
+    await tester.tapAt(decreaseRect.centerLeft + const Offset(2, 0));
+    await tester.pump();
+    expect(changes, [24], reason: '步进按钮 48dp 触控容器边缘可点击');
+
+    for (final id in ['catalog', 'stop', 'settings']) {
+      final button = find.byKey(ValueKey('reader-auto-read-$id'));
+      final icon = tester.widget<Icon>(
+        find.descendant(of: button, matching: find.byType(Icon)),
+      );
+      expect(icon.size, 24, reason: '$id 图标 24dp');
+    }
+  });
+
+  testWidgets('返回按钮与步进按钮方形触控区的四角仍可点击', (tester) async {
+    var back = 0;
+    final changes = <int>[];
+    final ends = <int>[];
+    await pumpAutoReadPage(
+      tester,
+      speed: 25,
+      onBack: () => back++,
+      onSpeedChanged: changes.add,
+      onSpeedChangeEnd: ends.add,
+    );
+
+    List<Offset> corners(Rect rect) => [
+      rect.topLeft + const Offset(2, 2),
+      rect.topRight + const Offset(-2, 2),
+      rect.bottomLeft + const Offset(2, -2),
+      rect.bottomRight + const Offset(-2, -2),
+    ];
+
+    final backRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-back')),
+    );
+    for (final point in corners(backRect)) {
+      await tester.tapAt(point);
+      await tester.pump();
+    }
+    expect(back, 4, reason: '返回按钮 48dp 方形四角均可点击');
+
+    final decreaseRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-decrease')),
+    );
+    for (final point in corners(decreaseRect)) {
+      await tester.tapAt(point);
+      await tester.pump();
+    }
+    expect(changes, [24, 23, 22, 21], reason: '减小按钮方形四角均可点击');
+    expect(ends, [24, 23, 22, 21]);
+
+    changes.clear();
+    ends.clear();
+    final increaseRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-increase')),
+    );
+    for (final point in corners(increaseRect)) {
+      await tester.tapAt(point);
+      await tester.pump();
+    }
+    expect(changes, [22, 23, 24, 25], reason: '增大按钮方形四角均可点击');
+    expect(ends, [22, 23, 24, 25]);
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+      findsNothing,
+      reason: '步进按钮四角点击不应穿透到卡片展开',
+    );
+  });
+
+  testWidgets('360×640 速度页位置与参考版一致（返回/标题/居中/卡片/按钮）', (tester) async {
+    await pumpAutoReadPage(
+      tester,
+      speed: 10,
+      surfaceSize: const Size(360, 640),
+    );
+    // 面板全宽贴底；卡片 x=16..344 y=484..540
+    final cardRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    expect(cardRect.left, 16);
+    expect(cardRect.right, 344);
+    expect(cardRect.top, 484);
+    expect(cardRect.bottom, 540);
+    // 返回触控容器 x=8..56，标题从 x=60 起
+    final backRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-back')),
+    );
+    expect(backRect.left, 8);
+    expect(backRect.right, 56);
+    final titleRect = tester.getRect(find.text('自动翻页速度').first);
+    expect(titleRect.left, 60);
+    // 底部三按钮 y=556..604，标签 y=608..624（底部留白 16dp）
+    for (final id in ['catalog', 'stop', 'settings']) {
+      final rect = tester.getRect(find.byKey(ValueKey('reader-auto-read-$id')));
+      expect(rect.top, 556, reason: '$id 顶部 556');
+      expect(rect.bottom, 604, reason: '$id 触控 48dp 到 604');
+      expect(rect.width, 48);
+    }
+  });
+
+  testWidgets('360×640 展开后：卡片 424..540、滑条语义 324×44 覆盖整轨道', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pumpAutoReadPage(
+      tester,
+      speed: 10,
+      surfaceSize: const Size(360, 640),
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    await tester.pumpAndSettle();
+
+    final cardRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    expect(cardRect.top, 424);
+    expect(cardRect.bottom, 540);
+    final sliderRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+    );
+    expect(sliderRect.left, 18);
+    expect(sliderRect.right, 342);
+    expect(sliderRect.top, 480);
+    expect(sliderRect.bottom, 528);
+
+    final slider = tester.widget<ReaderMenuSlider>(
+      find.byKey(const ValueKey('reader-auto-read-slider')),
+    );
+    expect(slider.min, 1);
+    expect(slider.max, 120);
+    expect(slider.divisions, 119);
+    expect(slider.value, 10);
+    expect(slider.semanticLabel, '自动翻页速度');
+    expect(slider.semanticValue, '10s');
+
+    final sliderSemantics = tester.getSemantics(
+      find.descendant(
+        of: find.byKey(const ValueKey('reader-auto-read-slider')),
+        matching: find.bySemanticsLabel(RegExp('自动翻页速度')),
+      ),
+    );
+    expect(sliderSemantics.rect.size, const Size(324, 44));
+    semantics.dispose();
+  });
+
+  testWidgets('数值框底色统一为卡片色叠加 5% onSurface（深色略亮/浅色略暗）', (tester) async {
+    SharedPreferences.setMockInitialValues({'readBarStyle': 0});
+    Color valueBoxColor() {
+      final valueBox = tester.widget<Container>(
+        find.byKey(const ValueKey('reader-auto-read-value')),
+      );
+      return (valueBox.decoration! as BoxDecoration).color!;
+    }
+
+    // 深色：def 调色板 sCH #595959 不再参与，结果为略亮的相邻色
+    const darkLow = Color(0xFF1D2024);
+    const darkOnSurface = Color(0xFFEDE6E4);
+    final darkScheme =
+        ColorScheme.fromSeed(
+          seedColor: const Color(0xFF795548),
+          brightness: Brightness.dark,
+        ).copyWith(
+          surfaceContainerLow: darkLow,
+          surfaceContainerHigh: const Color(0xFF595959),
+          onSurface: darkOnSurface,
+        );
+    await pumpAutoReadPage(
+      tester,
+      speed: 10,
+      theme: ThemeData(colorScheme: darkScheme, useMaterial3: true),
+    );
+    final darkCard = tester.widget<Material>(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    expect(darkCard.color, darkLow);
+    final darkExpected = Color.alphaBlend(
+      darkOnSurface.withValues(alpha: 0.05),
+      darkLow,
+    );
+    expect(valueBoxColor(), darkExpected);
+    expect(valueBoxColor(), isNot(const Color(0xFF595959)));
+    expect(
+      valueBoxColor().computeLuminance(),
+      greaterThan(darkLow.computeLuminance()),
+      reason: '深色主题下数值框比卡片略亮',
+    );
+
+    // 浅色：同样叠加 5% onSurface，结果比卡片略暗
+    const lightLow = Color(0xFFF0F0F0);
+    const lightOnSurface = Color(0xFF1D1D1D);
+    final lightScheme =
+        ColorScheme.fromSeed(
+          seedColor: const Color(0xFF795548),
+          brightness: Brightness.light,
+        ).copyWith(
+          surfaceContainerLow: lightLow,
+          surfaceContainerHigh: const Color(0xFFE8E8E8),
+          onSurface: lightOnSurface,
+        );
+    await pumpAutoReadPage(
+      tester,
+      speed: 10,
+      theme: ThemeData(colorScheme: lightScheme, useMaterial3: true),
+    );
+    // 切换 MaterialApp 主题有 200ms 动画，等待完成后再读颜色
+    await tester.pumpAndSettle();
+    final lightCard = tester.widget<Material>(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    expect(lightCard.color, lightLow);
+    final lightExpected = Color.alphaBlend(
+      lightOnSurface.withValues(alpha: 0.05),
+      lightLow,
+    );
+    expect(valueBoxColor(), lightExpected);
+    expect(
+      valueBoxColor().computeLuminance(),
+      lessThan(lightLow.computeLuminance()),
+      reason: '浅色主题下数值框比卡片略暗',
+    );
   });
 }
