@@ -77,7 +77,7 @@ void main() {
     await tester.pumpWidget(wrapMenu());
     await tester.pump();
 
-    await tester.tap(find.byTooltip('更多'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('目录显示反转'));
     await tester.pumpAndSettle();

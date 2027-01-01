@@ -209,6 +209,7 @@ class RestoreIgnorePrefs {
     'readBrightnessVwPos',
     'doubleHorizontalPage',
     'progressBarBehavior',
+    PrefKeys.readSliderMode,
     'mouseWheelPage',
     'volumeKeyPage',
     'volumeKeyPageOnPlay',
@@ -257,6 +258,9 @@ class RestoreIgnorePrefs {
     PrefKeys.readMenuTextColorNight,
     PrefKeys.readMenuTopBarTitleCapsule,
     PrefKeys.titleBarMode,
+    // titleBarMode 旧 '2' 语义迁移标记：与 titleBarMode 同属阅读配置；
+    // 随备份导出/恢复，旧备份缺少标记时由 applyFromBackup 清除本机标记
+    PrefKeys.titleBarModeMigrated,
     PrefKeys.readMenuTopBarMergeButtons,
     PrefKeys.titleBarIconStyle,
     // [批3b] 边框 / 模糊 / 液态玻璃按钮 / 紧凑顶栏
@@ -274,6 +278,8 @@ class RestoreIgnorePrefs {
     PrefKeys.readMenuTopBarLiquidGlassButtons,
     PrefKeys.readMenuBottomBarLiquidGlassButtons,
     PrefKeys.titleBarCompact,
+    PrefKeys.showTitleBarIcons,
+    PrefKeys.titleBarIconPosition,
     // [设置批5b] 朗读内容分析（键名逐字对齐参考版 PreferKey）：
     // 内容划分方式/标点集合/段落间隔/章节分片方式/推理级别均属阅读界面
     // 偏好，随「忽略阅读配置」开关一并过滤；未勾选时随 appPrefs 备份往返。
@@ -549,6 +555,20 @@ class RestoreIgnorePrefs {
   }) async {
     if (appPrefs == null || appPrefs.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
+    // 迁移标记随备份导出/恢复：仅当备份确实带来「旧语义的 titleBarMode」
+    // 时才清除本机标记，使备份里的 titleBarMode='2'（旧含义）在下一次读取
+    // 时被迁移。三个前提缺一不可：
+    // - 备份里含 titleBarMode：备份不含该键时本机值原样保留，清标记会让
+    //   本机已有的新语义 '2' 被误迁移；
+    // - 备份里不含迁移标记：含标记说明备份已按新语义导出，无需迁移；
+    // - 未被「忽略阅读配置」过滤：勾选后 titleBarMode 不恢复，清标记同样
+    //   会让本机值被误迁移。
+    if (appPrefs.containsKey(PrefKeys.titleBarMode) &&
+        !appPrefs.containsKey(PrefKeys.titleBarModeMigrated) &&
+        keyIsNotIgnore(PrefKeys.titleBarMode, ignore) &&
+        keyIsNotIgnore(PrefKeys.titleBarModeMigrated, ignore)) {
+      await prefs.remove(PrefKeys.titleBarModeMigrated);
+    }
     for (final entry in appPrefs.entries) {
       final key = entry.key;
       if (!keyIsNotIgnore(key, ignore)) continue;

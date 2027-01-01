@@ -50,6 +50,7 @@ void main() {
 
   test('启动加载全部键（含 clamp）', () async {
     SharedPreferences.setMockInitialValues({
+      'title_bar_mode_migrated_v1': true,
       PrefKeys.readMenuIconShowText: true,
       PrefKeys.readMenuIconItemsPerRow: 99,
       PrefKeys.readMenuIconRowCount: 2,
@@ -84,6 +85,8 @@ void main() {
       PrefKeys.readMenuTopBarLiquidGlassButtons: true,
       PrefKeys.readMenuBottomBarLiquidGlassButtons: true,
       PrefKeys.titleBarCompact: true,
+      PrefKeys.showTitleBarIcons: false,
+      PrefKeys.titleBarIconPosition: 2,
     });
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -118,6 +121,8 @@ void main() {
     expect(style.topBarLiquidGlassButtons, isTrue);
     expect(style.bottomBarLiquidGlassButtons, isTrue);
     expect(style.titleBarCompact, isTrue);
+    expect(style.showTitleBarIcons, isFalse);
+    expect(style.titleBarIconPosition, 2);
     expect(style.containerColor, 0xFF556677);
     expect(style.containerColorNight, 0xFF667788);
     expect(style.textColor, 0xFF778899);
@@ -126,6 +131,172 @@ void main() {
     expect(style.titleBarMode, '2');
     expect(style.mergeButtons, isTrue);
     expect(style.titleIconStyle, 2);
+  });
+
+  group("titleBarMode 旧 '2'（原「仅显示章节」）一次性迁移", () {
+    test("未迁移且值为 '2'：改为 '0'（保留章节行）并写迁移标记", () async {
+      SharedPreferences.setMockInitialValues({PrefKeys.titleBarMode: '2'});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+
+      expect(container.read(readerMenuStyleProvider).titleBarMode, '0');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(PrefKeys.titleBarMode), '0');
+      expect(prefs.getBool('title_bar_mode_migrated_v1'), isTrue);
+    });
+
+    test("已迁移时值为 '2' 保持（新语义「仅显示标题」）", () async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '2',
+        'title_bar_mode_migrated_v1': true,
+      });
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+
+      expect(container.read(readerMenuStyleProvider).titleBarMode, '2');
+    });
+
+    test("非 '2' 值不改写，仅补写迁移标记", () async {
+      SharedPreferences.setMockInitialValues({PrefKeys.titleBarMode: '1'});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+
+      expect(container.read(readerMenuStyleProvider).titleBarMode, '1');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(PrefKeys.titleBarMode), '1');
+      expect(prefs.getBool('title_bar_mode_migrated_v1'), isTrue);
+    });
+
+    test("恢复旧备份（无标记、'2' 旧含义）后读取迁移为 '0'", () async {
+      // 已升级设备（本机标记已写）恢复旧版本备份：备份不含标记
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '1',
+        PrefKeys.titleBarModeMigrated: true,
+      });
+      await RestoreIgnorePrefs.applyFromBackup({
+        PrefKeys.titleBarMode: '2',
+      }, {});
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool(PrefKeys.titleBarModeMigrated),
+        isNull,
+        reason: '备份不含迁移标记时清除本机标记',
+      );
+      expect(prefs.getString(PrefKeys.titleBarMode), '2');
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+      expect(
+        container.read(readerMenuStyleProvider).titleBarMode,
+        '0',
+        reason: "旧备份的 '2'（旧含义仅章节）读取时迁移为 '0'",
+      );
+      expect(prefs.getBool(PrefKeys.titleBarModeMigrated), isTrue);
+      expect(prefs.getString(PrefKeys.titleBarMode), '0');
+    });
+
+    test("新备份带标记、'2' 新含义恢复到无标记设备后保持 '2'", () async {
+      SharedPreferences.setMockInitialValues({});
+      await RestoreIgnorePrefs.applyFromBackup({
+        PrefKeys.titleBarMode: '2',
+        PrefKeys.titleBarModeMigrated: true,
+      }, {});
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(PrefKeys.titleBarModeMigrated), isTrue);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+      expect(
+        container.read(readerMenuStyleProvider).titleBarMode,
+        '2',
+        reason: "带标记的新备份 '2' 表示仅显示标题，不得被迁移",
+      );
+      expect(prefs.getString(PrefKeys.titleBarMode), '2');
+    });
+
+    test('备份不含 titleBarMode：不清除本机迁移标记（本机新语义不被误迁移）', () async {
+      // 本机已升级（标记已写）+ titleBarMode='2'（新语义「仅显示标题」）
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '2',
+        PrefKeys.titleBarModeMigrated: true,
+      });
+      // 备份里没有阅读配置键（如仅恢复书源/其它偏好）
+      await RestoreIgnorePrefs.applyFromBackup({'themeMode': 1}, {});
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool(PrefKeys.titleBarModeMigrated),
+        isTrue,
+        reason: '备份不含 titleBarMode 时不得清除本机迁移标记',
+      );
+      expect(prefs.getString(PrefKeys.titleBarMode), '2');
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+      expect(
+        container.read(readerMenuStyleProvider).titleBarMode,
+        '2',
+        reason: "本机 '2' 仍是新语义，不应被迁移成 '0'",
+      );
+    });
+
+    test("勾选「忽略阅读配置」：不清除本机迁移标记，本机 titleBarMode 不被旧值迁移", () async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '2',
+        PrefKeys.titleBarModeMigrated: true,
+      });
+      // 备份带旧语义 titleBarMode='2' 且无标记，但用户忽略阅读配置
+      await RestoreIgnorePrefs.applyFromBackup({
+        PrefKeys.titleBarMode: '2',
+      }, {'readConfig': true});
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool(PrefKeys.titleBarModeMigrated),
+        isTrue,
+        reason: '忽略阅读配置时不恢复 titleBarMode，也不得清除本机标记',
+      );
+      expect(prefs.getString(PrefKeys.titleBarMode), '2');
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(readerMenuStyleProvider);
+      await pumpEventQueue();
+      expect(
+        container.read(readerMenuStyleProvider).titleBarMode,
+        '2',
+        reason: '被忽略的本机配置保持新语义，不被迁移成 0',
+      );
+    });
+
+    test('迁移标记随备份导出，并随「忽略阅读配置」过滤', () async {
+      expect(
+        RestoreIgnorePrefs.backupExcludedKeys,
+        isNot(contains(PrefKeys.titleBarModeMigrated)),
+      );
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '2',
+        PrefKeys.titleBarModeMigrated: true,
+      });
+      final backup = await RestoreIgnorePrefs.collectForBackup(const {});
+      expect(backup[PrefKeys.titleBarModeMigrated], isTrue);
+      expect(backup[PrefKeys.titleBarMode], '2');
+      final ignored = await RestoreIgnorePrefs.collectForBackup(const {
+        'readConfig': true,
+      });
+      expect(ignored.containsKey(PrefKeys.titleBarModeMigrated), isFalse);
+      expect(ignored.containsKey(PrefKeys.titleBarMode), isFalse);
+    });
   });
 
   group('旧键 readBarStyleFollowPage 迁移', () {
@@ -223,13 +394,17 @@ void main() {
     notifier.setTopBarLiquidGlassButtons(true);
     notifier.setBottomBarLiquidGlassButtons(true);
     notifier.setTitleBarCompact(true);
+    notifier.setShowTitleBarIcons(false);
+    notifier.setTitleBarIconPosition(2);
     await pumpEventQueue();
 
     final style = container.read(readerMenuStyleProvider);
     expect(style.itemsPerRow, 8);
     expect(style.rowCount, 1);
     expect(style.bottomCornerRadius, 32);
-    expect(style.titleBarMode, '0');
+    expect(style.titleBarMode, '1');
+    expect(style.showTitleBarIcons, isFalse);
+    expect(style.titleBarIconPosition, 2);
     expect(style.titleIconStyle, 2);
     expect(style.bgColor, 0xFF112233, reason: 'alpha=0 的纯 RGB 不透明化');
     expect(style.bgColorNight, 0xFF223344);
@@ -251,7 +426,9 @@ void main() {
     expect(prefs.getInt(PrefKeys.readMenuAccentColor), 0xFF334455);
     expect(prefs.getInt(PrefKeys.readMenuTextColor), 0xFF556677);
     expect(prefs.getBool(PrefKeys.readMenuTopBarTitleCapsule), isTrue);
-    expect(prefs.getString(PrefKeys.titleBarMode), '0');
+    expect(prefs.getString(PrefKeys.titleBarMode), '1');
+    expect(prefs.getBool(PrefKeys.showTitleBarIcons), isFalse);
+    expect(prefs.getInt(PrefKeys.titleBarIconPosition), 2);
     expect(prefs.getBool(PrefKeys.readMenuTopBarMergeButtons), isTrue);
     expect(prefs.getInt(PrefKeys.titleBarIconStyle), 2);
     expect(prefs.getInt(PrefKeys.readMenuBorderWidth), 4);
@@ -354,6 +531,8 @@ void main() {
       PrefKeys.readMenuTopBarLiquidGlassButtons,
       PrefKeys.readMenuBottomBarLiquidGlassButtons,
       PrefKeys.titleBarCompact,
+      PrefKeys.showTitleBarIcons,
+      PrefKeys.titleBarIconPosition,
     ];
     for (final key in keys) {
       expect(

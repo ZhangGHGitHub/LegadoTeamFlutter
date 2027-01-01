@@ -645,9 +645,9 @@ void main() {
     // 展开主菜单以显示顶栏退出按钮（自动翻页状态仍在）
     container.read(readerNotifierProvider.notifier).toggleControls();
     await tester.pumpAndSettle();
-    expect(find.byTooltip(AppStrings.exitReading), findsOneWidget);
+    expect(find.byTooltip(AppStrings.back), findsOneWidget);
 
-    await tester.tap(find.byTooltip(AppStrings.exitReading));
+    await tester.tap(find.byTooltip(AppStrings.back));
     await tester.pumpAndSettle();
     expect(find.byType(ReaderScreen), findsNothing);
   });
@@ -658,9 +658,11 @@ void main() {
     await _startAutoPageFromMenu(tester, container);
     await _tapCenter(tester);
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
-    expect(find.byTooltip(AppStrings.exitReading), findsOneWidget);
+    // 顶栏返回按钮点击层（顶栏点击层与背景层分离后不再挂在背景 Material 下）
+    final topBack = find.byKey(const ValueKey('reader-topbar-back-hit'));
+    expect(topBack, findsOneWidget);
 
-    await tester.tap(find.byTooltip(AppStrings.exitReading));
+    await tester.tap(topBack);
     await tester.pumpAndSettle();
     expect(find.byType(ReaderScreen), findsNothing);
   });
@@ -772,7 +774,7 @@ void main() {
     expect(
       find.descendant(
         of: autoAction,
-        matching: find.byIcon(Symbols.play_arrow_rounded),
+        matching: find.byIcon(Symbols.play_arrow),
       ),
       findsOneWidget,
       reason: '仍为未开启态（play 图标）',
@@ -880,8 +882,8 @@ void main() {
     );
     expect(
       find.byKey(const ValueKey('reader-bottom-panel-floating')),
-      findsNothing,
-      reason: '淡出期间继续全宽贴底，不切回浮动面板',
+      findsOneWidget,
+      reason: '默认浮动底栏，速度页淡出期间保持同样浮动形态',
     );
 
     await tester.pump(const Duration(milliseconds: 220));
@@ -903,7 +905,7 @@ void main() {
     expect(
       find.byKey(const ValueKey('reader-bottom-panel-floating')),
       findsOneWidget,
-      reason: '主菜单恢复默认浮动底栏样式',
+      reason: '主菜单恢复默认浮动底栏样式（参考版 3.26.34）',
     );
   });
 
@@ -1013,7 +1015,7 @@ void main() {
     expect(
       find.descendant(
         of: autoAction,
-        matching: find.byIcon(Symbols.play_arrow_rounded),
+        matching: find.byIcon(Symbols.play_arrow),
       ),
       findsOneWidget,
     );
@@ -1060,7 +1062,7 @@ void main() {
     expect(
       find.descendant(
         of: autoAction,
-        matching: find.byIcon(Symbols.play_arrow_rounded),
+        matching: find.byIcon(Symbols.play_arrow),
       ),
       findsOneWidget,
       reason: '进入图片主导章节后自动翻页应停止（保持未开启 play 图标）',
@@ -1074,7 +1076,11 @@ void main() {
     await _startAutoPageFromMenu(tester, container);
     await _tapCenter(tester);
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('reader-auto-read-card-title')));
+    // 点击卡片左侧标题可见区域（避开右侧步进按钮）展开
+    final cardRect = tester.getRect(
+      find.byKey(const ValueKey('reader-auto-read-card')),
+    );
+    await tester.tapAt(Offset(cardRect.left + 48, cardRect.center.dy));
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('reader-auto-read-slider')),

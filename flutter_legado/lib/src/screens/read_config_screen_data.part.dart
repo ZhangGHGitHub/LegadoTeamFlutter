@@ -55,3 +55,8 @@ Map<String, String> get _kProgressBarBehaviorOptions => {
   'page': AppStrings.progressBarPageAdjust,
   'chapter': AppStrings.progressBarChapterAdjust,
 };
+
+Map<String, String> get _kReadSliderModeOptions => {
+  '0': AppStrings.sliderModeAlways,
+  '1': AppStrings.sliderModeHidden,
+};

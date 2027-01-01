@@ -670,18 +670,21 @@ class ReaderNotifier extends Notifier<ReaderState> {
     await _saveProgress();
   }
 
-  /// 进入上一章（[UI_SYNC_REFACTOR T3 修] 跳到上一章最后一页：
+  /// 进入上一章（[UI_SYNC_REFACTOR T3 修] 默认跳到上一章最后一页：
   /// currentChapterPos=-1 为哨兵值，ReaderPageView 分页完成后跳末页）
+  ///
+  /// [toLast] 默认 true（保持屏幕翻页等既有调用行为）；菜单里的「上一章」
+  /// 按钮传 false，跳到上一章开头（对齐参考版 moveToPrevChapter toLast=false）。
   ///
   /// [F1-hunt F6 | 2026-09-24] -1 哨兵只存在于 state.currentChapterPos
   /// 供视图消费：进度回写（_syncCurrentBookProgress）与持久化
   /// （_saveProgress）前统一归一为 0，-1 不进入 currentBook / DB。
-  Future<void> prevChapter() async {
+  Future<void> prevChapter({bool toLast = true}) async {
     if (!state.hasPreviousChapter) return;
     await _saveProgress();
     state = state.copyWith(
       currentChapterIndex: state.currentChapterIndex - 1,
-      currentChapterPos: -1,
+      currentChapterPos: toLast ? -1 : 0,
       isLoading: true,
     );
     _syncCurrentBookProgress();
@@ -701,14 +704,17 @@ class ReaderNotifier extends Notifier<ReaderState> {
   }
 
   /// 跳转到指定章节
-  Future<void> goToChapter(int index) async {
+  ///
+  /// [hideControls] 默认 true（保持既有调用行为）；菜单进度条松手跳章时传
+  /// false，保持菜单显示（对齐参考版 SeekToChapter 不关闭菜单）。
+  Future<void> goToChapter(int index, {bool hideControls = true}) async {
     if (index < 0 || index >= state.chapters.length) return;
     await _saveProgress();
     state = state.copyWith(
       currentChapterIndex: index,
       currentChapterPos: 0,
       isLoading: true,
-      showControls: false,
+      showControls: hideControls ? false : state.showControls,
     );
     _syncCurrentBookProgress();
     final applied = await _loadChapterContent();

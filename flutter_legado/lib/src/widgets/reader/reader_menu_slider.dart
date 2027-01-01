@@ -20,6 +20,22 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+/// 解析滑条某一部位的颜色
+///
+/// [enabled] 为 false 时**一律**取禁用分支（Material3 禁用态：onSurface
+/// 0.38 / 0.12 系），不使用调用方传入的可用色——菜单配色只为可用态服务，
+/// 若在不可用态继续用强调色（「自动亮度开启」的亮度条、「单章书籍」的进度
+/// 滑条），滑条看起来仍可操作，与语义 enabled=false 相矛盾。
+Color resolveReaderMenuSliderColor({
+  required bool enabled,
+  required Color? provided,
+  required Color enabledColor,
+  required Color disabledColor,
+}) {
+  if (!enabled) return disabledColor;
+  return provided ?? enabledColor;
+}
+
 /// 阅读菜单共用滑条
 ///
 /// 视觉：Material3 1.5 Expressive 样式（点状刻度轨道 + 竖向窄滑块）；
@@ -42,8 +58,14 @@ class ReaderMenuSlider extends StatefulWidget {
   /// 值变化回调；为 null 时视为禁用
   final ValueChanged<double>? onChanged;
 
+  /// 交互开始回调（拖动开始 / 点击松手前）；可空
+  final ValueChanged<double>? onChangeStart;
+
   /// 交互结束回调（拖动松手 / 点击松手 / 语义增减）
   final ValueChanged<double>? onChangeEnd;
+
+  /// 拖动被取消回调（手势被系统/父级打断）；不传则沿用 onChangeEnd 行为
+  final VoidCallback? onChangeCancel;
 
   /// 是否启用（[onChanged] 为 null 时同样禁用）
   final bool enabled;
@@ -61,6 +83,14 @@ class ReaderMenuSlider extends StatefulWidget {
   /// 传 12dp = 2dp Material 轨道内缩 + 10dp 语义触摸扩展。
   final double trackInset;
 
+  /// 可选颜色覆盖：不传时使用应用主题色（见 [build]）。
+  /// 阅读菜单内的滑条传入菜单配色（强调色）以跟随菜单主题。
+  final Color? activeTrackColor;
+  final Color? inactiveTrackColor;
+  final Color? activeTickColor;
+  final Color? inactiveTickColor;
+  final Color? thumbColor;
+
   const ReaderMenuSlider({
     super.key,
     required this.value,
@@ -68,11 +98,18 @@ class ReaderMenuSlider extends StatefulWidget {
     this.max = 1.0,
     this.divisions,
     this.onChanged,
+    this.onChangeStart,
     this.onChangeEnd,
+    this.onChangeCancel,
     this.enabled = true,
     this.semanticLabel,
     this.semanticValue,
     this.trackInset = 2.0,
+    this.activeTrackColor,
+    this.inactiveTrackColor,
+    this.activeTickColor,
+    this.inactiveTickColor,
+    this.thumbColor,
   });
 
   @override
@@ -83,6 +120,14 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
   bool _pressed = false;
   bool _dragging = false;
   double? _activeValue;
+
+  /// 当前按下的所有指针：多指操作时全部记录，只有全部离开才退出按压态
+  /// 并结束本次拖动
+  final Set<int> _activePointers = <int>{};
+
+  /// 本次交互期间是否有手指被系统取消（PointerCancel）：只要有取消，
+  /// 最后一根手指离开时按「取消」结束，不提交数值
+  bool _interactionCancelled = false;
 
   bool get _interacting => _pressed || _dragging;
 
@@ -149,6 +194,7 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
     final next = _snap(_valueAt(dx, width));
     // 点击未改变数值：不触发回调（避免速度页做一次无意义的完整保存）
     if (next == _clampedValue) return;
+    widget.onChangeStart?.call(_clampedValue);
     _activeValue = _clampedValue;
     _emitChanged(next);
     _emitEnd();
@@ -156,6 +202,9 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
 
   void _handleDragStart(Offset localPosition, double width) {
     if (!_enabled) return;
+    // 已在拖动中（识别器从抬起的手指转到另一根手指）不重复开始
+    if (_dragging) return;
+    widget.onChangeStart?.call(_clampedValue);
     setState(() => _dragging = true);
     _activeValue = _clampedValue;
     _emitChanged(_snap(_valueAt(localPosition.dx, width)));
@@ -163,6 +212,9 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
 
   void _handleDragUpdate(Offset localPosition, double width) {
     if (!_enabled) return;
+    // 未处于拖动状态（已结束或被复位）时忽略变化回调：多指切换后识别器
+    // 仍会为另一根手指派发更新，不能把已结束的拖动重新写回数值
+    if (!_dragging) return;
     _emitChanged(_snap(_valueAt(localPosition.dx, width)));
   }
 
@@ -172,6 +224,18 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
     if (!_dragging) return;
     setState(() => _dragging = false);
     _emitEnd();
+  }
+
+  void _handleDragCancel() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    if (widget.onChangeCancel != null) {
+      _activeValue = null;
+      widget.onChangeCancel!();
+    } else {
+      // 未提供 onChangeCancel 时沿用改动前行为：按拖动结束提交最后值
+      _emitEnd();
+    }
   }
 
   void _handleSemanticAdjust(int direction) {
@@ -192,6 +256,25 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
   void _setPressed(bool value) {
     if (!_enabled || _pressed == value) return;
     setState(() => _pressed = value);
+  }
+
+  /// 所有按下的手指都已离开：结束本次交互（提交或取消）
+  ///
+  /// 交互结束只由原始指针事件驱动（GestureDetector 的 onHorizontalDragEnd
+  /// 在 PointerCancel 时也会触发，无法区分），因此只在最后一根手指离开时
+  /// 走一次结束逻辑：
+  /// - 拖动过程中发起拖动的手指先抬起、另一根手指仍按着时不结束（拖动
+  ///   识别器会把跟踪对象转给剩余手指），避免拖动状态与数值半途敲定；
+  /// - 本次交互中出现过 PointerCancel 时按取消结束，不提交数值。
+  void _finishInteraction() {
+    _setPressed(false);
+    final cancelled = _interactionCancelled;
+    _interactionCancelled = false;
+    if (cancelled) {
+      _handleDragCancel();
+      return;
+    }
+    _handleDragEnd();
   }
 
   String get _valueText {
@@ -229,24 +312,41 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final enabled = _enabled;
-    final activeTrackColor = enabled
-        ? scheme.primary
-        : scheme.onSurface.withValues(alpha: 0.38);
-    final inactiveTrackColor = enabled
-        ? scheme.secondaryContainer
-        : scheme.onSurface.withValues(alpha: 0.12);
-    final activeTickColor = enabled
-        ? scheme.secondaryContainer
-        : scheme.onSurface.withValues(alpha: 0.12);
-    final inactiveTickColor = enabled
-        ? scheme.primary
-        : scheme.onSurface.withValues(alpha: 0.38);
-    final thumbColor = enabled
-        ? scheme.primary
-        : Color.alphaBlend(
-            scheme.onSurface.withValues(alpha: 0.38),
-            scheme.surface,
-          );
+    // 配色解析统一带 enabled：不可用态一律走禁用分支（见
+    // [resolveReaderMenuSliderColor]），传入的菜单配色只在可用态生效。
+    final activeTrackColor = resolveReaderMenuSliderColor(
+      enabled: enabled,
+      provided: widget.activeTrackColor,
+      enabledColor: scheme.primary,
+      disabledColor: scheme.onSurface.withValues(alpha: 0.38),
+    );
+    final inactiveTrackColor = resolveReaderMenuSliderColor(
+      enabled: enabled,
+      provided: widget.inactiveTrackColor,
+      enabledColor: scheme.secondaryContainer,
+      disabledColor: scheme.onSurface.withValues(alpha: 0.12),
+    );
+    final activeTickColor = resolveReaderMenuSliderColor(
+      enabled: enabled,
+      provided: widget.activeTickColor,
+      enabledColor: scheme.secondaryContainer,
+      disabledColor: scheme.onSurface.withValues(alpha: 0.12),
+    );
+    final inactiveTickColor = resolveReaderMenuSliderColor(
+      enabled: enabled,
+      provided: widget.inactiveTickColor,
+      enabledColor: scheme.primary,
+      disabledColor: scheme.onSurface.withValues(alpha: 0.38),
+    );
+    final thumbColor = resolveReaderMenuSliderColor(
+      enabled: enabled,
+      provided: widget.thumbColor,
+      enabledColor: scheme.primary,
+      disabledColor: Color.alphaBlend(
+        scheme.onSurface.withValues(alpha: 0.38),
+        scheme.surface,
+      ),
+    );
 
     return SizedBox(
       height: 48,
@@ -268,9 +368,31 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
               onDecrease: enabled ? () => _handleSemanticAdjust(-1) : null,
               child: Listener(
                 behavior: HitTestBehavior.opaque,
-                onPointerDown: (_) => _setPressed(true),
-                onPointerUp: (_) => _setPressed(false),
-                onPointerCancel: (_) => _setPressed(false),
+                onPointerDown: (event) {
+                  // 记录所有按下的手指：拖动识别器会在主手指抬起后转跟踪
+                  // 另一根手指，必须等它们全部离开才结束本次交互
+                  if (_activePointers.isEmpty) {
+                    // 新的交互开始，清掉上一次残留的取消标记
+                    _interactionCancelled = false;
+                  }
+                  _activePointers.add(event.pointer);
+                  _setPressed(true);
+                },
+                onPointerUp: (event) {
+                  if (!_activePointers.remove(event.pointer)) return;
+                  if (_activePointers.isEmpty) {
+                    _finishInteraction();
+                  }
+                },
+                onPointerCancel: (event) {
+                  if (!_activePointers.remove(event.pointer)) return;
+                  // 本次交互已被系统取消：即便还有手指按着，最后一根离开
+                  // 时也按取消结束，不提交数值
+                  _interactionCancelled = true;
+                  if (_activePointers.isEmpty) {
+                    _finishInteraction();
+                  }
+                },
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   excludeFromSemantics: true,
@@ -280,8 +402,6 @@ class _ReaderMenuSliderState extends State<ReaderMenuSlider> {
                       _handleDragStart(details.localPosition, width),
                   onHorizontalDragUpdate: (details) =>
                       _handleDragUpdate(details.localPosition, width),
-                  onHorizontalDragEnd: (_) => _handleDragEnd(),
-                  onHorizontalDragCancel: _handleDragEnd,
                   child: CustomPaint(
                     key: const ValueKey('reader-menu-slider-paint'),
                     size: Size(width, 44),

@@ -110,14 +110,14 @@ void main() {
   }
 
   group('顶栏默认渲染', () {
-    testWidgets('在线书默认 = 离线缓存/刷新正文/换源/更多（顺序对齐参考版）', (tester) async {
+    testWidgets('在线书默认 = 离线缓存/刷新章节/换源/更多操作（顺序对齐参考版）', (tester) async {
       final container = makeContainer();
       await pumpMenu(tester, container, onlineBook);
 
       expect(topBarAction('download'), findsOneWidget);
       expect(topBarAction('refresh'), findsOneWidget);
       expect(topBarAction('change_source'), findsOneWidget);
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
       expect(topBarAction('catalog'), findsNothing, reason: '目录默认不上顶栏');
       expect(allTopBarActions(), findsNWidgets(3), reason: '三个动作 + 更多按钮');
 
@@ -140,7 +140,7 @@ void main() {
       expect(topBarAction('download'), findsNothing);
       expect(topBarAction('refresh'), findsNothing);
       expect(topBarAction('change_source'), findsNothing);
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
     });
 
     testWidgets('origin 为空按本地书处理（批37b P2-3）', (tester) async {
@@ -179,21 +179,21 @@ void main() {
       expect(topBarAction('change_source'), findsNothing);
       expect(topBarAction('download'), findsNothing);
 
-      await tester.tap(find.byTooltip('更多'));
+      await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
       expect(find.text('换源'), findsOneWidget, reason: '兜底入口');
-      expect(find.text('刷新正文'), findsOneWidget);
-      expect(find.text('下载（离线缓存）'), findsOneWidget);
+      expect(find.text('刷新章节'), findsOneWidget);
+      expect(find.text('离线缓存'), findsOneWidget);
       // 菜单里已有同义项不重复
       expect(find.text('查看目录'), findsOneWidget);
-      expect(find.text('界面设置'), findsOneWidget);
+      expect(find.byKey(const ValueKey('reader-menu-action-设置')), findsOneWidget);
     });
 
     testWidgets('默认在线书「更多」不含底部动作行常驻项（批37b P2-1）', (tester) async {
       final container = makeContainer();
       await pumpMenu(tester, container, onlineBook);
 
-      await tester.tap(find.byTooltip('更多'));
+      await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
 
       final menuItem = find.byWidgetPredicate((w) => w is PopupMenuItem);
@@ -230,7 +230,7 @@ void main() {
       await pumpMenu(tester, container, onlineBook);
 
       expect(allTopBarActions(), findsNWidgets(5), reason: '最多 5 个动作 + 更多');
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
       // 池顺序前五：缓存/刷新/换源/目录/搜索
       expect(topBarAction('download'), findsOneWidget);
       expect(topBarAction('search'), findsOneWidget);

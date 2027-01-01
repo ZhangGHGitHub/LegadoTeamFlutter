@@ -530,32 +530,48 @@ void main() {
       speed: 10,
       surfaceSize: const Size(360, 640),
     );
-    // 面板全宽贴底；卡片 x=16..344 y=484..540
+    // 参考版 3.26.34 默认浮动面板：x=16..344，y=380..624（高 244dp）
+    final panelRect = tester.getRect(
+      find.byKey(const ValueKey('reader-bottom-panel-surface')),
+    );
+    expect(panelRect.left, 16);
+    expect(panelRect.right, 344);
+    expect(panelRect.top, 380);
+    expect(panelRect.bottom, 624);
+    // 卡片 x=32..328 y=476..532
     final cardRect = tester.getRect(
       find.byKey(const ValueKey('reader-auto-read-card')),
     );
-    expect(cardRect.left, 16);
-    expect(cardRect.right, 344);
-    expect(cardRect.top, 484);
-    expect(cardRect.bottom, 540);
-    // 返回触控容器 x=8..56，标题从 x=60 起
+    expect(cardRect.left, 32);
+    expect(cardRect.right, 328);
+    expect(cardRect.top, 476);
+    expect(cardRect.bottom, 532);
+    // 返回触控容器 x=24..72，标题从 x=76 起
     final backRect = tester.getRect(
       find.byKey(const ValueKey('reader-auto-read-back')),
     );
-    expect(backRect.left, 8);
-    expect(backRect.right, 56);
+    expect(backRect.left, 24);
+    expect(backRect.right, 72);
     final titleRect = tester.getRect(find.text('自动翻页速度').first);
-    expect(titleRect.left, 60);
-    // 底部三按钮 y=556..604，标签 y=608..624（底部留白 16dp）
-    for (final id in ['catalog', 'stop', 'settings']) {
-      final rect = tester.getRect(find.byKey(ValueKey('reader-auto-read-$id')));
-      expect(rect.top, 556, reason: '$id 顶部 556');
-      expect(rect.bottom, 604, reason: '$id 触控 48dp 到 604');
+    expect(titleRect.left, 76);
+    // 底部三按钮触控 48dp（y=544..592，图标中心 568 对齐参考版）
+    // 水平中心对齐参考版 x=96 / 180 / 264（间距 84）
+    for (final entry in const {
+      'catalog': 96.0,
+      'stop': 180.0,
+      'settings': 264.0,
+    }.entries) {
+      final rect = tester.getRect(
+        find.byKey(ValueKey('reader-auto-read-${entry.key}')),
+      );
+      expect(rect.top, 544, reason: '${entry.key} 顶部 544');
+      expect(rect.bottom, 592, reason: '${entry.key} 触控 48dp 到 592');
       expect(rect.width, 48);
+      expect(rect.center.dx, closeTo(entry.value, 0.01), reason: '${entry.key} 中心 x');
     }
   });
 
-  testWidgets('360×640 展开后：卡片 424..540、滑条语义 324×44 覆盖整轨道', (tester) async {
+  testWidgets('360×640 展开后：卡片 416..532、滑条语义 292×44 覆盖整轨道', (tester) async {
     final semantics = tester.ensureSemantics();
     await pumpAutoReadPage(
       tester,
@@ -568,15 +584,15 @@ void main() {
     final cardRect = tester.getRect(
       find.byKey(const ValueKey('reader-auto-read-card')),
     );
-    expect(cardRect.top, 424);
-    expect(cardRect.bottom, 540);
+    expect(cardRect.top, 416);
+    expect(cardRect.bottom, 532);
     final sliderRect = tester.getRect(
       find.byKey(const ValueKey('reader-auto-read-slider')),
     );
-    expect(sliderRect.left, 18);
-    expect(sliderRect.right, 342);
-    expect(sliderRect.top, 480);
-    expect(sliderRect.bottom, 528);
+    expect(sliderRect.left, 34);
+    expect(sliderRect.right, 326);
+    expect(sliderRect.top, 472);
+    expect(sliderRect.bottom, 520);
 
     final slider = tester.widget<ReaderMenuSlider>(
       find.byKey(const ValueKey('reader-auto-read-slider')),
@@ -594,7 +610,7 @@ void main() {
         matching: find.bySemanticsLabel(RegExp('自动翻页速度')),
       ),
     );
-    expect(sliderSemantics.rect.size, const Size(324, 44));
+    expect(sliderSemantics.rect.size, const Size(292, 44));
     semantics.dispose();
   });
 

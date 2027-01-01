@@ -927,6 +927,17 @@ class AppStrings {
   static String get flipModeLabel => _get('翻页模式', 'Flip Mode');
   static String get previousChapter => _get('上一章', 'Previous');
   static String get nextChapter => _get('下一章', 'Next');
+  static String get readProgressLabel => _get('进度', 'Progress');
+  static String progressA11yPage(int current, int total) =>
+      _locale == 'zh' ? '第 $current 页，共 $total 页' : 'Page $current of $total';
+  static String progressA11yChapter(int current, int total) => _locale == 'zh'
+      ? '第 $current 章，共 $total 章'
+      : 'Chapter $current of $total';
+  static String get refreshChapterLabel => _get('刷新章节', 'Refresh chapter');
+  static String get openByBrowser =>
+      _get('已切换为浏览器打开', 'Switched to browser opening');
+  static String get openByWebview =>
+      _get('已切换为WebView打开', 'Switched to WebView opening');
   static String get noChapters => _get('暂无章节', 'No chapters');
 
   // 阅读器（阶段 1 抽取：reader_screen / reader_config_panel / reader_menu_system_panel）
@@ -1026,7 +1037,7 @@ class AppStrings {
   static String get iconStyleOutline => _get('描边', 'Outline');
   static String get titleModeTopBar => _get('顶栏显示', 'Show in top bar');
   static String get titleModeNewLine => _get('另起一行', 'New line');
-  static String get titleModeChapterOnly => _get('仅章节', 'Chapter only');
+  static String get titleModeTitleOnly => _get('仅显示标题', 'Title only');
   static String get titleModeHidden => _get('不显示', 'Hidden');
   static String get globalSection => _get('全局', 'Global');
   static String get bottomBarLayout => _get('底栏布局', 'Bottom bar layout');
@@ -2243,6 +2254,8 @@ class AppStrings {
   static String get nightModeLabel => _get('夜间模式', 'Night mode');
   static String get disableAutoBrightness => _get('关闭自动亮度', 'Turn off auto brightness');
   static String get autoBrightness => _get('自动亮度', 'Auto brightness');
+  static String get autoBrightnessOff =>
+      _get('自动亮度已关闭', 'Auto brightness off');
   static String get searchContent => _get('全文搜索', 'Search content');
   static String get setCharset => _get('设置编码', 'Text encoding');
   static String get charsetHint => _get('如 UTF-8 / GBK', 'e.g. UTF-8 / GBK');
@@ -2371,8 +2384,6 @@ class AppStrings {
   static String get scopeOnlineOnly => _get('仅在线书', 'Online books only');
   static String get scopeLocalOnly => _get('仅本地书', 'Local books only');
   static String get scopeLocalTxtOnly => _get('仅本地 TXT', 'Local TXT only');
-  static String get downloadOffline => _get('下载（离线缓存）', 'Download (offline cache)');
-  static String get refreshContent => _get('刷新正文', 'Refresh content');
   static String get interfaceSettings => _get('界面设置', 'Interface settings');
   static String get addBookmark => _get('添加书签', 'Add bookmark');
   static String get highlightRulesMenu => _get('高亮规则', 'Highlight rules');
@@ -2441,7 +2452,6 @@ class AppStrings {
   static String get contentReversed => _get('内容已反转', 'Content reversed');
   static String get reverseContentSaveFailed => _get('反转内容保存失败', 'Failed to save the reversed content');
   static String get progressUploaded => _get('进度上传成功', 'Progress uploaded');
-  static String get exitReading => _get('退出阅读', 'Exit reading');
   static String get reSegmentOff => _get('已关闭重新分段', 'Re-segmenting turned off');
   static String get reSegmentOn => _get('已开启重新分段', 'Re-segmenting turned on');
   static String get simulatedReadingOn => _get('已开启模拟追读', 'Simulated reading turned on');
@@ -4676,6 +4686,18 @@ class AppStrings {
       _get('进度条行为', 'Progress bar behavior');
   static String get progressBarPage => _get('调章内页', 'Adjust page in chapter');
   static String get progressBarChapter => _get('调章节', 'Adjust chapter');
+  static String get readSliderModeLabel =>
+      _get('滑动条显示样式', 'Slider display style');
+  static String get sliderModeAlways => _get('常驻', 'Always');
+  static String get sliderModeHidden => _get('不显示', 'Hidden');
+  static String get showFloatingIcons =>
+      _get('显示浮动图标', 'Show floating icons');
+  static String get floatingIconsPosition =>
+      _get('浮动图标位置', 'Floating icon position');
+  static String get positionTopStart => _get('左上', 'Top start');
+  static String get positionTopEnd => _get('右上', 'Top end');
+  static String get positionBottomStart => _get('左下', 'Bottom start');
+  static String get positionBottomEnd => _get('右下', 'Bottom end');
   static String get autoChangeSourceLabel => _get('自动换源', 'Auto change source');
   static String get autoChangeSourceHint => _get(
       '章节加载失败时自动切换书源',

@@ -30,6 +30,7 @@ import 'package:flutter_legado/src/screens/reader_config_panel.dart'
     show readerAdvConfigProvider;
 import 'package:flutter_legado/src/screens/reader_screen.dart';
 import 'package:flutter_legado/src/services/platform_bridge_service.dart';
+import 'package:flutter_legado/src/widgets/reader/reader_menu_slider.dart';
 
 import '../mocks/mocks.dart';
 
@@ -164,8 +165,9 @@ void main() {
 
       expect(find.byIcon(Icons.brightness_auto_outlined), findsOneWidget,
           reason: '亮度横条挂进菜单底部面板（ReaderBottomBar 已废，生产唯一路径）');
-      // 亮度滑条 + 章节进度滑条
-      expect(find.byType(Slider), findsNWidgets(2));
+      // 亮度滑条 + 章节进度滑条（均使用共用 ReaderMenuSlider）
+      expect(find.byType(ReaderMenuSlider), findsNWidgets(2));
+      expect(find.byType(Slider), findsNothing);
     });
 
     testWidgets("模式 '0'：菜单面板无亮度横条（仅进度滑条）", (tester) async {
@@ -174,7 +176,8 @@ void main() {
       await openMenu(tester);
 
       expect(find.byIcon(Icons.brightness_auto_outlined), findsNothing);
-      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byType(ReaderMenuSlider), findsOneWidget);
+      expect(find.byType(Slider), findsNothing);
     });
 
     testWidgets("模式 '2'：菜单面板渲染竖条而非横条", (tester) async {
@@ -190,8 +193,9 @@ void main() {
       // 竖条自动亮度钮；无横向亮度行
       expect(find.byTooltip('自动亮度'), findsOneWidget);
       expect(find.byType(RotatedBox), findsOneWidget);
-      // 滑条 = 章节进度 1 条 + 竖条内亮度 1 条（无横条行）
-      expect(find.byType(Slider), findsNWidgets(2));
+      // 滑条 = 章节进度 1 条（ReaderMenuSlider）+ 竖条内亮度 1 条（Slider）
+      expect(find.byType(ReaderMenuSlider), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
     });
   });
 

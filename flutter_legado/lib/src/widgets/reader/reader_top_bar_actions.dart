@@ -139,14 +139,14 @@ List<ReaderTopBarActionDef> get readerTopBarActionPool => [
   ReaderTopBarActionDef(
     id: 'download',
     icon: Symbols.download_rounded,
-    label: AppStrings.downloadOffline,
+    label: AppStrings.offlineCache,
     scope: ReaderBookScope.online,
     longPress: ReaderTopBarLongPress.cacheManage,
   ),
   ReaderTopBarActionDef(
     id: 'refresh',
     icon: Symbols.refresh_rounded,
-    label: AppStrings.refreshContent,
+    label: AppStrings.refreshChapterLabel,
     scope: ReaderBookScope.online,
   ),
   ReaderTopBarActionDef(
@@ -191,8 +191,8 @@ List<ReaderTopBarActionDef> get readerTopBarActionPool => [
   ),
   ReaderTopBarActionDef(
     id: 'setting',
-    icon: Symbols.settings_rounded,
-    label: AppStrings.interfaceSettings,
+    icon: Symbols.settings,
+    label: AppStrings.settings,
   ),
   ReaderTopBarActionDef(
     id: 'addBookmark',
@@ -221,8 +221,8 @@ List<ReaderTopBarActionDef> get readerTopBarActionPool => [
   ),
   ReaderTopBarActionDef(
     id: kReaderMoreActionsId,
-    icon: Symbols.more_vert_rounded,
-    label: AppStrings.moreActions,
+    icon: Symbols.more_vert,
+    label: AppStrings.moreOptions,
   ),
 ];
 

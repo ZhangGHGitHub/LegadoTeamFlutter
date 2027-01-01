@@ -126,7 +126,8 @@ void main() {
     await assertClosed();
 
     await openMenu();
-    await tester.tapAt(Offset(topBar.center.dx, topBar.bottom - 6));
+    // 顶栏左侧留白（章节行 48dp 点击盒覆盖中间区域，改用左边距空白）
+    await tester.tapAt(Offset(topBar.left + 4, topBar.bottom - 6));
     await assertClosed();
 
     // 收起后九宫格仍正常

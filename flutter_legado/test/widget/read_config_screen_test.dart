@@ -74,6 +74,8 @@ void main() {
       );
       expect(find.text('平板/横屏双页'), findsOneWidget);
       expect(find.text('进度条行为'), findsOneWidget);
+      // 屏幕组 +1：滑动条显示样式（默认 '0'=常驻）
+      expect(find.text('滑动条显示样式'), findsOneWidget);
 
       // 页面控制组 14 行（随滚动分批可见；[批1b-2a] +按键长按翻页；
       // [批1b-2b] +点击图片方式）
@@ -146,7 +148,8 @@ void main() {
           .toList();
       // [批1b-1] 屏幕组下拉 +2（保持亮屏 / 亮度条模式）
       // [批1b-2b] 页面控制组 +1（点击图片方式）
-      expect(dropdowns, hasLength(6));
+      // 屏幕组再 +1（滑动条显示样式，默认 '0'=常驻）
+      expect(dropdowns, hasLength(7));
       final orientationRow = dropdowns.firstWhere((d) => d.title == '屏幕方向');
       expect(orientationRow.value, expected.screenOrientation, reason: '默认 0');
       final keepLightRow = dropdowns.firstWhere((d) => d.title == '保持亮屏');
@@ -164,6 +167,18 @@ void main() {
         progressRow.value,
         expected.progressBarBehavior,
         reason: "默认 'page'",
+      );
+      final sliderModeRow = dropdowns.firstWhere((d) => d.title == '滑动条显示样式');
+      expect(
+        sliderModeRow.value,
+        expected.readSliderMode,
+        reason: "默认 '0'=常驻（参考版 readSliderMode）",
+      );
+      expect(sliderModeRow.value, '0', reason: "空存储下必须回落 '0'");
+      expect(
+        sliderModeRow.options.keys,
+        ['0', '1'],
+        reason: "两档对齐参考版 readSliderMode arrays（0=常驻/1=不显示）",
       );
       final clickImgRow = dropdowns.firstWhere((d) => d.title == '点击图片方式');
       expect(

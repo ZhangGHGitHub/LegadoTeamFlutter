@@ -6,7 +6,10 @@
 // 3. 语义节点覆盖整个轨道区域（宽 = 组件宽，高 44dp），slider 标记 +
 //    label/value 与参考版 AppSlider 读法一致；
 // 4. 禁用态（enabled=false 或 onChanged=null）不响应交互；
-// 5. 按压态滑块宽度由 4dp 变 2dp（观察 painter interacting）。
+// 5. 按压态滑块宽度由 4dp 变 2dp（观察 painter interacting）；
+// 6. 取色：不可用态一律走禁用分支，传入的菜单配色不生效；
+// 7. 多指操作：发起拖动的手指先抬起不结束拖动，最后一根手指离开才提交；
+//    交互中出现指针取消时按取消结束；非拖动状态忽略数值变化。
 library;
 
 import 'dart:ui' as ui;
@@ -72,7 +75,9 @@ class _SliderHarness extends StatefulWidget {
   final bool enabled;
   final bool passNullCallback;
   final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
+  final VoidCallback? onChangeCancel;
 
   const _SliderHarness({
     this.initialValue = 50,
@@ -82,7 +87,9 @@ class _SliderHarness extends StatefulWidget {
     this.enabled = true,
     this.passNullCallback = false,
     this.onChanged,
+    this.onChangeStart,
     this.onChangeEnd,
+    this.onChangeCancel,
   });
 
   @override
@@ -121,7 +128,9 @@ class _SliderHarnessState extends State<_SliderHarness> {
                     setState(() => _value = v);
                     widget.onChanged?.call(v);
                   },
+            onChangeStart: widget.onChangeStart,
             onChangeEnd: widget.onChangeEnd,
+            onChangeCancel: widget.onChangeCancel,
           ),
         ),
       ),
@@ -437,5 +446,323 @@ void main() {
     final maxCanvas = _RecordingCanvas();
     _painter(value: 100).paint(maxCanvas, const Size(304, 44));
     expect(maxCanvas.circles, isEmpty, reason: '连续值最大值时无未选轨道，不绘制右端圆点');
+  });
+
+  testWidgets('颜色：已选轨道/滑块用主题 primary，未选轨道用 secondaryContainer', (
+    tester,
+  ) async {
+    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(colorScheme: scheme),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 300,
+              child: ReaderMenuSlider(
+                value: 40,
+                min: 0,
+                max: 100,
+                semanticLabel: '进度',
+                onChanged: (_) {},
+                onChangeEnd: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final paint = tester.widget<CustomPaint>(
+      find.byKey(const ValueKey('reader-menu-slider-paint')),
+    );
+    final painter = paint.painter! as ReaderMenuSliderPainter;
+    expect(painter.enabled, isTrue);
+    expect(painter.activeTrackColor, scheme.primary);
+    expect(painter.thumbColor, scheme.primary);
+    expect(painter.inactiveTrackColor, scheme.secondaryContainer);
+  });
+
+  testWidgets('未传 onChangeCancel：指针取消后仍按拖动结束提交最后值（保持旧行为）', (
+    tester,
+  ) async {
+    final ends = <double>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 300,
+              child: _SliderHarness(
+                initialValue: 50,
+                onChanged: (_) {},
+                onChangeEnd: ends.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final rect = tester.getRect(
+      find.byKey(const ValueKey('test-slider')),
+    );
+    final gesture = await tester.startGesture(rect.center);
+    await tester.pump();
+    await gesture.moveTo(Offset(rect.center.dx + 60, rect.center.dy));
+    await tester.pump();
+    expect(ends, isEmpty);
+    await gesture.cancel();
+    await tester.pump();
+    expect(
+      ends,
+      hasLength(1),
+      reason: '未提供 onChangeCancel 时指针取消等同于拖动结束',
+    );
+  });
+
+  test('取色：enabled=false 一律走禁用分支，传入的菜单配色不生效', () {
+    const provided = Color(0xFF00AA00);
+    const enabledColor = Color(0xFF111111);
+    const disabledColor = Color(0x61FFFFFF);
+
+    // 不可用 + 传入菜单配色：禁用分支不被绕过（自动亮度开启的亮度条 /
+    // 单章书籍的进度条不能画成可操作的样子）
+    expect(
+      resolveReaderMenuSliderColor(
+        enabled: false,
+        provided: provided,
+        enabledColor: enabledColor,
+        disabledColor: disabledColor,
+      ),
+      disabledColor,
+    );
+    // 不可用 + 未传配色
+    expect(
+      resolveReaderMenuSliderColor(
+        enabled: false,
+        provided: null,
+        enabledColor: enabledColor,
+        disabledColor: disabledColor,
+      ),
+      disabledColor,
+    );
+    // 可用 + 传入菜单配色
+    expect(
+      resolveReaderMenuSliderColor(
+        enabled: true,
+        provided: provided,
+        enabledColor: enabledColor,
+        disabledColor: disabledColor,
+      ),
+      provided,
+    );
+    // 可用 + 未传配色 → 主题色
+    expect(
+      resolveReaderMenuSliderColor(
+        enabled: true,
+        provided: null,
+        enabledColor: enabledColor,
+        disabledColor: disabledColor,
+      ),
+      enabledColor,
+    );
+  });
+
+  testWidgets('禁用态的滑条传入菜单配色：绘制仍取禁用色（非强调色）', (tester) async {
+    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4));
+    const accent = Color(0xFF00AA00);
+    Future<ReaderMenuSliderPainter> pump({required bool enabled}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(colorScheme: scheme),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                child: ReaderMenuSlider(
+                  value: 40,
+                  min: 0,
+                  max: 100,
+                  enabled: enabled,
+                  semanticLabel: '进度',
+                  activeTrackColor: accent.withValues(alpha: 0.25),
+                  inactiveTrackColor: accent.withValues(alpha: 0.12),
+                  activeTickColor: Colors.transparent,
+                  inactiveTickColor: accent.withValues(alpha: 0.35),
+                  thumbColor: accent,
+                  onChanged: enabled ? (_) {} : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final paint = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('reader-menu-slider-paint')),
+      );
+      return paint.painter! as ReaderMenuSliderPainter;
+    }
+
+    final enabledPainter = await pump(enabled: true);
+    expect(enabledPainter.enabled, isTrue);
+    expect(enabledPainter.thumbColor, accent);
+    expect(
+      enabledPainter.activeTrackColor,
+      accent.withValues(alpha: 0.25),
+      reason: '可用态使用菜单配色',
+    );
+
+    final disabledPainter = await pump(enabled: false);
+    expect(disabledPainter.enabled, isFalse);
+    expect(
+      disabledPainter.thumbColor,
+      Color.alphaBlend(scheme.onSurface.withValues(alpha: 0.38), scheme.surface),
+      reason: '不可用态滑块取禁用色，而不是菜单强调色',
+    );
+    expect(
+      disabledPainter.activeTrackColor,
+      scheme.onSurface.withValues(alpha: 0.38),
+      reason: '不可用态已选轨道取禁用色',
+    );
+    expect(
+      disabledPainter.inactiveTrackColor,
+      scheme.onSurface.withValues(alpha: 0.12),
+      reason: '不可用态未选轨道取禁用色',
+    );
+    expect(
+      disabledPainter.inactiveTickColor,
+      scheme.onSurface.withValues(alpha: 0.38),
+    );
+  });
+
+  testWidgets('多指：发起拖动的手指先抬起，另一根仍按着不结束拖动，最后一根抬起才提交', (
+    tester,
+  ) async {
+    final changes = <double>[];
+    final ends = <double>[];
+    final starts = <double>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _SliderHarness(
+          initialValue: 50,
+          onChanged: changes.add,
+          onChangeStart: starts.add,
+          onChangeEnd: ends.add,
+        ),
+      ),
+    );
+    await tester.pump();
+    final rect = tester.getRect(find.byKey(const ValueKey('test-slider')));
+
+    // 第一根手指发起拖动
+    final first = await tester.startGesture(
+      Offset(rect.left + 40, rect.center.dy),
+    );
+    await tester.pump();
+    await first.moveTo(Offset(rect.left + 120, rect.center.dy));
+    await tester.pump();
+    expect(changes, isNotEmpty);
+    expect(ends, isEmpty);
+    expect(starts, hasLength(1), reason: '拖动只开始一次');
+
+    // 第二根手指按下（未移动，不改变数值）
+    final second = await tester.startGesture(
+      Offset(rect.left + 200, rect.center.dy),
+    );
+    await tester.pump();
+
+    // 发起拖动的手指先抬起：另一根还按着，本次拖动不结束
+    await first.up();
+    await tester.pump();
+    expect(
+      ends,
+      isEmpty,
+      reason: '发起拖动的手指抬起时仍有手指按着，不得提交/结束拖动',
+    );
+
+    // 最后一根手指抬起：恰好提交一次
+    await second.up();
+    await tester.pump();
+    expect(ends, hasLength(1), reason: '所有手指离开后才结束拖动并提交一次');
+    expect(ends.single, changes.last);
+    expect(
+      starts,
+      hasLength(1),
+      reason: '另一根手指接续拖动不重复触发 onChangeStart',
+    );
+  });
+
+  testWidgets('多指：本次交互中出现指针取消，最后一根手指抬起按取消结束（不提交）', (
+    tester,
+  ) async {
+    final changes = <double>[];
+    final ends = <double>[];
+    var cancels = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _SliderHarness(
+          initialValue: 50,
+          onChanged: changes.add,
+          onChangeEnd: ends.add,
+          onChangeCancel: () => cancels++,
+        ),
+      ),
+    );
+    await tester.pump();
+    final rect = tester.getRect(find.byKey(const ValueKey('test-slider')));
+
+    final first = await tester.startGesture(
+      Offset(rect.left + 40, rect.center.dy),
+    );
+    await tester.pump();
+    await first.moveTo(Offset(rect.left + 120, rect.center.dy));
+    await tester.pump();
+    final second = await tester.startGesture(
+      Offset(rect.left + 200, rect.center.dy),
+    );
+    await tester.pump();
+
+    // 第一根手指被系统取消，第二根仍按着：本次交互已有取消
+    await first.cancel();
+    await tester.pump();
+    expect(cancels, 0, reason: '还有手指按着时不提前结束');
+
+    await second.up();
+    await tester.pump();
+    expect(ends, isEmpty, reason: '已被取消的交互不得提交数值');
+    expect(cancels, 1, reason: '最后一根手指离开时按取消结束');
+  });
+
+  testWidgets('拖动已取消后再移动同一手势：不产生新的数值变化与提交', (tester) async {
+    final changes = <double>[];
+    final ends = <double>[];
+    var cancels = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _SliderHarness(
+          initialValue: 50,
+          onChanged: changes.add,
+          onChangeEnd: ends.add,
+          onChangeCancel: () => cancels++,
+        ),
+      ),
+    );
+    await tester.pump();
+    final rect = tester.getRect(find.byKey(const ValueKey('test-slider')));
+    final gesture = await tester.startGesture(
+      Offset(rect.left + 40, rect.center.dy),
+    );
+    await tester.pump();
+    await gesture.moveTo(Offset(rect.left + 120, rect.center.dy));
+    await tester.pump();
+    await gesture.cancel();
+    await tester.pump();
+    expect(cancels, 1);
+    final changesAfterCancel = changes.length;
+
+    // 手势结束后的移动（悬停）不应再改变数值
+    await gesture.moveTo(Offset(rect.left + 240, rect.center.dy));
+    await tester.pump();
+    expect(changes.length, changesAfterCancel, reason: '非拖动状态忽略数值变化');
+    expect(ends, isEmpty);
   });
 }

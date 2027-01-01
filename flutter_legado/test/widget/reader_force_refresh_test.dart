@@ -212,7 +212,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 当前章 = 第二章（index 1，来自 testBook.durChapterIndex）
-      await tester.tap(find.byTooltip('刷新正文'));
+      await tester.tap(find.byTooltip('刷新章节'));
       await tester.pumpAndSettle();
 
       // 强制拉取路径：[STAGE3-C2B] 先失效当前章缓存行（index=1，
@@ -513,11 +513,11 @@ void main() {
       // [P2-27 | 2026-09-28] 下载入口 tooltip 由「缓存当前章」改为
       // 「下载（离线缓存）」（弹范围对话框，对齐原版 menu_download）
       expect(find.byTooltip('换源'), findsNothing);
-      expect(find.byTooltip('刷新正文'), findsNothing);
-      expect(find.byTooltip('下载（离线缓存）'), findsNothing);
+      expect(find.byTooltip('刷新章节'), findsNothing);
+      expect(find.byTooltip('离线缓存'), findsNothing);
       // 面板仍完整渲染（退出/更多/快捷钮保留，非整体隐藏）
-      expect(find.byTooltip('退出阅读'), findsOneWidget);
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('返回'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
       // [批3a] 顶栏中部快捷钮已移除，全文搜索由底栏图标网格承载
       expect(find.byTooltip('全文搜索'), findsOneWidget);
       expect(find.byTooltip('搜索'), findsNothing);
@@ -640,7 +640,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('刷新正文'));
+      await tester.tap(find.byTooltip('刷新章节'));
       await tester.pump(); // 进行中条开始入场
       // 慢路径推进（1s 粒度，对齐真机 16ms 帧节奏：自动消失后的队列
       // 移除帧先于慢 mock 完成时刻落地；粗粒度 pump 会测不出竞态）：

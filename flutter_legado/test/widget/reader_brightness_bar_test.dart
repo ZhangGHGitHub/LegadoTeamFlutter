@@ -225,6 +225,25 @@ void main() {
       expect(positioned.left, isNull);
     });
 
+    testWidgets('自动亮度关闭时「跟随系统」按钮无障碍描述反映实际状态', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final container = newContainer();
+      // 横条模式（关闭自动亮度）
+      await tester.pumpWidget(menuPanelHarness(container, mode: '1', pos: '1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.bySemanticsLabel('自动亮度已关闭'), findsOneWidget);
+      expect(find.byTooltip('自动亮度'), findsOneWidget);
+
+      // 竖条模式（关闭自动亮度）
+      await tester.pumpWidget(menuPanelHarness(container, mode: '2', pos: '1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.bySemanticsLabel('自动亮度已关闭'), findsOneWidget);
+      expect(find.byTooltip('自动亮度'), findsOneWidget);
+      semantics.dispose();
+    });
+
     testWidgets('配置往返：模型字段随 provider 推送驱动位置切换', (tester) async {
       final container = newContainer();
       // 先右侧

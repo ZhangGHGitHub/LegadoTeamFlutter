@@ -14,6 +14,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_legado/src/constants/pref_keys.dart';
+import 'package:flutter_legado/src/l10n/app_strings.dart';
 import 'package:flutter_legado/src/models/models.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/providers/reader/reader_menu_style_notifier.dart';
@@ -21,6 +22,7 @@ import 'package:flutter_legado/src/providers/reader/reader_notifier.dart';
 import 'package:flutter_legado/src/routes.dart';
 import 'package:flutter_legado/src/theme/theme_engine_parameterized.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_menu_panel.dart';
+import 'package:flutter_legado/src/widgets/reader/reader_menu_slider.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_top_bar_actions.dart';
 
 import '../mocks/mocks.dart';
@@ -48,6 +50,11 @@ void main() {
     url: 'https://book.com/c1',
     title: '第一章',
     index: 0,
+  );
+  const chapter2 = BookChapter(
+    url: 'https://book.com/c2',
+    title: '第二章',
+    index: 1,
   );
 
   ProviderContainer makeContainer() {
@@ -115,8 +122,8 @@ void main() {
     ),
   );
 
-  void stubOpenBook() {
-    when(() => mockApi.getChapters(any())).thenAnswer((_) async => [chapter]);
+  void stubOpenBook({List<BookChapter> chapters = const [chapter]}) {
+    when(() => mockApi.getChapters(any())).thenAnswer((_) async => chapters);
     when(
       () => mockApi.getChapterContentFull(any(), any()),
     ).thenAnswer((_) async => '正文内容');
@@ -132,6 +139,7 @@ void main() {
   Future<ProviderContainer> pumpMenu(
     WidgetTester tester, {
     Book? currentBook,
+    List<BookChapter> chapters = const [chapter],
     EdgeInsets padding = EdgeInsets.zero,
     EdgeInsets viewPadding = EdgeInsets.zero,
     TextScaler? textScaler,
@@ -143,7 +151,7 @@ void main() {
     GlobalKey? repaintKey,
   }) async {
     final container = makeContainer();
-    if (currentBook != null) stubOpenBook();
+    if (currentBook != null) stubOpenBook(chapters: chapters);
     await tester.pumpWidget(
       wrapMenu(
         container,
@@ -207,7 +215,7 @@ void main() {
         find.byKey(const ValueKey('reader-topbar-action-change_source')),
         findsOneWidget,
       );
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
     });
 
     testWidgets('itemsPerRow=3 / rowCount=2：两行布局，行距 12dp', (tester) async {
@@ -228,8 +236,8 @@ void main() {
       expect(aloud.dy, setting.dy);
       expect(
         aloud.dy - search.dy,
-        closeTo(52, 0.01),
-        reason: '40dp 按钮 + 12dp 行距',
+        closeTo(60, 0.01),
+        reason: '默认仅图标：48dp 点击盒 + 12dp 行距',
       );
       expect(search.dx < autoPage.dx && autoPage.dx < catalog.dx, isTrue);
     });
@@ -280,9 +288,10 @@ void main() {
       }
     });
 
-    testWidgets('showIconText 开关：文字在图标下渲染', (tester) async {
+    testWidgets('showIconText 开关：默认隐藏，开启后显示', (tester) async {
       await pumpMenu(tester, currentBook: book);
-      expect(find.text('全文搜索'), findsNothing, reason: '默认不显示文字');
+      expect(find.text('全文搜索'), findsNothing, reason: '参考版 3.26.34 默认仅图标');
+      expect(find.text('自动翻页'), findsNothing);
 
       SharedPreferences.setMockInitialValues({
         PrefKeys.readMenuIconShowText: true,
@@ -379,7 +388,7 @@ void main() {
       }
     });
 
-    testWidgets('自动翻页运行中：pause 图标 + secondaryContainer 选中态', (tester) async {
+    testWidgets('自动翻页运行中：保持 play_arrow 图标 + secondaryContainer 选中态', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefKeys.readBarStyle: 0,
       });
@@ -389,7 +398,7 @@ void main() {
       expect(
         find.descendant(
           of: action('自动翻页'),
-          matching: find.byIcon(Symbols.pause_rounded),
+          matching: find.byIcon(Symbols.play_arrow),
         ),
         findsOneWidget,
       );
@@ -408,6 +417,7 @@ void main() {
   group('底栏浮动形态与圆角', () {
     testWidgets('floating=true：左右/底部 16dp，四角圆角', (tester) async {
       SharedPreferences.setMockInitialValues({
+        PrefKeys.readMenuFloatingBottomBar: true,
         PrefKeys.readMenuBottomCornerRadius: 12,
       });
       await pumpMenu(tester, currentBook: book);
@@ -457,6 +467,9 @@ void main() {
     });
 
     testWidgets('浮动 + 底部导航栏 34：外边距=16+34，面板内不双计', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.readMenuFloatingBottomBar: true,
+      });
       const navBottom = 34.0;
       await pumpMenu(
         tester,
@@ -476,14 +489,17 @@ void main() {
       );
       expect(
         tester.getRect(action('设置')).bottom,
-        closeTo(surface.bottom - 16, 0.01),
-        reason: '面板内 SafeArea(bottom:false)，只保留网格 16dp 内边距',
+        closeTo(surface.bottom - 12, 0.01),
+        reason: '面板内 SafeArea(bottom:false)，只保留网格 12dp 内边距',
       );
     });
 
     testWidgets('父级已处理底部 inset：浮动面板只加 16dp（不叠导航栏）', (
       tester,
     ) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.readMenuFloatingBottomBar: true,
+      });
       const navBottom = 34.0;
       await pumpMenu(
         tester,
@@ -499,13 +515,16 @@ void main() {
       expect(surface.bottom, closeTo(screen.height - 16, 0.01));
       expect(
         tester.getRect(action('设置')).bottom,
-        closeTo(surface.bottom - 16, 0.01),
+        closeTo(surface.bottom - 12, 0.01),
       );
     });
 
     testWidgets('真实外层 Padding(bottom:34)+flag：只保留外层 34 与内 16', (
       tester,
     ) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.readMenuFloatingBottomBar: true,
+      });
       const navBottom = 34.0;
       await pumpMenu(
         tester,
@@ -526,7 +545,7 @@ void main() {
       );
       expect(
         tester.getRect(action('设置')).bottom,
-        closeTo(surface.bottom - 16, 0.01),
+        closeTo(surface.bottom - 12, 0.01),
       );
     });
 
@@ -545,7 +564,7 @@ void main() {
       final screen = tester.getSize(find.byType(Scaffold));
       expect(
         tester.getRect(action('设置')).bottom,
-        closeTo(screen.height - 16, 0.01),
+        closeTo(screen.height - 12, 0.01),
       );
     });
 
@@ -568,14 +587,15 @@ void main() {
       expect(surface.bottom, closeTo(screen.height, 0.01));
       expect(
         tester.getRect(action('设置')).bottom,
-        closeTo(screen.height - navBottom - 16, 0.01),
-        reason: 'SafeArea 导航栏 + 网格 16dp，各一次',
+        closeTo(screen.height - navBottom - 12, 0.01),
+        reason: 'SafeArea 导航栏 + 网格 12dp，各一次',
       );
     });
   });
 
   group('顶栏标题模式 / 胶囊 / 合并 / 图标样式', () {
     testWidgets('mode 0：书名在顶栏行内 + 章节行', (tester) async {
+      SharedPreferences.setMockInitialValues({PrefKeys.titleBarMode: '0'});
       await pumpMenu(tester, currentBook: book);
       expect(
         find.byKey(const ValueKey('reader-topbar-book-name')),
@@ -600,19 +620,22 @@ void main() {
       expect(find.text('第一章'), findsOneWidget);
     });
 
-    testWidgets('mode 2：无书名，仅章节行', (tester) async {
-      SharedPreferences.setMockInitialValues({PrefKeys.titleBarMode: '2'});
+    testWidgets('mode 2：仅显示书名（行内），无章节/来源行', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.titleBarMode: '2',
+        'title_bar_mode_migrated_v1': true,
+      });
       await pumpMenu(tester, currentBook: book);
       expect(
         find.byKey(const ValueKey('reader-topbar-book-name')),
-        findsNothing,
+        findsOneWidget,
       );
       expect(
         find.byKey(const ValueKey('reader-topbar-book-name-own-line')),
         findsNothing,
       );
-      expect(find.text('菜单测试书'), findsNothing);
-      expect(find.text('第一章'), findsOneWidget);
+      expect(find.text('菜单测试书'), findsOneWidget);
+      expect(find.text('第一章'), findsNothing);
     });
 
     testWidgets('mode 3：标题与章节块整体隐藏，动作照常', (tester) async {
@@ -736,7 +759,7 @@ void main() {
           expect(finder, findsOneWidget, reason: id);
           expect(finder.hitTestable(), findsOneWidget, reason: '$id 可点');
         }
-        expect(find.byTooltip('更多').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('更多操作').hitTestable(), findsOneWidget);
       });
     }
 
@@ -770,10 +793,10 @@ void main() {
       await pumpMenu(tester, currentBook: book);
 
       final scheme = Theme.of(
-        tester.element(topBarSurface('下载（离线缓存）')),
+        tester.element(topBarSurface('离线缓存')),
       ).colorScheme;
       final topDeco =
-          tester.widget<Container>(topBarSurface('下载（离线缓存）')).decoration
+          tester.widget<Container>(topBarSurface('离线缓存')).decoration
               as BoxDecoration;
       expect(topDeco.color, scheme.surfaceContainerLow);
 
@@ -814,12 +837,18 @@ void main() {
     testWidgets('readBarStyle=2 自定义：背景/文字/强调按配置解析', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefKeys.readBarStyle: 2,
+        PrefKeys.readMenuIconShowText: true,
         PrefKeys.readMenuColorMode: 1,
         PrefKeys.readMenuBgColor: 0xFF112233,
         PrefKeys.readMenuTextColor: 0xFFEEEEEE,
         PrefKeys.readMenuAccentColor: 0xFF00AA00,
       });
-      await pumpMenu(tester, currentBook: book);
+      // 两章：进度滑条可用，强调色才会作用到滑条绘制器上
+      await pumpMenu(
+        tester,
+        currentBook: book,
+        chapters: const [chapter, chapter2],
+      );
 
       final material = tester.widget<Material>(
         find.byKey(const ValueKey('reader-bottom-panel-surface')),
@@ -832,24 +861,62 @@ void main() {
         find
             .descendant(
               of: find.byKey(const ValueKey('reader-bottom-panel-surface')),
-              matching: find.textContaining('/'),
+              matching: find.text(AppStrings.searchContent),
             )
             .first,
       );
       expect(text.style?.color, const Color(0xFFEEEEEE));
 
-      final sliderTheme = tester.widget<SliderTheme>(
-        find
-            .descendant(
-              of: find.byKey(const ValueKey('reader-bottom-panel-surface')),
-              matching: find.byType(SliderTheme),
-            )
-            .first,
+      // 自定义强调色作用于进度滑条绘制器（可用态跟随菜单强调色）
+      final sliderPaint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byKey(const ValueKey('reader-progress-slider')),
+          matching: find.byType(CustomPaint),
+        ),
       );
-      expect(sliderTheme.data.thumbColor, const Color(0xFF00AA00));
+      final painter = sliderPaint.painter! as ReaderMenuSliderPainter;
+      expect(painter.enabled, isTrue, reason: '两章书籍进度滑条可用');
+      expect(painter.thumbColor, const Color(0xFF00AA00));
       expect(
-        sliderTheme.data.activeTrackColor,
+        painter.activeTrackColor,
         const Color(0xFF00AA00).withValues(alpha: 0.25),
+      );
+      expect(
+        painter.inactiveTrackColor,
+        const Color(0xFF00AA00).withValues(alpha: 0.12),
+      );
+    });
+
+    testWidgets('单章书籍进度滑条不可用：即便配了菜单强调色也取禁用色', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.readBarStyle: 2,
+        PrefKeys.readMenuColorMode: 1,
+        PrefKeys.readMenuAccentColor: 0xFF00AA00,
+      });
+      // 单章：seekMax=0 → 滑条不可用
+      await pumpMenu(tester, currentBook: book);
+      final sliderPaint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byKey(const ValueKey('reader-progress-slider')),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      final painter = sliderPaint.painter! as ReaderMenuSliderPainter;
+      final scheme = Theme.of(
+        tester.element(find.byKey(const ValueKey('reader-progress-slider'))),
+      ).colorScheme;
+      expect(painter.enabled, isFalse);
+      expect(
+        painter.thumbColor,
+        Color.alphaBlend(
+          scheme.onSurface.withValues(alpha: 0.38),
+          scheme.surface,
+        ),
+        reason: '不可用态不套用菜单强调色，避免看起来仍可操作',
+      );
+      expect(
+        painter.activeTrackColor,
+        scheme.onSurface.withValues(alpha: 0.38),
       );
     });
   });
@@ -1014,6 +1081,7 @@ void main() {
     testWidgets('底栏 LiquidGlass：模糊 + 高光描边 + 镜面渐变', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefKeys.readBarStyle: 0,
+        PrefKeys.readMenuFloatingBottomBar: true,
         PrefKeys.readMenuBottomBarBlurMode: 1,
         PrefKeys.readMenuBlurRadius: 8,
         PrefKeys.readMenuBlurAlpha: 60,
@@ -1165,7 +1233,7 @@ void main() {
         closeTo(0.18, 0.001),
       );
       final topDeco =
-          tester.widget<Container>(topBarSurface('下载（离线缓存）')).decoration
+          tester.widget<Container>(topBarSurface('离线缓存')).decoration
               as BoxDecoration;
       expect(((topDeco.border! as Border).top.color.a), closeTo(0.18, 0.001));
     });
@@ -1182,7 +1250,9 @@ void main() {
       await pumpMenu(tester, currentBook: book);
 
       expect(tester.takeException(), isNull);
-      final bookName = find.byKey(const ValueKey('reader-topbar-book-name'));
+      final bookName = find.byKey(
+        const ValueKey('reader-topbar-book-name-own-line'),
+      );
       expect(bookName, findsOneWidget);
       expect(tester.getSize(bookName).width, greaterThanOrEqualTo(100));
       for (final id in [
@@ -1198,13 +1268,13 @@ void main() {
           reason: '紧凑模式不渲染 $id',
         );
       }
-      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('更多'));
+      await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
       expect(find.text('换源'), findsOneWidget);
-      expect(find.text('刷新正文'), findsOneWidget);
-      expect(find.text('下载（离线缓存）'), findsOneWidget);
+      expect(find.text('刷新章节'), findsOneWidget);
+      expect(find.text('离线缓存'), findsOneWidget);
     });
   });
 }

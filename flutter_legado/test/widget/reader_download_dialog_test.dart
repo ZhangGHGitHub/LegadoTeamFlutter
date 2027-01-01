@@ -146,7 +146,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
 
       // 对话框弹出（标题 = 原版 offline_cache 文案）
@@ -180,7 +180,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
 
       // 起始 = 当前章（1-based = 1 + 1 = 2），结束 = 总章数 = 2
@@ -205,7 +205,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('开始缓存'));
       await tester.pumpAndSettle();
@@ -235,7 +235,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
       final fields = tester.widgetList<TextField>(find.byType(TextField));
       await tester.enterText(find.byWidget(fields.first), '1');
@@ -269,7 +269,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
       final fields = tester.widgetList<TextField>(find.byType(TextField));
       await tester.enterText(find.byWidget(fields.first), '2');
@@ -299,7 +299,7 @@ void main() {
       await tester.pumpWidget(wrapMenuPanel(container));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('下载（离线缓存）'));
+      await tester.tap(find.byTooltip('离线缓存'));
       await tester.pumpAndSettle();
       final fields = tester.widgetList<TextField>(find.byType(TextField));
       await tester.enterText(find.byWidget(fields.first), '');

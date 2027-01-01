@@ -15,7 +15,7 @@ void main() {
   final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4));
 
   group('ReaderMenuStyle 默认值与 clamp', () {
-    test('默认值对齐参考版 ReadSettings（titleBarMode 按批3a 口径为 0）', () {
+    test('默认值对齐参考版 3.26.34（书名另起一行/浮动底栏/仅图标/无浮动图标行）', () {
       final style = ReaderMenuStyle.defaults();
       expect(style.showIconText, isFalse);
       expect(style.itemsPerRow, 5);
@@ -31,7 +31,9 @@ void main() {
       expect(style.containerColor, 0);
       expect(style.textColor, 0);
       expect(style.titleCapsule, isFalse);
-      expect(style.titleBarMode, '0');
+      expect(style.titleBarMode, '1');
+      expect(style.showTitleBarIcons, isFalse);
+      expect(style.titleBarIconPosition, 3);
       expect(style.mergeButtons, isFalse);
       expect(style.titleIconStyle, 0);
       expect(style.borderWidth, 1);
@@ -51,7 +53,7 @@ void main() {
       expect(style.pageSize, 5);
     });
 
-    test('越界值收敛到合法区间 / 非法标题模式回落 0', () {
+    test('越界值收敛到合法区间 / 非法标题模式回落默认 1', () {
       final style = ReaderMenuStyle(
         itemsPerRow: 99,
         rowCount: 0,
@@ -76,7 +78,7 @@ void main() {
       expect(style.readBarStyle, 2);
       expect(style.colorMode, 1);
       expect(style.titleIconStyle, 0);
-      expect(style.titleBarMode, '0');
+      expect(style.titleBarMode, '1');
       expect(style.borderWidth, 4);
       expect(style.blurRadius, 32);
       expect(style.blurAlpha, 0);
@@ -153,12 +155,16 @@ void main() {
         topBarLiquidGlassButtons: true,
         bottomBarLiquidGlassButtons: true,
         titleBarCompact: true,
+        showTitleBarIcons: false,
+        titleBarIconPosition: 3,
       );
       final decoded = decodeReaderMenuStyle(encodeReaderMenuStyle(style));
       expect(decoded.toJson(), style.toJson());
       expect(decoded.titleBarMode, '2');
       expect(decoded.itemsPerRow, 3);
       expect(decoded.showIconText, isTrue);
+      expect(decoded.showTitleBarIcons, isFalse);
+      expect(decoded.titleBarIconPosition, 3);
     });
 
     test('fromJson 宽松兼容字符串/布尔/数值', () {
@@ -175,6 +181,8 @@ void main() {
         'readMenuTopBarBlurMode': 2,
         'readMenuBottomBarBlurMode': '1',
         'titleBarCompact': 'true',
+        'showTitleBarIcons': 'false',
+        'titleBarIconPosition': '2',
       });
       expect(style.itemsPerRow, 4);
       expect(style.rowCount, 2);
@@ -188,6 +196,8 @@ void main() {
       expect(style.topBarBlurMode, 2);
       expect(style.bottomBarBlurMode, 1);
       expect(style.titleBarCompact, isTrue);
+      expect(style.showTitleBarIcons, isFalse);
+      expect(style.titleBarIconPosition, 2);
     });
 
     test('空串/非法 JSON 回落默认', () {

@@ -397,8 +397,12 @@ class PrefKeys {
   /// 顶栏标题胶囊布局（参考默认 false）
   static const readMenuTopBarTitleCapsule = 'readMenuTopBarTitleCapsule';
 
-  /// 顶栏标题显示方式 '0' 顶栏显示 / '1' 另起一行 / '2' 仅章节 / '3' 不显示
+  /// 顶栏标题显示方式 '0' 顶栏显示 / '1' 另起一行 / '2' 仅显示标题 / '3' 不显示
   static const titleBarMode = 'titleBarMode';
+
+  /// titleBarMode '2' 旧语义（原「仅显示章节」）一次性迁移标记：
+  /// 随备份导出/恢复，用于区分同值 '2' 在新旧版本中的不同含义。
+  static const titleBarModeMigrated = 'title_bar_mode_migrated_v1';
 
   /// 顶栏动作按钮合并为胶囊（参考默认 false）
   static const readMenuTopBarMergeButtons = 'readMenuTopBarMergeButtons';
@@ -441,6 +445,15 @@ class PrefKeys {
 
   /// 顶栏紧凑模式：仅保留「更多」动作（参考 titleBarCompact，默认 false）
   static const titleBarCompact = 'titleBarCompact';
+
+  /// 显示浮动图标行（参考 showTitleBarIcons，默认 false）
+  static const showTitleBarIcons = 'showTitleBarIcons';
+
+  /// 浮动图标行位置 0 左上 / 1 右上 / 2 左下 / 3 右下（参考 titleBarIconPosition，默认 3）
+  static const titleBarIconPosition = 'titleBarIconPosition';
+
+  /// 进度滑条显示样式 '0' 常驻 / '1' 不显示（参考 readSliderMode；默认 '0'）
+  static const readSliderMode = 'readSliderMode';
 
   // ===== [批4a] 阅读器九宫格点击区域（键名逐字对齐参考 PreferKey）=====
 

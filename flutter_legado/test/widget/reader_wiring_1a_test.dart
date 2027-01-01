@@ -25,6 +25,7 @@ import 'package:flutter_legado/src/providers/reader/reader_notifier.dart';
 import 'package:flutter_legado/src/screens/reader_screen.dart';
 import 'package:flutter_legado/src/screens/reader_config_panel.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_menu_panel.dart';
+import 'package:flutter_legado/src/widgets/reader/reader_menu_slider.dart';
 
 import '../mocks/mocks.dart';
 
@@ -309,6 +310,8 @@ void main() {
                   await ReaderAdvancedConfig.load())
               .copy();
       cfg.sliderVibrator = true;
+      // 页面内容仅 1 页时页模式进度条禁用；切章节模式（2 章）以启用滑条
+      cfg.progressBarBehavior = 'chapter';
       await cfg.save();
       container.read(readerAdvConfigProvider.notifier).apply(cfg);
 
@@ -331,7 +334,7 @@ void main() {
       expect(calls, isNotEmpty, reason: 'sliderVibrator=true 拖动进度条必须触发振动');
 
       // [批4d P3] onChanged 按整数档去重：同档多次回调只短振一次
-      final sliderWidget = tester.widget<Slider>(slider);
+      final sliderWidget = tester.widget<ReaderMenuSlider>(slider);
       final base = calls.length;
       sliderWidget.onChangeStart!(0);
       expect(calls, hasLength(base + 1), reason: 'onChangeStart 强制短振一次');
@@ -353,6 +356,9 @@ void main() {
       final container = await _pumpReader(tester);
       addTearDown(container.dispose);
       expect(container.read(readerAdvConfigProvider)?.sliderVibrator, isFalse);
+      final cfg0 = container.read(readerAdvConfigProvider)!.copy()
+        ..progressBarBehavior = 'chapter';
+      container.read(readerAdvConfigProvider.notifier).apply(cfg0);
 
       final size = tester.getSize(find.byType(ReaderScreen));
       final origin = tester.getTopLeft(find.byType(ReaderScreen));
@@ -450,5 +456,31 @@ void main() {
         reason: '默认关闭不发送振动（对齐参考版默认 false）',
       );
     });
+  });
+
+  testWidgets('阅读页把 readSliderMode 传给菜单面板（隐藏进度行）', (tester) async {
+    final container = await _pumpReader(tester);
+    addTearDown(container.dispose);
+    final cfg =
+        container.read(readerAdvConfigProvider) ??
+        (await ReaderAdvancedConfig.load());
+    cfg.readSliderMode = '1';
+    container.read(readerAdvConfigProvider.notifier).apply(cfg.copy());
+    container.read(readerNotifierProvider.notifier).toggleControls();
+    await tester.pumpAndSettle();
+
+    final panel = tester.widget<ReaderMenuPanel>(
+      find.byType(ReaderMenuPanel),
+    );
+    expect(panel.readSliderMode, '1', reason: 'ReaderScreen 接线传递配置值');
+    expect(
+      find.byKey(const ValueKey('reader-progress-row')),
+      findsNothing,
+      reason: 'readSliderMode=1 时菜单进度行隐藏',
+    );
+    expect(
+      find.byKey(const ValueKey('reader-menu-action-设置')),
+      findsOneWidget,
+    );
   });
 }

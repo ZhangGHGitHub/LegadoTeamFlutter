@@ -211,6 +211,7 @@ void main() {
     await tester.pump();
 
     final prefs = await SharedPreferences.getInstance();
+    // 默认仅图标/浮动底栏开启，切换后分别为 true / false
     expect(prefs.getBool(PrefKeys.readMenuIconShowText), isTrue);
     expect(prefs.getInt(PrefKeys.readMenuIconItemsPerRow), 3);
     expect(prefs.getInt(PrefKeys.readMenuIconRowCount), 2);
@@ -250,7 +251,7 @@ void main() {
     expect(prefs.getInt(PrefKeys.titleBarIconStyle), 2);
     expect(prefs.getBool(PrefKeys.readMenuTopBarMergeButtons), isTrue);
 
-    // 关闭胶囊后标题模式行恢复；选择「仅章节」落盘 '2'
+    // 关闭胶囊后标题模式行恢复；选择「仅显示标题」落盘 '2'
     await tester.tap(
       find.byKey(const ValueKey('reader-menu-title-capsule-switch')),
     );
@@ -258,7 +259,7 @@ void main() {
     await selectDropdown(
       tester,
       const ValueKey('reader-menu-title-mode-dropdown'),
-      '仅章节',
+      '仅显示标题',
     );
     prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(PrefKeys.titleBarMode), '2');
@@ -363,6 +364,9 @@ void main() {
   });
 
   testWidgets('底栏子页：模糊/液态玻璃/按钮玻璃落盘', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PrefKeys.readMenuFloatingBottomBar: true,
+    });
     await pumpPanel(tester);
     await tester.tap(find.byKey(const ValueKey('reader-menu-tab-1')));
     await tester.pump();
@@ -459,5 +463,87 @@ void main() {
     expect(prefs.getInt(PrefKeys.readMenuTopBarBlurMode), 2);
     expect(prefs.getInt(PrefKeys.readMenuTopBarBlurStyle), 1);
     expect(prefs.getBool(PrefKeys.readMenuTopBarLiquidGlassButtons), isTrue);
+  });
+
+  testWidgets('全局子页：显示浮动图标开关落盘', (tester) async {
+    await pumpPanel(tester);
+    final switchFinder = find.byKey(
+      const ValueKey('reader-menu-floating-icons-switch'),
+    );
+    final posFinder = find.byKey(
+      const ValueKey('reader-menu-floating-icon-pos-dropdown'),
+    );
+    await tester.ensureVisible(switchFinder);
+    expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
+    expect(posFinder, findsNothing, reason: '关闭时不显示位置选项');
+
+    await tester.tap(switchFinder);
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+    expect(posFinder, findsOneWidget, reason: '开启后显示浮动图标位置');
+    var prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(PrefKeys.showTitleBarIcons), isTrue);
+
+    await tester.tap(switchFinder);
+    await tester.pump();
+    prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(PrefKeys.showTitleBarIcons), isFalse);
+    expect(posFinder, findsNothing);
+  });
+
+  testWidgets('全局子页：浮动图标位置下拉落盘', (tester) async {
+    await pumpPanel(tester);
+    final switchFinder = find.byKey(
+      const ValueKey('reader-menu-floating-icons-switch'),
+    );
+    await tester.ensureVisible(switchFinder);
+    await tester.tap(switchFinder);
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey('reader-menu-floating-icon-pos-dropdown')),
+      findsOneWidget,
+    );
+    await selectDropdown(
+      tester,
+      const ValueKey('reader-menu-floating-icon-pos-dropdown'),
+      '右上',
+    );
+    var prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt(PrefKeys.titleBarIconPosition), 1);
+
+    await selectDropdown(
+      tester,
+      const ValueKey('reader-menu-floating-icon-pos-dropdown'),
+      '右下',
+    );
+    prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt(PrefKeys.titleBarIconPosition), 3);
+  });
+
+  testWidgets('底栏布局子页：滑动条显示样式下拉即刻落盘', (tester) async {
+    await pumpPanel(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-menu-tab-1')));
+    await tester.pump();
+
+    final dropdown = find.byKey(
+      const ValueKey('reader-menu-slider-mode-dropdown'),
+    );
+    expect(dropdown, findsOneWidget);
+    await selectDropdown(
+      tester,
+      const ValueKey('reader-menu-slider-mode-dropdown'),
+      '不显示',
+    );
+    var prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(PrefKeys.readSliderMode), '1');
+
+    await selectDropdown(
+      tester,
+      const ValueKey('reader-menu-slider-mode-dropdown'),
+      '常驻',
+    );
+    prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(PrefKeys.readSliderMode), '0');
   });
 }

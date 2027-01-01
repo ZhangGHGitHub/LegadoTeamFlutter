@@ -69,6 +69,24 @@ class ReaderMenuStyleNotifier extends Notifier<ReaderMenuStyle> {
       }
     }
 
+    // 标题显示方式一次性迁移（参考版 3.26.34 起 titleBarMode='2' 由「仅显示
+    // 章节」改为「仅显示标题」）：已存 '2' 的旧配置保留章节行，改成 '0'
+    // （书名放进顶栏标题行 + 保留章节行，行结构与旧「仅章节」最接近）。
+    // 迁移标记随备份导出/恢复（见 RestoreIgnorePrefs.applyFromBackup：
+    // 备份不含该标记时清除本机标记，使旧备份的 '2' 在下次读取时被迁移）。
+    var titleBarMode = await settings.getStringPref(
+      PrefKeys.titleBarMode,
+      defaultValue: '1',
+    );
+    if (!(await settings.getBoolPrefOrNull(PrefKeys.titleBarModeMigrated) ??
+        false)) {
+      if (titleBarMode.trim() == '2') {
+        titleBarMode = '0';
+        await settings.setStringPref(PrefKeys.titleBarMode, titleBarMode);
+      }
+      await settings.setBoolPref(PrefKeys.titleBarModeMigrated, true);
+    }
+
     final style = ReaderMenuStyle(
       showIconText:
           await settings.getBoolPrefOrNull(PrefKeys.readMenuIconShowText) ??
@@ -121,10 +139,7 @@ class ReaderMenuStyleNotifier extends Notifier<ReaderMenuStyle> {
             PrefKeys.readMenuTopBarTitleCapsule,
           ) ??
           false,
-      titleBarMode: await settings.getStringPref(
-        PrefKeys.titleBarMode,
-        defaultValue: ReaderMenuTitleBarMode.inTopBar,
-      ),
+      titleBarMode: titleBarMode,
       mergeButtons:
           await settings.getBoolPrefOrNull(
             PrefKeys.readMenuTopBarMergeButtons,
@@ -176,6 +191,10 @@ class ReaderMenuStyleNotifier extends Notifier<ReaderMenuStyle> {
           false,
       titleBarCompact:
           await settings.getBoolPrefOrNull(PrefKeys.titleBarCompact) ?? false,
+      showTitleBarIcons:
+          await settings.getBoolPrefOrNull(PrefKeys.showTitleBarIcons) ?? false,
+      titleBarIconPosition:
+          await settings.getIntPrefOrNull(PrefKeys.titleBarIconPosition) ?? 3,
     );
 
     if (!_isAlive(lifecycle) || generation != _generation) return;
@@ -417,6 +436,19 @@ class ReaderMenuStyleNotifier extends Notifier<ReaderMenuStyle> {
     unawaited(_saveBool(PrefKeys.titleBarCompact, value));
   }
 
+  void setShowTitleBarIcons(bool value) {
+    _apply(state.copyWith(showTitleBarIcons: value));
+    unawaited(_saveBool(PrefKeys.showTitleBarIcons, value));
+  }
+
+  void setTitleBarIconPosition(int value) {
+    final next = state.copyWith(titleBarIconPosition: value);
+    _apply(next);
+    unawaited(
+      _saveInt(PrefKeys.titleBarIconPosition, next.titleBarIconPosition),
+    );
+  }
+
   /// 恢复默认并整体落盘
   Future<void> restoreDefaults() async {
     final defaults = ReaderMenuStyle.defaults();
@@ -537,6 +569,14 @@ class ReaderMenuStyleNotifier extends Notifier<ReaderMenuStyle> {
     await settings.setBoolPref(
       PrefKeys.titleBarCompact,
       defaults.titleBarCompact,
+    );
+    await settings.setBoolPref(
+      PrefKeys.showTitleBarIcons,
+      defaults.showTitleBarIcons,
+    );
+    await settings.setIntPref(
+      PrefKeys.titleBarIconPosition,
+      defaults.titleBarIconPosition,
     );
   }
 }

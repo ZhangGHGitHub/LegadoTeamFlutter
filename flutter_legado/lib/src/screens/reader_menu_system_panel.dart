@@ -58,7 +58,7 @@ class _ReaderMenuSystemPanelState extends ConsumerState<ReaderMenuSystemPanel> {
   Map<String, String> get _titleModeOptions => {
         '0': AppStrings.titleModeTopBar,
         '1': AppStrings.titleModeNewLine,
-        '2': AppStrings.titleModeChapterOnly,
+        '2': AppStrings.titleModeTitleOnly,
         '3': AppStrings.titleModeHidden,
       };
 
@@ -74,7 +74,7 @@ class _ReaderMenuSystemPanelState extends ConsumerState<ReaderMenuSystemPanel> {
         const SizedBox(height: 12),
         switch (_tab) {
           0 => _buildGlobalTab(context, style, notifier, adv),
-          1 => _buildBottomTab(context, style, notifier),
+          1 => _buildBottomTab(context, style, notifier, adv),
           _ => _buildTopTab(context, style, notifier),
         },
       ],
@@ -348,6 +348,29 @@ class _ReaderMenuSystemPanelState extends ConsumerState<ReaderMenuSystemPanel> {
               isNight: true,
               onPick: (v) => notifier.setBlurColor(v, isNight: true),
             ),
+            // 参考版 GlobalMenuTab 底部：浮动图标开关与位置
+            SwitchListTile(
+              key: const ValueKey('reader-menu-floating-icons-switch'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(AppStrings.showFloatingIcons),
+              value: style.showTitleBarIcons,
+              onChanged: notifier.setShowTitleBarIcons,
+            ),
+            if (style.showTitleBarIcons)
+              _dropdownRow(
+                key: const ValueKey('reader-menu-floating-icon-pos-dropdown'),
+                title: AppStrings.floatingIconsPosition,
+                value: '${style.titleBarIconPosition}',
+                options: {
+                  '0': AppStrings.positionTopStart,
+                  '1': AppStrings.positionTopEnd,
+                  '2': AppStrings.positionBottomStart,
+                  '3': AppStrings.positionBottomEnd,
+                },
+                onChanged: (v) =>
+                    notifier.setTitleBarIconPosition(int.parse(v)),
+              ),
           ],
         ),
         const SizedBox(height: 8),
@@ -367,9 +390,24 @@ class _ReaderMenuSystemPanelState extends ConsumerState<ReaderMenuSystemPanel> {
     BuildContext context,
     ReaderMenuStyle style,
     ReaderMenuStyleNotifier notifier,
+    ReaderAdvancedConfig adv,
   ) {
     return _settingCard(
       children: [
+        // 参考版 SystemMenuPage BottomBarTab 顶部「滑动条显示样式」
+        _dropdownRow(
+          key: const ValueKey('reader-menu-slider-mode-dropdown'),
+          title: AppStrings.readSliderModeLabel,
+          value: adv.readSliderMode,
+          options: {
+            '0': AppStrings.sliderModeAlways,
+            '1': AppStrings.sliderModeHidden,
+          },
+          onChanged: (v) {
+            final cfg = adv.copy()..readSliderMode = v;
+            _commitAdv(cfg);
+          },
+        ),
         SwitchListTile(
           key: const ValueKey('reader-menu-icon-text-switch'),
           dense: true,

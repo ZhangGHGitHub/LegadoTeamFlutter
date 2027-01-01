@@ -139,6 +139,9 @@ class ReaderAdvancedConfig {
   /// 进度条行为（'page'=调章内页 'chapter'=调章节，对标原版 progressBarBehavior）
   String progressBarBehavior;
 
+  /// 进度滑条显示样式（'0'=常驻 / '1'=不显示，键 readSliderMode，默认 '0'）
+  String readSliderMode;
+
   /// 滚动翻页无动画（对标原版 noAnimScrollPage）
   bool noAnimScrollPage;
 
@@ -324,6 +327,7 @@ class ReaderAdvancedConfig {
     this.hideStatusBar = false,
     this.hideNavigationBar = false,
     this.progressBarBehavior = 'page',
+    this.readSliderMode = '0',
     this.noAnimScrollPage = false,
     this.autoChangeSource = true,
     this.selectText = true,
@@ -740,6 +744,8 @@ class ReaderAdvancedConfig {
       progressBarBehavior: (prefs.getString('progressBarBehavior') == 'chapter')
           ? 'chapter'
           : 'page',
+      readSliderMode:
+          (prefs.getString(PrefKeys.readSliderMode) == '1') ? '1' : '0',
       noAnimScrollPage: prefs.getBool('noAnimScrollPage') ?? false,
       autoChangeSource: prefs.getBool('autoChangeSource') ?? true,
       selectText: prefs.getBool('selectText') ?? true,
@@ -895,6 +901,7 @@ class ReaderAdvancedConfig {
     await prefs.setBool('hideStatusBar', hideStatusBar);
     await prefs.setBool('hideNavigationBar', hideNavigationBar);
     await prefs.setString('progressBarBehavior', progressBarBehavior);
+    await prefs.setString(PrefKeys.readSliderMode, readSliderMode);
     await prefs.setBool('noAnimScrollPage', noAnimScrollPage);
     await prefs.setBool('autoChangeSource', autoChangeSource);
     await prefs.setBool('selectText', selectText);
@@ -1107,6 +1114,7 @@ class ReaderAdvancedConfig {
     hideStatusBar: hideStatusBar,
     hideNavigationBar: hideNavigationBar,
     progressBarBehavior: progressBarBehavior,
+    readSliderMode: readSliderMode,
     noAnimScrollPage: noAnimScrollPage,
     autoChangeSource: autoChangeSource,
     selectText: selectText,

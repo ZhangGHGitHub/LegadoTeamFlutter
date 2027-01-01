@@ -1973,6 +1973,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       brightnessMode: _advConfig.readBrightnessMode,
                       brightnessVwPos: _advConfig.readBrightnessVwPos,
                       progressBehavior: _advConfig.progressBarBehavior,
+                      readSliderMode: _advConfig.readSliderMode,
                       onSeekPage: (page) =>
                           _pageViewKey.currentState?.goToPage(page),
                       // [批3a P1-1] paddingDisplayCutouts 的外层 Padding 已含

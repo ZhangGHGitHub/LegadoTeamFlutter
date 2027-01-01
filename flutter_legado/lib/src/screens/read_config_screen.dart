@@ -196,6 +196,12 @@ class _ReadConfigScreenState extends ConsumerState<ReadConfigScreen> {
       options: _kProgressBarBehaviorOptions,
       onChanged: (v) => _update((c) => c.progressBarBehavior = v),
     ),
+    SettingDropdownRow<String>(
+      title: AppStrings.readSliderModeLabel,
+      value: cfg.readSliderMode,
+      options: _kReadSliderModeOptions,
+      onChanged: (v) => _update((c) => c.readSliderMode = v),
+    ),
   ];
 
   // ── 组2「页面控制」 ──

@@ -100,7 +100,7 @@ void main() {
   }
 
   Future<void> openMoreMenu(WidgetTester tester) async {
-    await tester.tap(find.byTooltip('更多'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
   }
 

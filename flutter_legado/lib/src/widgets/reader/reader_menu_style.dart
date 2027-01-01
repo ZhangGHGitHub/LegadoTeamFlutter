@@ -95,17 +95,18 @@ abstract final class ReaderMenuTitleBarMode {
   /// 书名另起一行
   static const String ownLine = '1';
 
-  /// 仅显示章节
-  static const String chapterOnly = '2';
+  /// 仅显示标题（书名在顶栏行内，不显示章节/来源行）
+  static const String titleOnly = '2';
 
   /// 不显示标题/章节
   static const String hidden = '3';
 
-  static const List<String> values = [inTopBar, ownLine, chapterOnly, hidden];
+  static const List<String> values = [inTopBar, ownLine, titleOnly, hidden];
 
   static String normalize(String raw) {
     final value = raw.trim();
-    return values.contains(value) ? value : inTopBar;
+    // 非法值回落参考版默认 titleBarMode='1'（书名另起一行）
+    return values.contains(value) ? value : ownLine;
   }
 }
 
@@ -158,6 +159,9 @@ class ReaderMenuStyle {
   final int iconStyle;
 
   /// 浮动底栏（16dp 边距 + 四角圆角）或贴底全宽（仅上圆角）
+  ///
+  /// 对应参考版 readMenuFloatingBottomBar：true=浮动卡片，false=全宽贴底。
+  /// 默认 true，以参考版 3.26.34 默认值为准。
   final bool floatingBottomBar;
 
   /// 底栏圆角（0..32）
@@ -226,6 +230,12 @@ class ReaderMenuStyle {
   /// 顶栏紧凑模式：仅保留「更多」动作
   final bool titleBarCompact;
 
+  /// 显示浮动图标行（参考 showTitleBarIcons；默认 false）
+  final bool showTitleBarIcons;
+
+  /// 浮动图标行位置 0 左上 / 1 右上 / 2 左下 / 3 右下（参考 titleBarIconPosition；默认 3）
+  final int titleBarIconPosition;
+
   ReaderMenuStyle({
     this.showIconText = false,
     int itemsPerRow = 5,
@@ -245,7 +255,7 @@ class ReaderMenuStyle {
     int textColor = 0,
     int textColorNight = 0,
     this.titleCapsule = false,
-    String titleBarMode = ReaderMenuTitleBarMode.inTopBar,
+    String titleBarMode = '1',
     this.mergeButtons = false,
     int titleIconStyle = ReaderMenuIconStyle.plain,
     int borderWidth = 1,
@@ -262,7 +272,10 @@ class ReaderMenuStyle {
     this.topBarLiquidGlassButtons = false,
     this.bottomBarLiquidGlassButtons = false,
     this.titleBarCompact = false,
+    this.showTitleBarIcons = false,
+    int titleBarIconPosition = 3,
   }) : itemsPerRow = itemsPerRow.clamp(2, 8),
+       titleBarIconPosition = titleBarIconPosition.clamp(0, 3),
        rowCount = rowCount.clamp(1, 2),
        iconStyle = iconStyle.clamp(0, 2),
        bottomCornerRadius = bottomCornerRadius.clamp(0, 32),
@@ -290,9 +303,11 @@ class ReaderMenuStyle {
        topBarBlurStyle = topBarBlurStyle.clamp(0, 1),
        bottomBarBlurStyle = bottomBarBlurStyle.clamp(0, 1);
 
-  /// 默认样式（对齐参考版 ReadSettings 默认值；titleBarMode 按批3a
-  /// 任务口径为 '0'，与参考版 ReadSettings 的 '1' 差异见 ACTIVE_PLAN
-  /// 批3a 登记（收尾写入））
+  /// 默认样式：对齐参考版 3.26.34 默认设置（titleBarMode='1' 书名另起一行
+  /// 并显示章节行、浮动底栏 floatingBottomBar=true、底栏仅图标
+  /// showIconText=false、不显示浮动图标行 showTitleBarIcons=false 且位置
+  /// titleBarIconPosition=3 右下；圆角 32dp、边框宽 1、不透明度 85%、
+  /// 工具栏配色跟随阅读背景、无模糊、液态玻璃按钮/合并顶栏按钮/标题胶囊关闭）。
   static ReaderMenuStyle defaults() => ReaderMenuStyle();
 
   /// 当前明暗下的背景色原始值
@@ -347,6 +362,8 @@ class ReaderMenuStyle {
     bool? topBarLiquidGlassButtons,
     bool? bottomBarLiquidGlassButtons,
     bool? titleBarCompact,
+    bool? showTitleBarIcons,
+    int? titleBarIconPosition,
   }) {
     return ReaderMenuStyle(
       showIconText: showIconText ?? this.showIconText,
@@ -386,6 +403,8 @@ class ReaderMenuStyle {
       bottomBarLiquidGlassButtons:
           bottomBarLiquidGlassButtons ?? this.bottomBarLiquidGlassButtons,
       titleBarCompact: titleBarCompact ?? this.titleBarCompact,
+      showTitleBarIcons: showTitleBarIcons ?? this.showTitleBarIcons,
+      titleBarIconPosition: titleBarIconPosition ?? this.titleBarIconPosition,
     );
   }
 
@@ -426,6 +445,8 @@ class ReaderMenuStyle {
     PrefKeys.readMenuTopBarLiquidGlassButtons: topBarLiquidGlassButtons,
     PrefKeys.readMenuBottomBarLiquidGlassButtons: bottomBarLiquidGlassButtons,
     PrefKeys.titleBarCompact: titleBarCompact,
+    PrefKeys.showTitleBarIcons: showTitleBarIcons,
+    PrefKeys.titleBarIconPosition: titleBarIconPosition,
   };
 
   /// 从 JSON 宽松解码（int/double/String/bool 均可；非法值回落默认）
@@ -556,6 +577,14 @@ class ReaderMenuStyle {
       titleBarCompact: boolOf(
         PrefKeys.titleBarCompact,
         defaults.titleBarCompact,
+      ),
+      showTitleBarIcons: boolOf(
+        PrefKeys.showTitleBarIcons,
+        defaults.showTitleBarIcons,
+      ),
+      titleBarIconPosition: intOf(
+        PrefKeys.titleBarIconPosition,
+        defaults.titleBarIconPosition,
       ),
     );
   }
