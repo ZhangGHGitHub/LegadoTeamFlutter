@@ -1,0 +1,153 @@
+2.0.546 设备复验 —— 原始取证数据（2027-01-02 UTC+8）
+============================================================
+机器/端点
+  仓库 HEAD: b088413efa (chore: 版本递增 2.0.546+547)，功能提交 5e332790b6
+  git status 干净（本轮仅新增 docs/evidence/batch_2.0.546_acceptance/ 与报告）
+  MuMuManager info -v all：index=1 name=Test测试 is_android_started=true player_state=start_finished
+  MuMuManager sh -v 1 -c "ip addr show wlan0" → inet 192.168.100.62/24
+  adb devices -l → 192.168.100.62:5555 device product:r9q model:SM_G9900
+  设备：SM-G9900 / Android 15 / 1080x1920 / density 480(物理) / uid 2000 非 root
+  设备时钟比宿主快 ~36s（交叉核对用：宿主 04:02:30 = 设备 04:03:06）
+
+构建 / 安装 / 版本
+  00_build_log.txt：flutter build apk --debug → EXIT=0；Gradle 15.5s；
+    grep -cE "cargo|rustc" = 0（未重编 Rust）；APK 336,183,727 字节
+  00_install_log.txt：adb -s 192.168.100.62:5555 install -r app-debug.apk
+    → "Success: streamed 336183727 bytes"，INSTALL_EXIT=0（保留数据）
+  dumpsys package io.legado.flutter_legado：
+    versionName=2.0.546  versionCode=547  flags=[DEBUGGABLE ...]
+    lastUpdateTime=2027-01-02 03:52:33  firstInstallTime=2026-11-19 08:20:16（未变）
+  参考版仍在机：io.legato.kazusa versionName=3.26.34 / versionCode=19103
+
+基线（安装后、测试前）
+  00_baseline_prefs.xml md5=8763fa45a0506b517e61690667965fd8（14717 字节）
+    ← 与上一轮基线 51c39730… 仅差 flutter.lastBackup 值（应用自身写入的备份时间戳），其它键值相同
+  00_baseline_legado.db：user_version=123 integrity_check=ok
+    books=0 chapters=8 book_sources=0 cached_chapters=0
+    readRecord=2（QA测试书一 1472658 / QA预加载书一 155726）
+    readRecordDetail=0 readRecordSession=0
+    readRecordDaily=2026-12-27|2087、2026-12-28|4049
+  系统：wm size 1080x1920；wm density 480（无 override）；
+    settings accelerometer_rotation=1 user_rotation=0 mCurrentRotation=ROTATION_0
+
+== 导入测试书 ==
+qa_book_546.txt = 上一轮 qa_book_545.txt 原样复用（20 章 × 40 段，135,837 字节，已留档）
+/ sdcard/Download/qa_book_546.txt → 书架 → 更多 → 添加本地 → 下载 → qa_book_546.txt（our_04/our_05）
+书架出现 qa_book_546（our_05_import_dialog.xml：[24,1047][352,1167]）
+打开：our_06_reader.xml 正文 第1章 第1段；节点 desc "1/22 5.0%"
+
+== DEF-545-02 复验：顶栏按钮无障碍/点击节点框（竖屏，our_07_menu_default.xml） ==
+  返回          [36,72][180,192]   dp=(12.0,24.0)-(60.0,64.0)   48×40  ← 2.0.545 为 48×48（y24~72）
+  TXT 目录规则   [624,72][762,192]  dp=(208.0,24.0)-(254.0,64.0) 46×40 ← 2.0.545 为 (208,24)-(256,72) 48×48
+  设置编码       [762,72][900,192]  dp=(254.0,24.0)-(300.0,64.0) 46×40 ← 2.0.545 为 (254,24)-(302,72) 48×48
+  更多操作       [900,72][1044,192] dp=(300.0,24.0)-(348.0,64.0) 48×40 ← 未变（与参考版一致）
+  相邻关系：返回 60 → 中段 208：无重叠；TXT 目录规则右缘 254 = 设置编码左缘 254（相切不重叠）；
+            设置编码右缘 300 = 更多操作左缘 300（相切不重叠）
+            （2.0.545 是 302 > 300，重叠 2dp）
+  与参考版对照（上一轮 ref 实测）：返回 (12,24)-(60,64) 48×40；离线缓存/刷新章节/换源 (162/208/254,24)-(208/254/300,64) 均 46×40；
+            更多操作 (300,24)-(348,64) 48×40 → 我方数值与参考版**逐项一致**
+  节点 dp 差异（2.0.545 vs 2.0.546 全量 diff，仅这几项变化）：
+    返回 (12,24)-(60,72) → (12,24)-(60,64)
+    TXT 目录规则 (208,24)-(256,72) → (208,24)-(254,64)
+    设置编码 (254,24)-(302,72) → (254,24)-(300,64)
+    （书名行 (0,64)-(360,112)、上一章 (28,504)-(76,552)、进度 (88,506)-(272,550)、
+      下一章 (284,504)-(332,552)、底栏 5 图标 48×48 完全相同）
+  视觉圆位置不变：2.0.545 our_11_menu_default.png 与 2.0.546 our_07_menu_default.png
+    顶栏条带 y72..192 全宽逐像素 diff = 0（渲染完全一致 ⇒ 视觉圆仍在 (16,28,40,40)/(304,28,40,40)）
+  横屏同项复验（our_28_menu_landscape.xml）：
+    返回 (12,24)-(60,64) 48×40；TXT 目录规则 (488,24)-(534,64) 46×40；
+    设置编码 (534,24)-(580,64) 46×40；更多操作 (580,24)-(628,64) 48×40；同样无重叠
+
+== DEF-545-03 复验：拖动进度条时背景变淡范围 ==
+  取样点：顶栏 (540,60)；底部面板 (600,1500)
+  状态                     顶栏(540,60)      面板(600,1500)
+  our_08 before drag       (76,76,76)        (76,76,76)
+  our_09 DOWN(300,1584)    (76,76,76)        (76,76,76)
+  our_10 MOVE(500,1584)    (76,76,76)        (27,27,27)   ← 只有面板变淡
+  our_11 MOVE(700,1584)    (76,76,76)        (27,27,27)   保持按住，desc「第 19 页，共 22 页, 进度」
+  our_12 UP(700,1584)      (76,76,76)        (76,76,76)   回弹
+  2.0.545 对照（上一轮）：顶栏 (76,76,76)→(27,27,27) 同步变淡 → 已修复
+  参考版 3.26.34 上一轮采样：顶栏拖动前后同值（不变）→ 与本轮我方一致
+  按页实时翻页仍正常：down→move 500→700，desc 从「第 1 页」到「第 19 页，共 22 页」；
+
+== DEF-545-01 复验：横屏（640×360dp） ==
+  路径：我的 → 设置 → 阅读界面 → 屏幕方向 → 横屏（our_24/our_25）
+  进入阅读页：our_27_reader_landscape（1920×1080，mCurrentRotation=ROTATION_90）
+    desc 页号 19/33（竖屏 19/22 ⇒ **页号 19 保留**，按新尺寸重新分页 22→33 页）
+  logcat -c 后打开菜单（our_28_menu_landscape）：
+    adb logcat -d | grep -ciE 'overflow|RenderFlex' → 0
+    adb logcat -d | grep -c '布局告警' → 0
+    app_flutter/app_log.txt 行数在横屏打开菜单/关菜单前后不变（24 → 24，无新增）
+  截图无调试溢出条带：
+    检测器（r==g 且 r-b>=18 且 r>=90 的黄色斜纹行）
+      ../batch_2.0.545_acceptance/our_90_menu_landscape.png → 65 行命中（853..917），即上一轮的条带
+      our_28_menu_landscape.png → 0 行
+      our_27_reader_landscape.png / our_35/36/37 → 0 行
+      our_76_density800_menu_landscape.png → 0 行
+  底部面板在 640×360dp 下完整显示（our_28_menu_landscape.xml，dp=px/3）：
+    上一章 (28,224)-(76,272)；进度条 (88,226)-(552,270) desc「第 19 页，共 33 页, 进度」；
+    下一章 (564,224)-(612,272)；
+    底栏 5 图标 y=284..332dp（x=28/162/296/430/564 起，各 48×48）
+    面板像素边界（scan）：上沿 y=636px(212dp)、下沿 y=1031px(343.7dp)、屏高 1080px(360dp) → 全部落在屏内
+  正文正常显示不裁切：正文节点 [60,144][1860,864] 均在 1920×1080 内；截图文字完整
+  转回竖屏：设置 → 屏幕方向 → 跟随系统（our_45/our_46）后系统仍 ROTATION_90（沿用上一轮 OBS），
+    用 settings put system user_rotation 0（并复原 accelerometer_rotation=1）转回，
+    our_47_portrait_back → ROTATION_0；阅读页页号 17/22（横屏滑动翻页后 17/33 → 竖屏 17/22，页号保留）
+    our_50_menu_portrait_after_rotate.xml 顶栏/书名牌/进度行/底栏节点与 our_07 逐项一致
+    面板几何：top=1476px(492dp) bottom=1871px(623.7dp) left=48px(16dp) right=1031px(343.7dp) corner=1560px
+      = 与 2.0.545 自家默认菜单及参考版 20_ref_main_menu_default.png（1476/1871/48/1031/1558）一致
+  空间不足场景（可滚动）——用密度放大制造：wm density 800（逻辑尺寸 1920x1080px → 384×216dp）
+    our_76_density800_menu_landscape.xml（px）：返回 [60,120][300,320]、上一章 [140,760][380,1000]、
+      进度 [440,770][1480,990]、下一章 [1540,760][1780,1000]、
+      底栏 全文搜索 [140,1060][380,1080]（被屏底裁切）、目录 [840,1060][1080,1080] 等
+    无 RenderFlex 告警（logcat 0；app_log 仅在 04:14:56 出现 1 条 27px 右溢，见 OBS）
+    擦动面板（swipe 960,850→960,500）：our_77 → 上一章 变为 [140,700][380,710]（上移），
+      全文搜索 [140,770][380,1010]；再滑一次 our_78 → 全文搜索 [140,700][380,940]；
+      回滑 our_79 → 内容回位 → **面板可滚动**（内容超出时可达）
+    wm density reset 复原；wm density 480；rotation 复原
+  横屏可滚动性（正常密度 640×360，面板内容已完整显示，无需滚动）：
+    swipe 960,800→960,500 / 960,900→960,400 被识别为翻页（页号 19 → 17，见 our_36/our_37），
+    面板节点坐标不变（因为内容本来就装得下，不产生滚动）
+
+== app_log 本轮新增条目（全部来自横屏「书架侧栏」，非阅读菜单） ==
+  2027-01-02 03:58:40  [布局告警] A RenderFlex overflowed by 250 pixels on the bottom.
+  2027-01-02 04:03:37  [布局告警] A RenderFlex overflowed by 250 pixels on the bottom.
+  2027-01-02 04:14:56  [布局告警] A RenderFlex overflowed by 27 pixels on the right.
+  → 前两条：横屏书架左侧导航栏溢出 250px，截图可见红白条带（our_30/our_32/our_33 的 y=820..835 行），
+    条带文字 "...OVERFLOWED BY 250"，位置在左侧栏底部（不在阅读菜单）。
+    上一轮证据同样存在：../batch_2.0.545_acceptance/our_93_after_exit_landscape.png、
+    our_95_mine_landscape.png 亦有同样的红条带（y=820..835）⇒ 2.0.545 既有，非本轮回归（记为 OBS-546-01）
+  → 第三条：仅出现在 wm density 800 的人造密度下（27px 右溢，历史日志 2026-12-27/28 也有同类 27px 右溢）
+
+== 回归：默认阅读菜单 vs 参考版 3.26.34（竖屏） ==
+  our_07_menu_default.xml 节点（dp）：
+    书名牌 (0,64)-(360,112) clickable
+    返回 (12,24)-(60,64)；TXT 目录规则 (208,24)-(254,64)；设置编码 (254,24)-(300,64)；更多操作 (300,24)-(348,64)
+    上一章 (28,504)-(76,552)；进度 (88,506)-(272,550) 「第 1 页，共 22 页, 进度」；下一章 (284,504)-(332,552)
+    底栏：全文搜索 (28,564)-(76,612)、自动翻页 (92,564)-(140,612)、目录 (156,564)-(204,612)、
+          朗读 (220,564)-(268,612)、设置 (284,564)-(332,612) —— 与 2.0.545 / 参考版完全相同
+  面板几何（像素）：top 1476 / bottom 1871 / left 48 / right 1031 / corner 1560
+    参考版 20_ref_main_menu_default.png：top 1476 / bottom 1871 / left 48 / right 1031 / corner 1558
+    2.0.545 our_11_menu_default.png：top 1476 / bottom 1871 / left 48 / right 1031 / corner 1560
+    → 面板几何与参考版一致（圆角 2px 差为上一轮已记录的采样噪声）
+  顶栏条带 y72..192 逐像素与 2.0.545 相同（diff=0）⇒ 视觉无回归
+  崩溃：全程 adb logcat -d -b crash | grep -c io.legado.flutter_legado = 0
+
+== 清理 ==
+  书架管理 → 删除 → 勾选「删除源文件」(cl_05/cl_27 截图 checked) → 删除 → 书架为空
+  （注意：两次删除后 DB 仍留 books/chapters 行 —— 与上一轮 OBS-545-06 同现象）
+  本地 SQL 清理：books/chapters/readRecord/readRecordDetail/readRecordSession（bookName='qa_book_546'）、
+    readRecordDaily date='2027-01-02'；sqlite_sequence.readRecordSession 归位 54
+  写回：/data/local/tmp → run-as cp 覆盖 app_flutter/legado.db，并 rm -f legado.db-wal / legado.db-shm
+    （踩坑记录：第一次只覆盖 .db、残留 WAL 被应用重放，readRecord 等记录又回来；删 WAL 后一次干净）
+  prefs：写回 00_baseline_prefs.xml → md5 8763fa45a0506b517e61690667965fd8（= 本轮基线）
+  外部文件：/sdcard/Download/qa_book_546.txt 已删；cache/file_picker/1798833286732、1798834451545、1798834368092 已删
+  系统：wm density reset（480）、accelerometer_rotation=1、user_rotation=0、ROTATION_0
+  重启后：cl_32/cl_37 书架空态；版本仍 2.0.546/547；
+    cl_38_db_final2.db 与 00_baseline_legado.db 逐表逐行比对 → diff tables: []
+    cl_39_prefs_final2.xml md5 = 8763fa45a0506b517e61690667965fd8（= 基线）
+    logcat -b crash 计数 0
+
+== 备注 ==
+  /sdcard/Download/qa_book_545.txt 仍存在（上一轮遗留，本轮开始时就已存在，未动）
+  app_log.txt 行数：23 → 25（本轮新增 250px×2、27px×1，见上），属应用自身日志，未做回滚处理
