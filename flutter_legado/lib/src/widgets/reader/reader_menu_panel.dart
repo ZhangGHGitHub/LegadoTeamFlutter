@@ -281,6 +281,14 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       parent: _menuController,
       curve: const Interval(0, 0.82, curve: Curves.easeOut),
     );
+    // [批3b P2-3] None 档无模糊但仍按 blurAlpha 半透明。
+    // [DEF-545-03] 拖动进度条时顶栏背景不参与变淡（只有底部面板变淡），
+    // 故此处恒按非拖动透明度计算。
+    final topBarColor = topBarBlurMode == ReaderMenuBlurMode.none
+        ? menuColors.background.withValues(
+            alpha: _surfaceAlphaPercent(menuStyle, false),
+          )
+        : Colors.transparent;
 
     return Positioned.fill(
       child: AnimatedBuilder(
@@ -296,28 +304,18 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // [批3a] 顶栏风格/标题模式/胶囊/合并按钮由菜单配置驱动。
-                ValueListenableBuilder<bool>(
-                  valueListenable: _progressDragging,
-                  builder: (context, dragging, _) {
-                    // [批3b P2-3] None 档无模糊但仍按 blurAlpha 半透明；
-                    // 拖动进度条时背景表面 alpha 降到不超过 30%（参考版）。
-                    final topBarColor =
-                        topBarBlurMode == ReaderMenuBlurMode.none
-                        ? menuColors.background.withValues(
-                            alpha: _surfaceAlphaPercent(menuStyle, dragging),
-                          )
-                        : Colors.transparent;
-                    return _buildTopBar(
-                      context,
-                      menuStyle,
-                      menuColors,
-                      book,
-                      chapter,
-                      topBarColor,
-                      fade,
-                      dragging,
-                    );
-                  },
+                //
+                // [DEF-545-03] 拖动进度条时只有底部面板背景变淡（参考版
+                // 3.26.34 行为）：顶栏背景保持常驻不透明度，故顶栏不再监听
+                // _progressDragging（也避免拖动每帧重建顶栏）— full-stack-engineer
+                _buildTopBar(
+                  context,
+                  menuStyle,
+                  menuColors,
+                  book,
+                  chapter,
+                  topBarColor,
+                  fade,
                 ),
                 // 底部面板贴底，但高度不超过顶栏剩余空间：横屏/空间不足时
                 // 面板内部可滚动，避免渲染溢出（参考版 heightIn(max) 思路）。
@@ -1258,7 +1256,6 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
     BookChapter? chapter,
     Color barColor,
     Animation<double> fade,
-    bool dragging,
   ) {
     final sourceName = book?.originName ?? '';
     // [批1a] showReadTitleAddition：关闭后章节/书源信息块整体不渲染
@@ -1340,8 +1337,13 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
               Positioned(
                 left: i * 46.0,
                 top: 0,
-                width: 48,
-                height: 48,
+                // [DEF-545-02] 中段动作按钮点击盒宽 46dp（与 46dp 步距相切
+                // → 相邻节点框互不重叠，坐标与参考版 3.26.34 的
+                // (162,24)-(208,64)/(208,24)-(254,64)/(254,24)-(300,64)
+                // 逐像素一致）；末位「更多操作」仍为 48dp（300,24)-(348,64)。
+                // 高统一 40dp（y24~64），视觉圆 40dp 位置不变。
+                width: topBarActions[i].id == kReaderMoreActionsId ? 48 : 46,
+                height: 40,
                 child: topBarActions[i].id == kReaderMoreActionsId
                     ? Align(
                         alignment: Alignment.topLeft,
@@ -1383,18 +1385,29 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
             final actionWidth = actionNaturalWidth
                 .clamp(0.0, maxActions)
                 .toDouble();
-            final back = Tooltip(
-              message: AppStrings.back,
-              child: _TopBarHitFrame(
-                hitKey: const ValueKey('reader-topbar-back-hit'),
-                label: AppStrings.back,
-                onTap: widget.onBack,
-                visual: _topBarVisualCircle(
-                  icon: Symbols.arrow_back,
-                  label: AppStrings.back,
-                  style: style,
-                  colors: colors,
-                  merged: false,
+            // [DEF-545-02] 点击框高 40dp（y24~64），本行行高仍由动作区
+            // （48dp）撑开，故用等高容器贴顶对齐：返回按钮点击框保持
+            // 48×40 且 y24~64，不被行内居中下移 4dp。
+            // 等高容器必须放在 Tooltip 之外：Tooltip 自身带语义节点，
+            // 若把它套在 48dp 容器里，无障碍节点框又会被撑成 48dp 高。
+            final back = SizedBox(
+              height: 48,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Tooltip(
+                  message: AppStrings.back,
+                  child: _TopBarHitFrame(
+                    hitKey: const ValueKey('reader-topbar-back-hit'),
+                    label: AppStrings.back,
+                    onTap: widget.onBack,
+                    visual: _topBarVisualCircle(
+                      icon: Symbols.arrow_back,
+                      label: AppStrings.back,
+                      style: style,
+                      colors: colors,
+                      merged: false,
+                    ),
+                  ),
                 ),
               ),
             );
@@ -1475,7 +1488,8 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
       isTopBar: true,
       borderRadius: BorderRadius.zero,
       fade: fade,
-      dragging: dragging,
+      // [DEF-545-03] 顶栏背景不随进度条拖动变淡（只有底部面板变淡）
+      dragging: false,
       child: topBarBackground,
     );
     final topBarContent = FadeTransition(
@@ -2614,6 +2628,11 @@ class _ReaderMenuPanelState extends ConsumerState<ReaderMenuPanel>
 /// 参考版顶栏按钮点击区统一为 y24~64（高 40dp），图标视觉中心 y≈48dp；
 /// 视觉圆下沿虽然探到 y68，但点击范围不再额外补 y64~68 的命中条——该 4dp
 /// 属于下方书名行（y64~112），点它应按书名行处理，避免两行抢同一段点击。
+///
+/// [DEF-545-02] 外层容器尺寸即无障碍/点击节点框尺寸：此前外层留了一个
+/// 48×48 的 SizedBox，节点框因此被撑成 48×48（y24~72），与要求及参考版
+/// 的 48×40（y24~64）不符。现在外层容器高恒为 40dp（与「更多操作」按钮
+/// 同构），视觉圆探出的 4dp 由 Stack 溢出绘制、不参与命中与节点框。
 class _TopBarHitFrame extends StatelessWidget {
   final Key? hitKey;
   final String label;
@@ -2632,46 +2651,38 @@ class _TopBarHitFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
+      // 宽 48dp（独立按钮）；中段动作由外层 Positioned 以 46dp 紧约束收窄
       width: 48,
-      height: 48,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned(
-            left: 0,
-            top: 0,
-            width: 48,
-            height: 40,
-            child: Semantics(
-              button: true,
-              label: label,
-              child: GestureDetector(
-                key: hitKey,
-                behavior: HitTestBehavior.opaque,
-                onLongPress: onLongPress,
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    onTap: onTap,
-                    customBorder: const StadiumBorder(),
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Positioned(
-                          left: 4,
-                          top: 4,
-                          width: 40,
-                          height: 40,
-                          child: visual,
-                        ),
-                      ],
-                    ),
+      height: 40,
+      child: Semantics(
+        button: true,
+        label: label,
+        child: GestureDetector(
+          key: hitKey,
+          behavior: HitTestBehavior.opaque,
+          onLongPress: onLongPress,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: onTap,
+              customBorder: const StadiumBorder(),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // 40dp 视觉圆：点击框内左/上各 4dp（中心 y≈48dp，与参考版
+                  // 一致）；下沿探出点击框 4dp，由 Stack 溢出绘制
+                  Positioned(
+                    left: 4,
+                    top: 4,
+                    width: 40,
+                    height: 40,
+                    child: visual,
                   ),
-                ),
+                ],
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

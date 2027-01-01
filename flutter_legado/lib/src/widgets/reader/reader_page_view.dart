@@ -289,6 +289,15 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
   // 状态栏/导航栏后可用高度变化需重新分页）— Qoder
   String _paginatedSysPadding = '';
 
+  /// [DEF-545-01] 分页缓存键新增窗口尺寸（横竖屏切换/窗口缩放后可用宽高
+  /// 变化必须重新分页）。
+  ///
+  /// 此前分页键只含系统栏 padding：横屏后 padding 未变时沿用了竖屏分页
+  /// 结果，正文 Column 在矮视口里溢出（设备验收 2.0.545 在横屏阅读菜单
+  /// 截图上出现的 `BOTTOM OVERFLOWED BY 261 PIXELS` 即此来源，非底部面板
+  /// 溢出）— full-stack-engineer
+  Size _paginatedScreenSize = Size.zero;
+
   // [UI-fix v2.0.3 | 2026-08-08] 分页缓存键纳入正文内容：编辑内容/反转
   // 内容保存后同章重载（reloadChapterContent）时正文变化但章节索引不变，
   // 不比对内容会命中旧分页缓存导致页面仍显示旧正文 — Qoder
@@ -1078,6 +1087,8 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     // 横屏双页；滚动模式 pageAnim==3 强制单页；桌面端以窗口宽 >=700
     // 作为平板语义）— Reasonix
     final screenSize = MediaQuery.of(context).size;
+    // [DEF-545-01] 窗口尺寸是否变化（横竖屏切换/窗口缩放）
+    final screenSizeChanged = screenSize != _paginatedScreenSize;
     final doublePage = switch (widget.doubleHorizontalPage) {
       1 => state.pageTurnMode != PageTurnMode.scroll,
       2 =>
@@ -1106,6 +1117,8 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
             margins != _paginatedMargins ||
             widget.pageChrome.layoutKey != _paginatedPageChrome ||
             sysPaddingKey != _paginatedSysPadding ||
+            // [DEF-545-01] 窗口尺寸变化（横竖屏切换/窗口缩放）同样重排
+            screenSizeChanged ||
             doublePage != _paginatedDoublePage ||
             widget.useZhLayout != _paginatedUseZhLayout ||
             widget.hangingPunctuation != _paginatedHangingPunctuation ||
@@ -1119,8 +1132,13 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     // [批16] 图片尺寸修订号变化且无其它排版变化时，保留当前阅读页
     // （避免异步测量完成后跳回章首）；其它重排仍沿用既有 currentChapterPos
     // 定位逻辑，保证纯文本行为零回归。
-    final bool imageOnlyChange =
-        ReaderImageSizeCache.revision != _paginatedImageRevision &&
+    //
+    // [DEF-545-01] 窗口尺寸变化（横竖屏切换/窗口缩放）同属「仅可用空间
+    // 变化」，与图片重排一并按原页号保留（clamp 到新页数），旋转后不跳回
+    // 章首。
+    final bool layoutSizeOnlyChange =
+        (ReaderImageSizeCache.revision != _paginatedImageRevision ||
+            screenSizeChanged) &&
         content == _paginatedContent &&
         chapterIndex == _paginatedChapterIndex &&
         fontSize == _paginatedFontSize &&
@@ -1287,6 +1305,7 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     _paginatedMargins = margins;
     _paginatedPageChrome = widget.pageChrome.layoutKey;
     _paginatedSysPadding = sysPaddingKey;
+    _paginatedScreenSize = screenSize;
     _paginatedDoublePage = doublePage;
     _paginatedUseZhLayout = widget.useZhLayout;
     _paginatedHangingPunctuation = widget.hangingPunctuation;
@@ -1301,8 +1320,9 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     // -1 = 哨兵跳末页（prevChapter 场景）；其他值 = 跳到对应页
     final notifier = ref.read(readerNotifierProvider.notifier);
     final chapterPos = ref.read(readerNotifierProvider).currentChapterPos;
-    if (imageOnlyChange && _paginatedPages.isNotEmpty) {
-      // 图片尺寸异步就绪：保留当前页（clamp 到新页数）
+    if (layoutSizeOnlyChange && _paginatedPages.isNotEmpty) {
+      // 图片尺寸异步就绪 / 窗口尺寸变化（横竖屏切换）：保留当前页
+      // （clamp 到新页数）
       _currentPageIndex = _currentPageIndex.clamp(
         0,
         _paginatedPages.length - 1,
@@ -1325,6 +1345,14 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
     // [批16] 图片尺寸异步预测量：未命中尺寸缓存时发起下载/解码，完成后
     // revision 变化触发一次重排（测量失败写占位标记，不重试）。
     _measureReaderImages(content, chapter, imageBaseUrl, state.currentBook);
+
+    // [DEF-545-01] 窗口尺寸变化后，相邻章预载页仍按旧尺寸排版，留在树里
+    // 会在新视口（横屏矮视口）里溢出并打出黄黑溢出条带，此处作废，由下面
+    // 的 _maybePreloadAdjacent 按新尺寸重新预载。
+    if (screenSizeChanged && !chapterChanged) {
+      _nextChapterPreview = null;
+      _prevChapterPreview = null;
+    }
 
     // 章边界预载（页末预载下一章首屏 / 页首预载上一章末屏）
     _maybePreloadAdjacent(state, eager: true);
@@ -2435,6 +2463,12 @@ class ReaderPageViewState extends ConsumerState<ReaderPageView> {
       final live = ref.read(readerNotifierProvider);
       if (live.currentChapterIndex != baseChapter ||
           live.currentBook?.bookUrl != baseBookUrl) {
+        return;
+      }
+      // [DEF-545-01] 预载期间可用宽高已变（横竖屏切换/窗口缩放重排过）：
+      // 按旧尺寸排出的预览页会在新视口里溢出，丢弃本次结果，由重排末尾的
+      // _maybePreloadAdjacent 按新尺寸重新预载
+      if (_pagedWidth != availableWidth || _pagedHeight != availableHeight) {
         return;
       }
       if (content.trim().isEmpty) {

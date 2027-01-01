@@ -55,6 +55,66 @@ const _chapters = [
   ),
 ];
 
+/// 顶栏按钮节点框断言（DEF-545-02）
+///
+/// 设备验收要求：所有顶栏按钮的无障碍/点击节点框高统一 40dp（y24~64），
+/// 相邻节点框互不重叠，视觉圆 40dp 的位置/外观不变。中段连续动作按参考版
+/// 3.26.34 的 46dp 步距取 46dp 宽（(162,24)-(208,64) 等逐像素一致），
+/// 返回与「更多操作」为 48×40。
+void _expectTopBarHitNodes(WidgetTester tester) {
+  const keys = [
+    'reader-topbar-back-hit',
+    'reader-topbar-action-download',
+    'reader-topbar-action-refresh',
+    'reader-topbar-action-change_source',
+    'reader-topbar-action-toc_rule',
+    'reader-topbar-action-charset',
+    'reader-topbar-more-actions',
+  ];
+  final rects = <String, Rect>{};
+  for (final key in keys) {
+    final finder = find.byKey(ValueKey(key));
+    if (finder.evaluate().isEmpty) continue;
+    final rect = tester.getRect(finder);
+    rects[key] = rect;
+    expect(rect.top, 24, reason: '$key 节点框顶边 y24');
+    expect(rect.height, 40, reason: '$key 节点框高 40dp（y24~64）');
+    // 无障碍节点框（uiautomator 读到的 bounds）与点击框同高，不再被外层
+    // 48×48 容器撑成 y24~72
+    expect(
+      tester.getSemantics(finder).rect.height,
+      40,
+      reason: '$key 无障碍节点框高 40dp',
+    );
+  }
+  expect(rects.length, greaterThanOrEqualTo(4), reason: '至少 返回 + 2 动作 + 更多');
+  // 任意两个顶栏按钮节点框不得重叠（设置编码右缘 302 与更多操作左缘 300
+  // 重叠 2dp 即设备验收报告的问题）
+  final entries = rects.entries.toList();
+  for (var i = 0; i < entries.length; i++) {
+    for (var j = i + 1; j < entries.length; j++) {
+      expect(
+        entries[i].value.overlaps(entries[j].value),
+        isFalse,
+        reason: '${entries[i].key} 与 ${entries[j].key} 节点框不得重叠',
+      );
+    }
+  }
+  // 视觉圆 40dp 位置/外观不变：返回 x16..56、更多 x304..344，中心 y48
+  expect(
+    tester.getRect(
+      find.byKey(const ValueKey('reader-topbar-icon-surface-返回')),
+    ),
+    const Rect.fromLTWH(16, 28, 40, 40),
+  );
+  expect(
+    tester.getRect(
+      find.byKey(const ValueKey('reader-topbar-icon-surface-更多操作')),
+    ),
+    const Rect.fromLTWH(304, 28, 40, 40),
+  );
+}
+
 void main() {
   late MockRustApi mockApi;
 
@@ -213,7 +273,17 @@ void main() {
       ),
       const Rect.fromLTWH(16, 28, 40, 40),
     );
-    // 顶栏动作点击区 48×40（y24~64），视觉圆仍为 40dp（中心 y48）
+    // 返回按钮节点/点击框 48×40（y24~64）：外层容器即节点框，不再被 48×48
+    // 容器撑高 8dp（DEF-545-02）
+    expect(
+      tester.getRect(find.byKey(const ValueKey('reader-topbar-back-hit'))),
+      const Rect.fromLTWH(12, 24, 48, 40),
+      reason: '返回按钮节点框 48×40（y24~64）',
+    );
+    // 顶栏中段动作点击区（DEF-545-02）：高统一 40dp（y24~64），宽与 46dp
+    // 步距一致为 46dp —— 与参考版 3.26.34 的 (162,24)-(208,64) /
+    // (208,24)-(254,64) / (254,24)-(300,64) 逐像素一致，相邻节点框相切
+    // 不重叠；视觉圆仍为 40dp（中心 y48，位置不变）
     for (final entry in const {
       'download': 162.0,
       'refresh': 208.0,
@@ -224,7 +294,7 @@ void main() {
       );
       expect(rect.left, entry.value);
       expect(rect.top, 24);
-      expect(rect.width, 48);
+      expect(rect.width, 46);
       expect(rect.height, 40);
     }
     expect(
@@ -431,6 +501,39 @@ void main() {
     expect(find.text('浏览器页'), findsOneWidget, reason: 'y132~140 章节行可点');
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('DEF-545-02 顶栏按钮节点框统一高 40dp（y24~64）且互不重叠（在线书 / 本地 TXT）', (
+    tester,
+  ) async {
+    // 在线书：返回 + 离线缓存 / 刷新章节 / 换源 + 更多操作
+    await pumpMenu(tester);
+    _expectTopBarHitNodes(tester);
+
+    // 本地 TXT 书（设备验收报告里的用例）：返回 + TXT 目录规则 / 设置编码 /
+    // 更多操作 —— 设置编码右缘不再与更多操作左缘重叠 2dp
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpMenu(tester, book: _localTxtBook);
+    _expectTopBarHitNodes(tester);
+    expect(
+      tester.getRect(
+        find.byKey(const ValueKey('reader-topbar-action-toc_rule')),
+      ),
+      const Rect.fromLTWH(208, 24, 46, 40),
+      reason: 'TXT 目录规则节点框 46×40（y24~64）',
+    );
+    expect(
+      tester.getRect(
+        find.byKey(const ValueKey('reader-topbar-action-charset')),
+      ),
+      const Rect.fromLTWH(254, 24, 46, 40),
+      reason: '设置编码节点框 46×40（y24~64），右缘 300 与更多操作相切',
+    );
+    expect(
+      tester.getRect(find.byKey(const ValueKey('reader-topbar-more-actions'))),
+      const Rect.fromLTWH(300, 24, 48, 40),
+      reason: '更多操作节点框 48×40（y24~64）',
+    );
   });
 
   testWidgets('顶栏点击内容层外包透明 Material：书名行水波纹有就近承载', (tester) async {
@@ -678,6 +781,147 @@ void main() {
       lessThanOrEqualTo(360.01),
       reason: '滚动后底部内容进入可见区域',
     );
+  });
+
+  testWidgets('DEF-545-01 640×360 横屏默认菜单：无溢出，面板全内容在屏内（无需滚动）', (
+    tester,
+  ) async {
+    // 设备验收 2.0.545 的复现尺寸：默认菜单样式（无亮度行、无浮动图标行）
+    await pumpMenu(tester, width: 640, height: 360);
+
+    expect(tester.takeException(), isNull, reason: '横屏打开菜单不得有布局溢出');
+    // 顶栏背景（含状态栏 24 + 内容 108/116）仍在屏内
+    expect(
+      tester.getRect(find.byKey(const ValueKey('reader-topbar-surface'))).top,
+      0,
+    );
+    // 底部面板：高 132dp，底部留 16dp 浮动边距 → y212..344，完整落在 360 内
+    final panel = tester.getRect(
+      find.byKey(const ValueKey('reader-bottom-panel-surface')),
+    );
+    expect(panel, const Rect.fromLTWH(16, 212, 608, 132));
+    expect(panel.bottom, lessThanOrEqualTo(360));
+    // 进度行与底栏五键全部可见
+    for (final key in const [
+      'reader-progress-prev-chapter',
+      'reader-progress-slider',
+      'reader-progress-next-chapter',
+    ]) {
+      final rect = tester.getRect(find.byKey(ValueKey(key)));
+      expect(rect.top, greaterThanOrEqualTo(0), reason: '$key 在屏内');
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key 在屏内');
+    }
+    for (final label in const ['全文搜索', '自动翻页', '目录', '朗读', '设置']) {
+      final rect = tester.getRect(find.byKey(ValueKey('reader-menu-action-$label')));
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$label 按钮在屏内');
+    }
+    // 内容未被裁切 → 滚动区无剩余可滚动距离（面板整体仍在 360 内）
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('reader-menu-bottom-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(
+      scrollable.position.maxScrollExtent,
+      0.0,
+      reason: '132dp 面板 + 16dp 边距在 640×360 无需滚动即可完整显示',
+    );
+  });
+
+  testWidgets('DEF-545-01 极矮横屏 640×260：面板溢出被滚动兜住，可上下滚到全部内容', (
+    tester,
+  ) async {
+    // 可用高度（260 - 顶栏 140 = 120）小于面板 148dp：必须由滚动区兜住，
+    // 既不报 RenderFlex 溢出，也能滚到被裁掉的底部按钮
+    await pumpMenu(tester, width: 640, height: 260);
+
+    expect(tester.takeException(), isNull, reason: '空间不足时不得溢出，只能滚动');
+    final scrollFinder = find.byKey(
+      const ValueKey('reader-menu-bottom-scroll'),
+    );
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(of: scrollFinder, matching: find.byType(Scrollable))
+          .first,
+    );
+    expect(
+      scrollable.position.maxScrollExtent,
+      greaterThan(0),
+      reason: '面板高度超出可用空间，存在可滚动距离',
+    );
+    final surfaceFinder = find.byKey(
+      const ValueKey('reader-bottom-panel-surface'),
+    );
+    final beforeRect = tester.getRect(surfaceFinder);
+    expect(
+      beforeRect.bottom,
+      greaterThan(260),
+      reason: '初始状态下底部面板被屏底裁掉',
+    );
+    await tester.drag(scrollFinder, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    final afterRect = tester.getRect(surfaceFinder);
+    expect(afterRect.top, lessThan(beforeRect.top), reason: '上滑后面板整体上移');
+    expect(
+      afterRect.bottom,
+      lessThanOrEqualTo(260.01),
+      reason: '滚动后底部内容进入可见区',
+    );
+    // 滚动到位后可点到最后一个按钮（设置）
+    expect(
+      tester.getRect(find.byKey(const ValueKey('reader-menu-action-设置'))).bottom,
+      lessThanOrEqualTo(260.01),
+    );
+  });
+
+  testWidgets('DEF-545-03 拖动进度条：只有底部面板背景变淡，顶栏背景保持不变', (
+    tester,
+  ) async {
+    await pumpMenu(tester);
+
+    Color topBarColor() => tester
+        .widget<Material>(find.byKey(const ValueKey('reader-topbar-surface')))
+        .color!;
+    Color panelColor() => tester
+        .widget<Material>(
+          find.byKey(const ValueKey('reader-bottom-panel-surface')),
+        )
+        .color!;
+
+    // 断开：默认 readMenuBlurAlpha=85 → 顶栏与底部面板背景都是 85% 不透明
+    final topBarBefore = topBarColor();
+    expect(topBarBefore.a, closeTo(0.85, 0.01));
+    expect(panelColor().a, closeTo(0.85, 0.01));
+
+    final slider = find.byKey(const ValueKey('reader-progress-slider'));
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    await tester.pump();
+    await gesture.moveBy(const Offset(40, 0));
+    await tester.pump();
+
+    // 参考版 3.26.34：拖动时只有底部面板表面降到不超过 30% 不透明
+    expect(
+      panelColor().a,
+      closeTo(0.30, 0.01),
+      reason: '拖动时底部面板背景变淡到 ≤30%',
+    );
+    expect(
+      topBarColor(),
+      topBarBefore,
+      reason: '拖动时顶栏背景保持常驻不透明度（DEF-545-03）',
+    );
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      panelColor().a,
+      closeTo(0.85, 0.01),
+      reason: '松手后底部面板背景恢复',
+    );
+    expect(topBarColor(), topBarBefore, reason: '顶栏背景全程不变');
   });
 
   for (final entry in const {

@@ -7,7 +7,7 @@
 // 4. 拖动被取消后拖动状态复位、外观恢复、不跳章；
 // 5. 菜单由显示变隐藏时复位拖动状态；
 // 6. 页模式但页数不可用时回退按章显示/跳章；
-// 7. 拖动时仅顶栏/底栏背景不透明度降低，图标/文字不变淡；
+// 7. 拖动时仅底部面板背景不透明度降低（顶栏背景不变），图标/文字不变淡；
 // 8. 「上一章」跳到上一章开头（toLast=false），「下一章」跳到下一章开头，
 //    菜单保持显示。
 library;
@@ -298,10 +298,13 @@ void main() {
     final beforeSlider = sliderValue(tester);
 
     final gesture = await dragSliderRight(tester, release: false);
-    final duringTopColor = tester
-        .widget<Material>(find.byKey(const ValueKey('reader-topbar-surface')))
+    // [DEF-545-03] 拖动变淡只作用于底部面板背景
+    final duringBottomColor = tester
+        .widget<Material>(
+          find.byKey(const ValueKey('reader-bottom-panel-surface')),
+        )
         .color!;
-    expect(duringTopColor.a, closeTo(0.3, 0.01));
+    expect(duringBottomColor.a, closeTo(0.3, 0.01));
 
     await gesture.cancel();
     await tester.pump();
@@ -343,14 +346,16 @@ void main() {
     final beforeSlider = sliderValue(tester);
 
     final gesture = await dragSliderRight(tester, release: false);
+    // [DEF-545-03] 拖动变淡只作用于底部面板背景
     expect(
       tester
           .widget<Material>(
-            find.byKey(const ValueKey('reader-topbar-surface')),
+            find.byKey(const ValueKey('reader-bottom-panel-surface')),
           )
           .color!
           .a,
       closeTo(0.3, 0.01),
+      reason: '拖动中底部面板变淡',
     );
 
     // 菜单由显示变为隐藏（动画淡出期间仍可检查状态已被复位）
@@ -359,7 +364,7 @@ void main() {
     expect(
       tester
           .widget<Material>(
-            find.byKey(const ValueKey('reader-topbar-surface')),
+            find.byKey(const ValueKey('reader-bottom-panel-surface')),
           )
           .color!
           .a,
@@ -516,7 +521,9 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('拖动变淡：仅降低顶栏/底栏背景不透明度，图标与文字不变淡', (tester) async {
+  testWidgets('拖动变淡：仅降低底部面板背景不透明度（顶栏不变），图标与文字不变淡', (
+    tester,
+  ) async {
     await pumpMenu(tester, progressBehavior: 'chapter');
     Color topColor() => tester
         .widget<Material>(find.byKey(const ValueKey('reader-topbar-surface')))
@@ -537,7 +544,9 @@ void main() {
         ?.color;
 
     final gesture = await dragSliderRight(tester, release: false);
-    expect(topColor().a, closeTo(0.3, 0.01), reason: '顶栏背景 alpha ≤ 30%');
+    // [DEF-545-03] 参考版 3.26.34：拖动时只有底部面板背景变淡，顶栏背景
+    // 保持常驻不透明度
+    expect(topColor().a, closeTo(0.85, 0.01), reason: '顶栏背景不变淡（85%）');
     expect(bottomColor().a, closeTo(0.3, 0.01), reason: '底栏背景 alpha ≤ 30%');
     // 内容层没有整体 Opacity/AnimatedOpacity 变淡
     expect(
@@ -582,7 +591,7 @@ void main() {
 
     await gesture.cancel();
     await tester.pump();
-    expect(topColor().a, closeTo(0.85, 0.01));
+    expect(topColor().a, closeTo(0.85, 0.01), reason: '顶栏背景全程不变');
     expect(bottomColor().a, closeTo(0.85, 0.01));
   });
 
@@ -682,12 +691,15 @@ void main() {
       contains('章'),
     );
 
-    Color topBarColor() => tester
-        .widget<Material>(find.byKey(const ValueKey('reader-topbar-surface')))
+    // [DEF-545-03] 拖动变淡只作用于底部面板背景，以它为拖动状态的可观察量
+    Color bottomColor() => tester
+        .widget<Material>(
+          find.byKey(const ValueKey('reader-bottom-panel-surface')),
+        )
         .color!;
 
     final gesture = await dragSliderRight(tester, release: false);
-    expect(topBarColor().a, closeTo(0.3, 0.01), reason: '拖动中背景变淡');
+    expect(bottomColor().a, closeTo(0.3, 0.01), reason: '拖动中背景变淡');
     expect(ctx.notifier.goToChapterTargets, isEmpty);
 
     // 拖动过程中当前章页数就绪：显示模式由按章切到按页
@@ -699,7 +711,7 @@ void main() {
       contains('页'),
     );
     expect(
-      topBarColor().a,
+      bottomColor().a,
       closeTo(0.85, 0.01),
       reason: '模式变化后立即结束拖动，背景恢复',
     );
