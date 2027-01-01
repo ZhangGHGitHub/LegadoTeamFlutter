@@ -1,0 +1,200 @@
+2.0.545 设备验收证据汇总（MuMu「Test测试」instance 1，192.168.100.62:5555）
+
+== 环境 ==
+MuMuManager info -v all: 实例 1 name="Test测试" is_android_started=true player_state=start_finished（index 0 "Test2" 未启动）
+adb devices: 192.168.100.62:5555 device product:r9q model:SM_G9900 device:r9q
+adb shell id: uid=2000(shell)（非 root）
+SM-G9900 / Android 15 / 1080x1920 / density 480（3px=1dp）
+截图: adb exec-out "screencap -p -d 4619827820427265280"（SurfaceFlinger --display-id 现场查得，HWC display 0）
+输入: adb shell "input -d 0 tap/swipe/motionevent <DOWN|MOVE|UP> x y"
+结构: uiautomator dump /data/local/tmp/ui.xml + exec-out cat（MSYS_NO_PATHCONV=1）
+拉文件: exec-out "run-as <pkg> cat ..."（二进制安全；adb shell cat 会被 Windows 行尾转换破坏）
+
+== 构建 / 安装 / 版本 ==
+HEAD cc1eec5632（版本递增 2.0.545+546）；功能提交 477c35f8b4
+flutter build apk --debug -> EXIT=0（Gradle 30.3s）；APK 336,190,807 字节（320.6M）
+00_build_log.txt 中 grep -cE "cargo|rustc" = 0（未重编 Rust）
+adb -s 192.168.100.62:5555 install -r app-debug.apk -> Success: streamed 336190807 bytes（00_install_log.txt）
+dumpsys package: versionName=2.0.545 versionCode=546 DEBUGGABLE
+  lastUpdateTime=2027-01-02 02:34:58；firstInstallTime=2026-11-19 08:20:16（未卸载/未清数据）
+
+== 验证前基线（安装后、导入测试书前） ==
+00_baseline_prefs.xml md5=51c397303d67fe14aa93a12d85c70018（14717 字节）
+00_baseline_legado.db: user_version=123, integrity_check=ok,
+  books=0, chapters=8, book_sources=0, cached_chapters=0,
+  readRecord=2（QA测试书一 1472658 / QA预加载书一 155726）,
+  readRecordDetail=0, readRecordSession=0, readRecordDaily=2026-12-27|2087 / 2026-12-28|4049
+
+测试书：qa_book_545.txt（20 章 × 40 段，135,837 字节，宿主留档于本目录），推到 /sdcard/Download 后经
+书架 → 更多 → 添加本地 → SAF 浏览到「下载」→ 选中 → 导入（our_03~our_10）；
+导入后书架 1 本，正文每章 22 页（便于按页/按章两种进度模式测试）。
+
+== 参考版 3.26.34 附加确认：拖动进度条松手是否回章首 ==
+（参考版当前阅读位置：斗罗大陆 最后一章 8/12 页，0.1%）
+ref_02_reader.png        打开阅读页：8/12 0.1%
+ref_03_menu.png/.xml     菜单默认样式（节点与 docs/RESEARCH_REF_32634_DEFAULT_MENU_20270101.md 一致）
+me DOWN 632 1584 -> ref_04a_down.png     按下瞬间：菜单背景无变化（diff 仅拇指高亮 + 状态栏时钟）
+me MOVE 400 1584 -> ref_04b_moved_hold.png  拖动中：正文实时翻页到 4/12 0.0%（与“按页显示进度实时翻页”一致）
+me UP   400 1584 -> ref_05_after_up.png     松手后：仍为 4/12，正文未回到章首
+ref_06_menu_closed.png   关闭菜单后 4/12 0.0%
+ref_07_back_to_shelf.png 返回书架；ref_08_reopen_reader.png 重新打开同一本书
+结论：ref_06 与 ref_08 截图 md5 完全相同（146d811e7ddb7a6d928bbe196f05f4e3）→ 重新打开仍为 4/12
+**结论：参考版在当前章节拖动进度条后松手不会回到章首，停在拖动到的页，且该位置被保存。**
+
+== 参考版补充取证（本轮新采，未改任何设置） ==
+ref_10_settings_sheet.*      阅读界面面板（全局页签）
+ref_11_menu_tab.*            菜单页签 → 子页签 菜单 / 底栏布局 / 顶栏布局
+ref_12/13_menu_tab_scrolled* 菜单子页签内：模糊半径 24 / 菜单不透明度 85 / 显示浮动图标（组）
+ref_13 显示浮动图标：分组标题 [96,1444][984,1496]=(32,481.3)-(328,498.7)，开关行 [132,1574][387,1635] 默认关（无「浮动图标位置」行）
+ref_14_topbar_tab.*          顶栏布局子页签：标题胶囊布局 / 菜单标题显示方式=在独立行上显示 / 配置顶部按钮 / 精简顶部按钮
+ref_15_title_mode_dialog.xml 菜单标题显示方式对话框共 4 项：
+   在应用栏上显示 [513,557][810,618]、在独立行上显示 [513,725][810,786]、
+   仅显示标题 [513,893][726,954]（第 3 项）、不显示 [513,1061][641,1122]
+
+== 我方 2.0.545 阅读菜单主界面默认样式（项目 1） ==
+our_11_menu_default.png/.xml（本地 TXT 书，第1章 1/22）
+节点（px / dp=px/3）：
+  返回        Button [36,72][180,216]  = (12.0,24.0)-(60.0,72.0)   48×48dp
+  TXT 目录规则 Button [624,72][768,216] = (208.0,24.0)-(256.0,72.0) 48×48dp
+  设置编码     Button [762,72][906,216] = (254.0,24.0)-(302.0,72.0) 48×48dp
+  更多操作     View   [900,72][1044,192]= (300.0,24.0)-(348.0,64.0) 48×40dp
+  书名        View   [0,192][1080,336]  = (0.0,64.0)-(360.0,112.0) clickable
+  上一章       View   [84,1512][228,1656]= (28.0,504.0)-(76.0,552.0)
+  进度        View   [264,1518][816,1650]=(88.0,506.0)-(272.0,550.0) desc「第 1 页，共 22 页, 进度」
+  下一章       View   [852,1512][996,1656]=(284.0,504.0)-(332.0,552.0)
+  全文搜索/自动翻页/目录/朗读/设置 = (28/92/156/220/284,564)-(76/140/204/268/332,612) 48×48dp，无文字标签节点
+面板像素几何（与参考版 20_ref_main_menu_default.png 逐项相同）：
+  我方 top(x=540)=1476, bottom=1871, left(y=1700)=48, right=1031, x=48 起始 y=1560
+  参考 top=1476, bottom=1871, left=48, right=1031, x=48 起始 y=1559
+  （面板 328×132dp，左右/底部各 16dp 边距，圆角 ~32dp）
+面板底色：我方 (76,76,76)，边框 (83,67,62)；参考 (42,34,36)，边框 (81,67,71)
+
+== 结构对照（我方 vs 参考版 3.26.34 默认样式） ==
+元素            我方 dp                   参考 dp                      差值
+书名行          (0,64)-(360,112)          (0,64)-(360,112)             0
+章节行          非独立节点（仅文本绘制）    (16,92)-(276,140) clickable  见 OBS
+来源行          本地书无来源               (276,92)-(344,140)           本地书不适用
+返回            (12,24)-(60,72) 48×48     (12,24)-(60,64) 48×40        高度 +8dp（DEF-545-02）
+顶栏中段按钮    (208..302,24)-(…,72) 48×48  (162..300,24)-(…,64) 46×40   高 +8dp；按钮数 2 vs 3（本地 TXT 少「离线缓存/刷新章节/换源」）
+更多操作        (300,24)-(348,64) 48×40   (300,24)-(348,64) 48×40       0
+上一章          (28,504)-(76,552)         (28,504)-(76,552)            0
+进度滑条        (88,506)-(272,550)        (88,506)-(272,550)           0
+下一章          (284,504)-(332,552)       (284,504)-(332,552)          0
+底栏 5 图标     (28/92/156/220/284,564)   (28/92/156/220/284,564)      0（均无文字标签）
+
+== 顶栏点击范围实测（项目 3）==
+our_12_tap_back_below64.png/.xml：点 (100,205) = (33dp,68dp)（在 48×48 节点内、48×40 之外）
+  → 只关闭菜单（遮罩），未触发返回，阅读页仍在
+our_14_tap_back_in64.png/.xml：点 (100,180) = (33dp,60dp)（48×40 内）
+  → 退出阅读页到书籍详情（出现 编辑书籍信息/分享/更多 + 书名 qa_book_545）
+说明：实际命中区为 48×40（y24~64），与参考版/要求一致；但无障碍节点框为 48×48（y24~72），与要求不符。
+
+== 滑条样式（项目 5）==
+滑块像素尺寸：我方 x 294..305（12px=4dp 宽），y 1518..1649（132px=44dp 高）
+              参考 x 554..565（12px=4dp），y 1518..1649（132px=44dp）——完全相同
+轨道：点状刻度轨道，我方未选段底色 (93,92,92)+刻度 (217,207,206)，选中段 (111,109,108)；
+      参考未选段 (90,63,71)+粉色刻度，选中段主题粉 (255,177,200)
+对照图：cmp_progress_row_our_top_ref_bottom.png（我方上 / 参考下）
+        cmp_progress_row_mid_our_top_ref_bottom.png（拖动后，滑块位于 19/22）
+
+== 按页显示进度：拖动实时翻页（项目 4） ==
+our_16_menu_before_drag.png（滑块 x≈294..305，进度 1/22）
+me DOWN 300 1584 -> our_17_drag_down.png（仅拇指高亮，背景未变）
+me MOVE 500 1584 -> our_18_drag_move500.png（正文已翻到 第19页附近，进度 19/22）
+me MOVE 700 1584 -> our_19_drag_move700.png + our_19_drag_move700.xml
+   结构 desc「第 19 页，共 22 页, 进度」（未松手即已翻页）
+me UP 700 1584 -> our_20_drag_released.png/.xml，仍为「第 19 页，共 22 页」
+结论：按页模式拖动时实时翻页 PASS。
+
+== 拖动时背景变淡范围（项目 4 子项）==
+我方（our_16/17/18/19/20）：面板(600,1500) 与 顶栏(540,60) 均 76→27（拖动一起变淡，松手恢复 76）
+参考（ref_03 vs ref_04b）：面板(600,1500) 42,34,36 → 见穿透正文变亮；顶栏(540,60) 保持 (42,34,36) 不变
+  （参考顶栏为约 90% 不透明：背后黑处取 42,34,36、背后白字处取 68,60,62，两个状态取值一致 → 透明度未变）
+结论：我方「菜单背景变淡」包含顶栏；参考版只有底部面板变淡（OBS-545-01）。
+
+== 按章显示进度：松手后跳转（项目 4） ==
+设置路径：我的 → 设置 → 阅读界面（阅读设置）→ 屏幕组 → 进度条行为 → 调整章节位置
+  （our_62/63/64/67/68/69；prefs progressBarBehavior=chapter）
+our_72_menu_chapter_mode.xml：进度 desc「第 1 章，共 20 章」
+me DOWN 300 1584 -> our_73_ch_down.png
+me MOVE 540 1584 -> our_74_ch_move540.png/.xml：desc「第 11 章，共 20 章」，正文仍为第1章（未实时翻页）
+me UP   540 1584 -> our_75_ch_released.png/.xml：正文变为「第11章 第1段…」，desc「第 11 章，共 20 章」
+结论：按章模式拖动期间只更新目标，松手后跳到第 11 章章首 PASS。
+恢复：进度条行为改回「调整本章页数」（our_85/86，prefs progressBarBehavior=page）
+
+== 上一章 / 下一章（项目 4） ==
+our_76_prev_chapter：点 (156,1584) → 正文「第10章 第1段」
+our_77_next_chapter：点 (924,1584) → 正文「第11章 第1段」
+菜单保持打开、进度同步更新。PASS
+
+== 点击书名进入书籍详情（项目 2） ==
+our_78_title_click.png/.xml：点 (540,264)（书名行 (0,64)-(360,112)）
+→ 进入书籍详情页（Back / 编辑书籍信息 / 分享 / 更多 / 书名 qa_book_545 / 未知作者 /
+   来源：qa_book_545.txt / 换源 / 已在书架 / 查看目录 / 阅读）
+与任务书一致；参考版同一点击是打开目录底部弹层并落在「信息」页签（见
+docs/RESEARCH_REF_32634_DEFAULT_MENU_20270101.md §3.8）——行为差异按任务书以我方为准。
+
+== 显示进度条设置（项目 6）==
+路径：阅读菜单 → 设置 → 菜单 → 底栏布局 → 滑动条显示样式
+our_30_bottom_bar_tab.xml：默认「常驻」；our_50_slider_mode_popup.xml 选项：常驻 / 不显示
+our_51_slider_hidden_set：改为「不显示」
+our_52_menu_no_progress.xml：上一章 / 进度 / 下一章 三个节点全部消失，底栏 5 图标仍在
+  面板几何：top(x=540)=1602（534dp），bottom=1871 → 面板高 90dp（原 132dp）
+恢复：our_54/55 → 「常驻」，prefs readSliderMode=0 PASS
+
+== 显示浮动图标开关与位置（项目 7）==
+路径：阅读菜单 → 设置 → 菜单 → 全局（子页签）→ 滚到底
+our_42/43：显示浮动图标 默认 checked=false（关闭），此时无「浮动图标位置」行
+our_43_floating_on：点亮后出现位置行（值「右下」）our_44/45：
+  选项 左上 / 右上 / 左下 / 右下，默认 右下（对应参考版 titleBarIconPosition=3）
+our_46_menu_floating_on.xml：菜单内出现浮动图标行，5 个 48×48 按钮
+  x = (104.0,428.0)-(152,…) … (296,428)-(344,476)（y 428..476dp）
+参考版同样位置（右下）17_floating_pos_bottomend.xml：
+  x 完全相同 (104..344)，y = (154.3..202.3)dp —— 垂直位置不同（OBS-545-04）
+恢复：our_48 → 关闭，prefs showTitleBarIcons=false，位置行消失 PASS
+
+== 标题显示方式第三个「仅显示标题」（项目 8）==
+路径：设置 → 菜单 → 顶栏布局 → 标题显示方式
+our_34_title_mode_dialog.xml：共 4 项——顶栏显示 / 另起一行 / 仅显示标题 / 不显示
+  （第 3 项即「仅显示标题」）
+参考版 ref_15_title_mode_dialog.xml：在应用栏上显示 / 在独立行上显示 / 仅显示标题 / 不显示
+our_35/36：选「仅显示标题」→ prefs titleBarMode=2；菜单里书名改为顶栏行内 (60,32)-(192,64)，
+  章节行不再显示
+恢复：our_40/41 → 「另起一行」，prefs titleBarMode=1 PASS
+
+== 横屏（项目 9）==
+路径：我的 → 设置 → 阅读界面 → 屏幕方向 → 横屏（our_87/88）
+进入阅读页（our_89，屏幕 1920×1080，mCurrentRotation=ROTATION_90）
+our_90_menu_landscape.png/.xml：菜单打开，节点
+  返回 (12,24)-(60,72)；书名 (0,64)-(640,112)；上一章 (28,224)-(76,272)；
+  进度 (88,226)-(552,270) desc「第 1 页，共 22 页」；下一章 (564,224)-(612,272)；
+  底栏 5 图标 y 284..332dp
+截图出现 Flutter 调试溢出条带「BOTTOM OVERFLOWED BY 261 PIXELS」
+logcat：01-02 02:49:45.373 flutter : A RenderFlex overflowed by 261 pixels on the bottom.
+        01-02 02:49:45.374 flutter : [AppLog] [布局告警] A RenderFlex overflowed by 270 pixels on the bottom.
+our_91_landscape_scroll1 / our_92_landscape_scroll2：两次上下滑动后节点坐标完全不变 → 不能滚动
+结论：横屏时底部面板溢出 87dp 且未提供滚动 —— DEF-545-01。
+恢复：our_101/102 → 屏幕方向改回「跟随系统」（prefs screenOrientation=0）；
+  设备仍停在 ROTATION_90，重启应用无效，最后用
+  settings put system accelerometer_rotation 0; settings put system user_rotation 0 转回竖屏，
+  再把 accelerometer_rotation 复原为 1（基线值）。见 OBS-545-08。
+
+== 清理 ==
+cl_01_shelf → 更多 → 书架管理 → 删除 → 「删除源文件」checked=true → 删除
+cl_05_after_delete：书架为空 / 已删除 1 本书籍
+cl_06_db_before_clean.db：books=1, chapters=28, readRecord=3, readRecordDetail=1,
+  readRecordSession=5, readRecordDaily=3(含 2027-01-02|581)
+  → 本地测试书的 books/chapters 行未随 UI 删除消失（源文件已删；2.0.544 同路径 books=0）OBS-545-07
+源文件 cache/file_picker/1798828612157/ 已空；/sdcard/Download/qa_book_545.txt 已删
+sqlite3 删除：books where name='qa_book_545'、chapters where bookUrl like '%qa_book_545%'、
+  readRecord/readRecordDetail/readRecordSession where bookName='qa_book_545'、
+  readRecordDaily where date='2027-01-02'
+写回 prefs：00_baseline_prefs.xml（run-as cp）→ cl_09_prefs_final.xml md5 与基线一致
+  51c397303d67fe14aa93a12d85c70018
+测试期间 prefs 与基线的差异（cl_08）：flutter.readSliderMode=0、flutter.showTitleBarIcons=false、
+  flutter.titleBarMode=1、flutter.title_bar_mode_migrated_v1=true（均为默认值/迁移标记，已随基线写回清除）
+重启后 cl_11_db_final.db：user_version=123, integrity_check=ok, books=0, chapters=8,
+  book_sources=0, cached_chapters=0, readRecord=2（原基线两行）,
+  readRecordDetail=0, readRecordSession=0, readRecordDaily=2026-12-27|2087 / 2026-12-28|4049
+cl_12_prefs_final2.xml 与基线逐键一致（仅文件 md5 不同，键值零差异）
+cl_07/cl_10：书架空态；版本 2.0.545/546；logcat -b crash grep -c io.legado.flutter_legado = 0
