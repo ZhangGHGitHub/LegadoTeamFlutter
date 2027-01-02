@@ -31,6 +31,7 @@ import 'package:flutter_legado/src/providers/audio/audio_notifier.dart';
 import 'package:flutter_legado/src/providers/providers.dart';
 import 'package:flutter_legado/src/providers/reader/reader_notifier.dart';
 import 'package:flutter_legado/src/routes.dart';
+import 'package:flutter_legado/src/screens/reader_book_sheet.dart';
 import 'package:flutter_legado/src/screens/reader_config_panel.dart'
     show readerAdvConfigProvider;
 import 'package:flutter_legado/src/screens/reader_screen.dart';
@@ -448,13 +449,15 @@ void main() {
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
 
-    // 目录：关闭速度页（隐藏菜单）并打开目录
+    // 目录：关闭速度页（隐藏菜单）并打开目录底部弹层
     await _tapCenter(tester);
     expect(find.byKey(const ValueKey('reader-auto-read-page')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('reader-auto-read-catalog')));
     await tester.pumpAndSettle();
-    expect(find.text('目录页'), findsOneWidget);
+    expect(find.byType(ReaderBookSheet), findsOneWidget);
     expect(container.read(readerNotifierProvider).showControls, isFalse);
+    // 关闭弹层（TocScreen 内嵌实例持有 1s 缓存轮询定时器，显式卸载防泄漏）
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('返回键：自动翻页中只停止自动翻页，速度页保持；再返回逐级处理', (tester) async {

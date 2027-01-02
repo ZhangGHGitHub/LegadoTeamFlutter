@@ -3888,6 +3888,23 @@ class AppStrings {
 
   // ----- 目录 / 书签 / 标注（toc_screen） -----
   static String get reparseToc => _get('重新解析目录', 'Reparse chapters');
+  static String get searchChapters => _get('搜索章节…', 'Search chapters…');
+  static String get downloadAll => _get('下载全部', 'Download all');
+  static String get bookRemarkLabel => _get('备注', 'Remark');
+  static String downloadSelectedCount(int count) => _locale == 'zh'
+      ? '下载选中（$count）'
+      : 'Download selected ($count)';
+  static String tocQueuedSelected(int count) => _locale == 'zh'
+      ? '已加入缓存队列（$count 章）'
+      : 'Added to cache queue ($count chapters)';
+  /// 下载选中章节部分成功提示（审查 P2-1）：同时提示成功与失败数量。
+  static String tocQueuedSelectedPartial(int queued, int failed) =>
+      _locale == 'zh'
+          ? '已加入下载队列 $queued 章，$failed 章失败'
+          : '$queued chapter(s) added to the download queue, $failed failed';
+  /// 下载选中章节全部失败提示（审查 P2-1）。
+  static String get tocSelectedDownloadFailed =>
+      _get('下载选中章节失败', 'Failed to download selected chapters');
   static String get reverseToc => _get('倒序目录', 'Reverse chapters');
   static String get loadCharCount => _get('加载字数', 'Load word count');
   static String get exportMarkdown => _get('导出 Markdown', 'Export Markdown');

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:html/parser.dart' as html_parser;
 import 'package:material_symbols_icons/symbols.dart';
 import '../widgets/md3_fast_scroller.dart';
 import '../widgets/app_scaffold.dart';
@@ -93,7 +94,29 @@ class TocScreen extends ConsumerStatefulWidget {
   /// 书籍对象（路由参数规范化：优先使用 Book 对象）
   final Book book;
 
-  const TocScreen({super.key, required this.book});
+  /// 嵌入式模式：不渲染全屏 AppScaffold/顶栏/跳转 FAB，只渲染
+  /// TabBar + TabBarView 内容（供阅读页目录底部弹层复用同一套状态与逻辑）。
+  final bool embedded;
+
+  /// 是否显示「信息」Tab（参考版底部弹层 4 Tab 的信息页）。
+  /// 全屏路径仍为 3 Tab（目录/书签/标注），保持既有行为不变。
+  final bool showInformationTab;
+
+  /// 初始选中 Tab 下标（全屏目录 0；底部弹层目录为信息 Tab 后的 1；
+  /// 书签长按进全屏页传 1）。
+  final int initialTabIndex;
+
+  /// Tab 长按回调（底部弹层用：关弹层并打开对应全屏页；「笔记」无动作）。
+  final ValueChanged<int>? onTabLongPress;
+
+  const TocScreen({
+    super.key,
+    required this.book,
+    this.embedded = false,
+    this.showInformationTab = false,
+    this.initialTabIndex = 0,
+    this.onTabLongPress,
+  });
 
   @override
   ConsumerState<TocScreen> createState() => _TocScreenState();
@@ -108,6 +131,20 @@ class _TocScreenState extends ConsumerState<TocScreen>
   final ScrollController _tocScrollController = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
   SettingsService get _settings => ref.read(settingsProvider);
+
+  /// 底部弹层目录页多选态：已选章节 index 集合（仅 embedded 模式启用）。
+  /// 行长按进入多选；多选态点击行/状态图标语义切换为选择而非跳章/下载。
+  final Set<int> _selectedChapterIndices = <int>{};
+
+  /// 当前是否处于多选态（底部弹层目录页右下角 FAB 组据此显隐）。
+  bool get _selectionActive => _selectedChapterIndices.isNotEmpty;
+
+  /// Tab 下标映射（信息 Tab 可选，嵌入模式 4 Tab 时目录/书签/笔记顺延 1）。
+  int get _catalogTabIndex => widget.showInformationTab ? 1 : 0;
+  int get _bookmarkTabIndex => widget.showInformationTab ? 2 : 1;
+  int get _marksTabIndex => widget.showInformationTab ? 3 : 2;
+  bool get _isCatalogTabSelected => _tabController.index == _catalogTabIndex;
+  bool get _isBookmarkTabSelected => _tabController.index == _bookmarkTabIndex;
 
   /// 搜索防抖计时器（300ms，对齐任务规范）
   Timer? _debounce;
@@ -212,7 +249,17 @@ class _TocScreenState extends ConsumerState<TocScreen>
   void initState() {
     super.initState();
     _book = widget.book;
-    _tabController = TabController(length: 3, vsync: this)
+    final tabCount = widget.showInformationTab ? 4 : 3;
+    final initialTab = widget.initialTabIndex < 0
+        ? 0
+        : (widget.initialTabIndex >= tabCount
+              ? tabCount - 1
+              : widget.initialTabIndex);
+    _tabController = TabController(
+      length: tabCount,
+      initialIndex: initialTab,
+      vsync: this,
+    )
       // Tab 切换需刷新溢出菜单条件显隐与底部信息条（对齐原版 onMenuOpened）
       ..addListener(() {
         if (mounted) setState(() {});
@@ -715,6 +762,121 @@ class _TocScreenState extends ConsumerState<TocScreen>
     });
   }
 
+  // ===== 底部弹层目录页多选态（仅 embedded 模式使用） =====
+
+  void _toggleChapterSelection(int index) {
+    setState(() {
+      final next = Set<int>.of(_selectedChapterIndices);
+      if (!next.remove(index)) next.add(index);
+      _selectedChapterIndices
+        ..clear()
+        ..addAll(next);
+    });
+  }
+
+  void _clearChapterSelection() {
+    setState(() => _selectedChapterIndices.clear());
+  }
+
+  /// 全选当前展示列表中的非卷章节（对齐参考版 TocIntent.SelectAll）。
+  void _selectAllChapters() {
+    setState(() {
+      _selectedChapterIndices
+        ..clear()
+        ..addAll(
+          _displayEntries
+              .where((e) => !e.value.isVolume)
+              .map((e) => e.value.index),
+        );
+    });
+  }
+
+  /// 反选当前展示列表中的非卷章节（对齐参考版 TocIntent.InvertSelection）。
+  void _invertChapterSelection() {
+    setState(() {
+      final displayed = _displayEntries
+          .where((e) => !e.value.isVolume)
+          .map((e) => e.value.index)
+          .toSet();
+      final next = Set<int>.of(displayed);
+      for (final idx in displayed) {
+        if (_selectedChapterIndices.contains(idx)) {
+          next.remove(idx);
+        } else {
+          next.add(idx);
+        }
+      }
+      _selectedChapterIndices
+        ..clear()
+        ..addAll(next);
+    });
+  }
+
+  /// 为选中章节添加书签（章首位置，对齐参考版 AddBookmarksForSelected）。
+  Future<void> _addBookmarksForSelected() async {
+    final indices = _selectedChapterIndices.toList()..sort();
+    final notifier = ref.read(bookmarkNotifierProvider.notifier);
+    try {
+      for (final idx in indices) {
+        final chapter = _chapters.where((c) => c.index == idx).firstOrNull;
+        if (chapter == null) continue;
+        await notifier.addBookmark(
+          bookName: _book.name,
+          bookAuthor: _book.author,
+          chapterIndex: idx,
+          chapterPos: 0,
+          chapterName: chapter.title,
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppStrings.bookmarkAddedSimple)));
+      setState(() => _selectedChapterIndices.clear());
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.bookmarkAddFailed(errorMessage(e)))),
+      );
+    }
+  }
+
+  /// 下载选中的章节（逐章入缓存队列；删除配音/删除听书音频我方暂无能力）。
+  Future<void> _downloadSelectedChapters() async {
+    final indices = _selectedChapterIndices.toList()..sort();
+    final api = ref.read(bookApiProvider);
+    var failures = 0;
+    for (final idx in indices) {
+      try {
+        await api.cacheDownloadStart(_book.bookUrl, idx, idx);
+      } catch (_) {
+        failures++;
+      }
+    }
+    if (!mounted) return;
+    final total = indices.length;
+    final succeeded = total - failures;
+    // [审查 P2-1] 区分三种结果：全部成功 / 部分成功 / 全部失败。
+    // 修前部分失败时把失败计数直接传给 tocCacheStartFailed，会显示成
+    // 「缓存启动失败：2」；现按语义提示成功与失败数量。
+    if (failures == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.tocQueuedSelected(total))),
+      );
+    } else if (succeeded == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.tocSelectedDownloadFailed)),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppStrings.tocQueuedSelectedPartial(succeeded, failures)),
+        ),
+      );
+    }
+    setState(() => _selectedChapterIndices.clear());
+  }
+
   /// 滚动定位到指定章节 index（按展示列表位置 * 行高估算偏移）
   void _scrollToChapter(int chapterIndex) {
     if (!_tocScrollController.hasClients) return;
@@ -763,9 +925,8 @@ class _TocScreenState extends ConsumerState<TocScreen>
   // ===== 溢出菜单（对齐 book_toc.xml 顺序 + TocActivity.onMenuOpened 条件显隐） =====
 
   List<PopupMenuEntry<String>> _buildMenuItems(bool globalReplaceDefault) {
-    final tab = _tabController.index;
     final items = <PopupMenuEntry<String>>[];
-    if (tab == 0) {
+    if (_isCatalogTabSelected) {
       // menu_group_text：仅本地 TXT 书可见（对齐原版 isLocalTxt 判定）
       if (_isLocalTxt) {
         items.add(
@@ -827,7 +988,7 @@ class _TocScreenState extends ConsumerState<TocScreen>
           child: Text(AppStrings.loadCharCount),
         ),
       );
-    } else if (tab == 1) {
+    } else if (_isBookmarkTabSelected) {
       // menu_group_bookmark：书签 Tab 可见
       items.add(
         PopupMenuItem(
@@ -974,6 +1135,18 @@ class _TocScreenState extends ConsumerState<TocScreen>
         final next = !_loadWordCount;
         await _settings.setTocLoadWordCount(next);
         if (mounted) setState(() => _loadWordCount = next);
+        break;
+      case 'downloadAll':
+        // 底部弹层目录 ⋮ 菜单：下载全部（0..末章入缓存队列）
+        await _downloadAllChapters();
+        break;
+      case 'updateToc':
+        // 底部弹层目录 ⋮ 菜单：本地书重跑 TXT 解析，在线书走 refreshToc
+        if (_isLocal) {
+          await _reparseLocalToc();
+        } else {
+          await _refreshTocFromSource();
+        }
         break;
       case 'exportBookmark':
         // [Task #40 | 2026-08-09] §5.11-5 接线：导出书签 JSON
@@ -1166,6 +1339,9 @@ class _TocScreenState extends ConsumerState<TocScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.embedded) {
+      return _buildEmbeddedContent(context);
+    }
     final cs = Theme.of(context).colorScheme;
     // [批7a P2-1] 全局默认替换净化开关（provider 未就绪回落 true）
     final globalReplaceDefault =
@@ -1228,7 +1404,7 @@ class _TocScreenState extends ConsumerState<TocScreen>
           // 且存在卷时显示，下拉菜单「展开所有卷/折叠所有卷」，图标
           // FormatListBulleted）。参考版菜单第三段「快速跳转各卷」属导航
           // 能力、与折叠无关，不在本次范围。
-          if (_tabController.index == 0 && _chapters.any((c) => c.isVolume))
+          if (_isCatalogTabSelected && _chapters.any((c) => c.isVolume))
             PopupMenuButton<String>(
               tooltip: AppStrings.volumeManagement,
               icon: const Icon(Symbols.format_list_bulleted_rounded),
@@ -1289,10 +1465,416 @@ class _TocScreenState extends ConsumerState<TocScreen>
       // 仅目录 Tab 显示；AnimatedBuilder 保证切页签时显隐即时刷新 — Qoder
       floatingActionButton: AnimatedBuilder(
         animation: _tabController,
-        builder: (context, _) => _tabController.index == 0
+        builder: (context, _) => _isCatalogTabSelected
             ? _buildJumpFab(context)
             : const SizedBox.shrink(),
       ),
+    );
+  }
+
+  // ===== 嵌入式内容（阅读页目录底部弹层复用同一套状态与逻辑） =====
+
+  Widget _buildEmbeddedContent(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Column(
+        children: [
+          _buildEmbeddedTabBar(context),
+          Expanded(
+            child: Stack(
+              children: [
+                TabBarView(
+                  controller: _tabController,
+                  children: [
+                    if (widget.showInformationTab)
+                      _buildInformationTab(context),
+                    _buildChapterTab(context, embedded: true),
+                    _buildBookmarkTab(context),
+                    _buildHighlightTab(context),
+                  ],
+                ),
+                if (widget.embedded &&
+                    _isCatalogTabSelected &&
+                    _selectionActive)
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: _buildSelectionFab(context),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmbeddedTabBar(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: TabBar(
+          controller: _tabController,
+          tabAlignment: TabAlignment.fill,
+          onTap: (_) {
+            // 底部弹层切 Tab 时清搜索与多选（对齐参考版 onTabSelected）。
+            _debounce?.cancel();
+            _searchCtrl.clear();
+            setState(() {
+              _searchKey = '';
+              _selectedChapterIndices.clear();
+            });
+          },
+          labelColor: cs.primary,
+          unselectedLabelColor: cs.onSurfaceVariant,
+          indicatorColor: cs.primary,
+          dividerColor: Colors.transparent,
+          labelStyle: Theme.of(
+            context,
+          ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w500),
+          unselectedLabelStyle: Theme.of(
+            context,
+          ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w500),
+          tabs: [
+            if (widget.showInformationTab)
+              _buildSheetTab(0, AppStrings.infoTab),
+            _buildSheetTab(_catalogTabIndex, AppStrings.catalog),
+            _buildSheetTab(_bookmarkTabIndex, AppStrings.bookmarksLabel),
+            // 底部弹层对齐参考版 4 Tab 文案「笔记」；全屏路径仍为「标注」。
+            _buildSheetTab(_marksTabIndex, AppStrings.note),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSheetTab(int index, String text) {
+    return GestureDetector(
+      onLongPress: widget.onTabLongPress == null
+          ? null
+          : () => widget.onTabLongPress!(index),
+      child: Tab(text: text),
+    );
+  }
+
+  /// 信息 Tab（参考版 ReaderBookInformation）：作者/来源/备注/简介 四行卡片。
+  ///
+  /// 备注行先占位：我方 Book 尚无 remark 字段（书籍备注第三批才做），
+  /// 无值时显示 `--`；将来接入字段后替换 [_bookRemark] 的数据源即可。
+  Widget _buildInformationTab(BuildContext context) {
+    final source = _book.originName.trim().isNotEmpty
+        ? _book.originName
+        : _book.origin;
+    final intro = _formatReadableText(
+      (_book.customIntro?.isNotEmpty ?? false) ? _book.customIntro! : _book.intro,
+    );
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      children: [
+        _buildInformationRow(context, AppStrings.author, _book.author),
+        _buildInformationRow(context, AppStrings.source, source),
+        _buildInformationRow(context, AppStrings.bookRemarkLabel, '--'),
+        _buildInformationRow(context, AppStrings.bookIntroLabel, intro),
+      ],
+    );
+  }
+
+  Widget _buildInformationRow(BuildContext context, String label, String value) {
+    final cs = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final displayValue = value.trim().isEmpty ? '--' : value;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      color: cs.surfaceContainerLow,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: textTheme.labelMedium?.copyWith(
+                color: cs.primary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              displayValue,
+              style: textTheme.bodyMedium?.copyWith(
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 参考版 HtmlFormatter.formatReadableText 的 Dart 等价实现：
+  /// 去 `<usehtml>/<useweb>/<md>` 前缀、丢 `@onclick:JS` 片段（只留按钮文字）、
+  /// 块级标签转行、剥除其余标签与脚本/样式、解码实体、不补段首缩进。
+  String _formatReadableText(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return '';
+    var body = raw.trim();
+    final prefix = RegExp(r'^<(usehtml|useweb|md)>', caseSensitive: false);
+    final m = prefix.firstMatch(body);
+    if (m != null) {
+      final lastLt = body.lastIndexOf('<');
+      body = lastLt > m.end
+          ? body.substring(m.end, lastLt)
+          : body.substring(m.end);
+    }
+    body = body.replaceAll(
+      RegExp(r'@onclick:[^<\n]*', caseSensitive: false),
+      '',
+    );
+    body = body.replaceAll(
+      RegExp(
+        r'</?(?:div|p|br|hr|h\d|article|dd|dl)[^>]*>',
+        caseSensitive: false,
+      ),
+      '\n',
+    );
+    body = body.replaceAll(
+      RegExp(
+        r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>',
+        caseSensitive: false,
+        dotAll: true,
+      ),
+      '',
+    );
+    body = body.replaceAll(RegExp(r'</?[a-zA-Z]+(?=[ >])[^<>]*>'), '');
+    // [审查 P2-2] 空白实体归一化（对齐参考版 HtmlFormatter.kt nbspRegex/
+    // espRegex/noPrintRegex）：&nbsp;（连续多个合并为一个）/&ensp;/&emsp;
+    // → 普通空格；&thinsp;/&zwnj;/&zwj; → 移除。先按参考版在解析前替换
+    // 命名实体，再在 parseFragment().text 解码后兜底归一化 literal
+    // Unicode 空白字符（Dart 侧 .text 只解码实体、不归一化）。
+    body = body.replaceAll(RegExp(r'(?:&nbsp;)+', caseSensitive: false), ' ');
+    body = body.replaceAll(
+      RegExp(r'&ensp;|&emsp;', caseSensitive: false),
+      ' ',
+    );
+    body = body.replaceAll(
+      RegExp(r'&thinsp;|&zwnj;|&zwj;', caseSensitive: false),
+      '',
+    );
+    final text = html_parser.parseFragment(body).text ?? '';
+    final normalized = text
+        .replaceAll('\u00a0', ' ')
+        .replaceAll('\u2002', ' ')
+        .replaceAll('\u2003', ' ')
+        .replaceAll('\u2009', '')
+        .replaceAll('\u200c', '')
+        .replaceAll('\u200d', '');
+    return normalized.replaceAll(RegExp(r'\s*\n+\s*'), '\n').trim();
+  }
+
+  /// 目录页顶部工具行（底部弹层形态）：常驻搜索框 + 替换/字数/倒序 + ⋮。
+  Widget _buildSheetTocToolbar(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    // [批7a P2-1] 全局默认替换净化开关（provider 未就绪回落 true）
+    final globalReplaceDefault =
+        ref.watch(replaceEnableDefaultProvider).value ?? true;
+    final useReplace = effectiveReplaceRuleEnabled(_book, globalReplaceDefault);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Expanded(child: _buildCompactSearchField(context)),
+          const SizedBox(width: 8),
+          _buildSheetToolIcon(
+            context,
+            selected: useReplace,
+            icon: Icons.find_replace_rounded,
+            tooltip: AppStrings.useReplaceRules,
+            onTap: () => unawaited(_handleMenu('useReplace')),
+          ),
+          const SizedBox(width: 8),
+          _buildSheetToolIcon(
+            context,
+            selected: _loadWordCount,
+            icon: Icons.numbers_rounded,
+            tooltip: AppStrings.loadCharCount,
+            onTap: () => unawaited(_handleMenu('loadWordCount')),
+          ),
+          const SizedBox(width: 8),
+          _buildSheetToolIcon(
+            context,
+            selected: _book.readConfig?.reverseToc ?? false,
+            icon: Icons.swap_vert_rounded,
+            tooltip: AppStrings.reverseToc,
+            onTap: () => unawaited(_handleMenu('reverseToc')),
+          ),
+          const SizedBox(width: 8),
+          PopupMenuButton<String>(
+            tooltip: AppStrings.moreActions,
+            onSelected: _handleMenu,
+            itemBuilder: (_) => _buildSheetTocMenuItems(),
+            padding: EdgeInsets.zero,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.more_vert_rounded,
+                size: 16,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactSearchField(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Symbols.search_rounded, size: 14, color: cs.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: _onSearchChanged,
+              decoration: InputDecoration(
+                hintText: AppStrings.searchChapters,
+                isCollapsed: true,
+                border: InputBorder.none,
+                hintStyle: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+              ),
+              style: TextStyle(color: cs.onSurface, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSheetToolIcon(
+    BuildContext context, {
+    required bool selected,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: selected ? cs.secondaryContainer : cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(
+            icon,
+            size: 16,
+            color: selected ? cs.onSecondaryContainer : cs.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 底部弹层目录 ⋮ 菜单（对齐参考版 ReaderBookTocMenu）：
+  /// 下载全部 / 展开全部卷 / 收起全部卷 / 更新目录 /
+  /// 本地目录规则[仅本地 txt] / 长章分卷[仅在线]。
+  List<PopupMenuEntry<String>> _buildSheetTocMenuItems() {
+    final items = <PopupMenuEntry<String>>[
+      PopupMenuItem(value: 'downloadAll', child: Text(AppStrings.downloadAll)),
+    ];
+    if (_chapters.any((c) => c.isVolume)) {
+      items.add(
+        PopupMenuItem(
+          value: 'expandAllVolumes',
+          child: Text(AppStrings.expandAllVolumes),
+        ),
+      );
+      items.add(
+        PopupMenuItem(
+          value: 'collapseAllVolumes',
+          child: Text(AppStrings.collapseAllVolumes),
+        ),
+      );
+    }
+    items.add(
+      PopupMenuItem(value: 'updateToc', child: Text(AppStrings.updateToc)),
+    );
+    if (_isLocalTxt) {
+      items.add(
+        PopupMenuItem(
+          value: 'tocRegex',
+          child: Text(AppStrings.txtTocRulesLabel),
+        ),
+      );
+    }
+    if (!_isLocal) {
+      items.add(
+        CheckedPopupMenuItem(
+          value: 'splitLongChapter',
+          checked: _book.readConfig?.splitLongChapter ?? true,
+          child: Text(AppStrings.splitLongChapter),
+        ),
+      );
+    }
+    return items;
+  }
+
+  /// 多选态右下角 FAB 组（全选/反选/添加书签/下载选中/取消）。
+  ///
+  /// 删除配音/删除听书音频我方暂无对应能力，本步登记遗留、不展示。
+  Widget _buildSelectionFab(BuildContext context) {
+    final actions = <(IconData, String, VoidCallback)>[
+      (Icons.select_all_rounded, AppStrings.selectAll, _selectAllChapters),
+      (Icons.swap_vert_rounded, AppStrings.invertSelection, _invertChapterSelection),
+      (
+        Icons.bookmark_add_rounded,
+        AppStrings.addBookmark,
+        () => unawaited(_addBookmarksForSelected()),
+      ),
+      (
+        Icons.download_rounded,
+        AppStrings.downloadSelectedCount(_selectedChapterIndices.length),
+        () => unawaited(_downloadSelectedChapters()),
+      ),
+      (Icons.close_rounded, AppStrings.cancel, _clearChapterSelection),
+    ];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        for (final (icon, label, onTap) in actions)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: FilledButton.tonalIcon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 20),
+              label: Text(label),
+            ),
+          ),
+      ],
     );
   }
 
@@ -1382,6 +1964,50 @@ class _TocScreenState extends ConsumerState<TocScreen>
     }
   }
 
+  /// 下载全部章节（底部弹层目录 ⋮ 菜单「下载全部」）。
+  Future<void> _downloadAllChapters() async {
+    final total = _book.totalChapterNum;
+    if (total <= 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppStrings.tocNoCacheable)));
+      return;
+    }
+    try {
+      await ref
+          .read(bookApiProvider)
+          .cacheDownloadStart(_book.bookUrl, 0, total - 1);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppStrings.tocQueuedSelected(total))));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(
+        SnackBar(content: Text(AppStrings.tocCacheStartFailed(errorMessage(e)))),
+      );
+    }
+  }
+
+  /// 在线书从书源刷新目录（底部弹层目录 ⋮ 菜单「更新目录」在线分支）。
+  Future<void> _refreshTocFromSource() async {
+    try {
+      await ref
+          .read(bookApiProvider)
+          .refreshToc(_book.bookUrl, _book.origin);
+      await _loadChapters();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(
+        SnackBar(content: Text(AppStrings.updateTocFailed(_errMsg(e)))),
+      );
+    }
+  }
+
   /// [P2-29/P2-29c] 单章下载（NONE 态 ⬇ 点击）/ 单章重下（ERROR 态红色
   /// 重试图标点击）。对齐参考版 canDownload = NONE || ERROR 时点击状态图标
   /// （TocScreen.kt :879-881 + :958-965）→ TocIntent.DownloadChapter →
@@ -1430,7 +2056,19 @@ class _TocScreenState extends ConsumerState<TocScreen>
 
   // ===== 目录 Tab =====
 
-  Widget _buildChapterTab(BuildContext context) {
+  Widget _buildChapterTab(BuildContext context, {bool embedded = false}) {
+    final content = _buildChapterListContent(context, embedded: embedded);
+    if (!embedded) return content;
+    // 底部弹层目录页：顶部常驻搜索框 + 替换/字数/倒序 + ⋮ 工具行。
+    return Column(
+      children: [
+        _buildSheetTocToolbar(context),
+        Expanded(child: content),
+      ],
+    );
+  }
+
+  Widget _buildChapterListContent(BuildContext context, {required bool embedded}) {
     if (_chaptersLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -1464,6 +2102,8 @@ class _TocScreenState extends ConsumerState<TocScreen>
       controller: _tocScrollController,
       child: ListView.builder(
         controller: _tocScrollController,
+        // 多选态给右下角 FAB 组留出空间，避免遮挡最后一章。
+        padding: EdgeInsets.only(bottom: embedded && _selectionActive ? 88 : 0),
         itemExtent: _chapterRowExtent,
         itemCount: entries.length,
         itemBuilder: (context, i) {
@@ -1559,6 +2199,10 @@ class _TocScreenState extends ConsumerState<TocScreen>
     final cs = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final isCurrent = chapter.index == _book.durChapterIndex;
+    final isSelected = _selectedChapterIndices.contains(chapter.index);
+    // 底部弹层多选态：行点击切换选中、下载/重试图标禁用（对齐参考版
+    // ReaderSheetChapterItem selectionMode）。
+    final selectionMode = widget.embedded && _selectionActive;
     // [P2-28c] 优先取轮询字数映射（新缓存章胶囊同帧出现），回退章节数据值
     final wordCount = _polledWordCounts[chapter.url] ?? chapter.wordCount;
     // [B1-TOC] 已缓存判定分型（对齐原版 ChapterListAdapter.kt:192-198）：
@@ -1646,7 +2290,9 @@ class _TocScreenState extends ConsumerState<TocScreen>
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         tooltip: AppStrings.redownloadChapter,
-        onPressed: () => _downloadChapter(chapter.index, retry: true),
+        onPressed: selectionMode
+            ? null
+            : () => _downloadChapter(chapter.index, retry: true),
       );
     } else if (isCached) {
       // ⑤ 已缓存且无胶囊（字数开关关或 wordCount 空）：对勾图标
@@ -1674,7 +2320,9 @@ class _TocScreenState extends ConsumerState<TocScreen>
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         tooltip: AppStrings.downloadChapter,
-        onPressed: () => _downloadChapter(chapter.index, retry: false),
+        onPressed: selectionMode
+            ? null
+            : () => _downloadChapter(chapter.index, retry: false),
       );
     } else {
       // ⑦ 本地书章节（无胶囊且非当前章）：无显示（参考版 LOCAL 态渲染空，
@@ -1685,11 +2333,16 @@ class _TocScreenState extends ConsumerState<TocScreen>
       dense: true,
       // [P2-29b] 当前章行级高亮对齐参考版 ReaderSheetChapterItem :965-974：
       // isDur → 行背景 secondaryContainer + 标题 onSecondaryContainer（蓝色
-      // 主调下即此前量化的淡蓝底 ≈(238,243,253)，替代 primary 10% 铺底）
-      tileColor: isCurrent ? cs.secondaryContainer : null,
+      // 主调下即此前量化的淡蓝底 ≈(238,243,253)，替代 primary 10% 铺底）；
+      // 底部弹层多选态：选中行 primaryContainer / onPrimaryContainer。
+      tileColor: isSelected
+          ? cs.primaryContainer
+          : (isCurrent ? cs.secondaryContainer : null),
       // [P2-29b] 行级文字色：M3 ListTile 以 effectiveColor 覆写标题样式色，
       // 经 textColor 参数注入（普通行回退 listTileTheme 的 onSurface 不变）
-      textColor: isCurrent ? cs.onSecondaryContainer : null,
+      textColor: isSelected
+          ? cs.onPrimaryContainer
+          : (isCurrent ? cs.onSecondaryContainer : null),
       // [LAYOUT_MOTION_AUDIT L3] 章节行内边距 horizontal8；vertical 取 0 而非 12：
       // M3 ListTile trailing 的 _yOffsetFor 按整 tile 高 48 居中后再叠加
       // contentPadding.vertical，v12 会把 16px 状态图标下移 12px（底边超出 24px
@@ -1701,8 +2354,19 @@ class _TocScreenState extends ConsumerState<TocScreen>
       // [P2-29b] 右侧状态元素：互斥分支——字数胶囊与状态图标不再并存
       // （对齐参考版单 when 链），两者皆无时为 null
       trailing: statusTrailing,
-      // 返回选中章节 index，由调用方走现有阅读跳转链路（对齐原版 openChapter setResult）
-      onTap: () => Navigator.of(context).pop(chapter.index),
+      // 底部弹层：多选态点击切换选中、否则关闭弹层并返回章节 index；
+      // 全屏目录：直接 pop 章节 index（对齐原版 openChapter setResult）。
+      onTap: () {
+        if (selectionMode) {
+          _toggleChapterSelection(chapter.index);
+        } else {
+          Navigator.of(context).pop(chapter.index);
+        }
+      },
+      // 底部弹层：长按进入多选（参考版 ReaderSheetChapterItem onLongClick）。
+      onLongPress: widget.embedded
+          ? () => _toggleChapterSelection(chapter.index)
+          : null,
     );
   }
 

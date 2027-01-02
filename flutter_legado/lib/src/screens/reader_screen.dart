@@ -47,6 +47,8 @@ import '../utils/comic_image_utils.dart';
 import '../utils/source_login_prompt.dart';
 import '../utils/volume_key_page_gate.dart';
 import 'reader_config_panel.dart';
+import 'reader_book_sheet.dart';
+import 'toc_screen.dart';
 import '../utils/error_message.dart';
 
 /// 目录页返回后重读 DB 书籍快照，并在替换/重分段配置变化时重载正文
@@ -2032,22 +2034,72 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   // ===== 交互 =====
 
-  /// 打开独立目录页（对标原版 ll_catalog → TocActivity）
+  /// 打开阅读页目录底部弹层（对标参考版 ReaderBookSheet）
   ///
-  /// [UI-fix v2.0.4 | 2026-08-08] 目录入口由侧边抽屉改为独立目录页
-  /// TocScreen（/toc 路由，传当前 Book）；页面 pop 返回选中章节原始
-  /// index（int）后跳转对应章节 — Qoder
+  /// 弹层内 TocScreen(embedded) 点章后 `Navigator.pop(chapter.index)`，
+  /// 这里拿到结果照旧走 `goToChapter`。全屏 TocScreen 路由保留，
+  /// 供底部弹层 Tab 长按进入 [_openFullToc]。
   Future<void> _openToc() async {
+    final book = ref.read(readerNotifierProvider).currentBook;
+    if (book == null) return;
+    final result = await ReaderBookSheet.show(
+      context,
+      book: book,
+      onOpenFullScreen: _onOpenReaderBookFullScreen,
+    );
+    if (!mounted) return;
+    if (result is int) {
+      await ref.read(readerNotifierProvider.notifier).goToChapter(result);
+    }
+  }
+
+  /// 底部弹层 Tab 长按/书名点击：关弹层后打开对应全屏页。
+  void _onOpenReaderBookFullScreen(ReaderBookSheetTab tab) {
+    final book = ref.read(readerNotifierProvider).currentBook;
+    if (book == null) return;
+    switch (tab) {
+      case ReaderBookSheetTab.information:
+        Navigator.pushNamed(context, AppRoutes.bookInfo, arguments: book);
+        break;
+      case ReaderBookSheetTab.catalog:
+        unawaited(_openFullToc(initialTab: 0));
+        break;
+      case ReaderBookSheetTab.bookmarks:
+        // 我方暂无独立全屏书签页：长按进现有全屏 TocScreen 的书签 Tab。
+        unawaited(_openFullToc(initialTab: 1));
+        break;
+      case ReaderBookSheetTab.marks:
+        // 笔记 Tab 长按无动作（参考版 ReaderBookSheet.kt:288-294）。
+        break;
+    }
+  }
+
+  /// 打开全屏目录页（底部弹层 Tab 长按入口）。
+  ///
+  /// 目录 Tab 走既有 `AppRoutes.toc` 命名路由；书签 Tab 因命名路由暂不
+  /// 支持初页参数，直接 push `TocScreen(initialTabIndex: 1)`。返回章节
+  /// index 后同样走 `goToChapter`。
+  Future<void> _openFullToc({required int initialTab}) async {
     final book = ref.read(readerNotifierProvider).currentBook;
     if (book == null) return;
     // [批31b P1-1] 标记目录在栈上：didPopNext 时重读 DB 书籍快照
     //（目录页可能已持久化 readConfig，见 _refreshCurrentBookFromDb）
     _tocRouteOpen = true;
-    final result = await Navigator.pushNamed(
-      context,
-      AppRoutes.toc,
-      arguments: book,
-    );
+    final Object? result;
+    if (initialTab == 0) {
+      result = await Navigator.pushNamed(
+        context,
+        AppRoutes.toc,
+        arguments: book,
+      );
+    } else {
+      result = await Navigator.push<int>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TocScreen(book: book, initialTabIndex: initialTab),
+        ),
+      );
+    }
     if (!mounted) return;
     // 兜底：目录页异常路径未触发 didPopNext 时也不长期持有标记
     _tocRouteOpen = false;
