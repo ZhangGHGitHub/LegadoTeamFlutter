@@ -152,10 +152,12 @@ class RestoreIgnorePrefs {
     // [批4b] 自定义翻页键（参考 prevKeyCodes/nextKeyCodes）
     PrefKeys.prevKeyCodes,
     PrefKeys.nextKeyCodes,
-    // [批4c] 正文选择菜单配置/多行/图标
-    PrefKeys.textSelectMenuConfig,
-    PrefKeys.expandTextMenu,
-    PrefKeys.showSelectMenuIcon,
+    // [批②-3 长按菜单 | 审查回修 2027-01-02] 原「批4c」三键
+    //（textSelectMenuConfig/expandTextMenu/showSelectMenuIcon）**刻意不加入**
+    // 本清单：参考版 `BackupConfig` 的 readPrefKeys 未收录这三键（该清单是
+    // 「忽略阅读配置」勾选时的过滤名单，不是导出白名单），且三键不在任何
+    // 忽略组内 → 按 `keyIsNotIgnore` 的 `else -> true` 分支，任何忽略组合下
+    // 都随 appPrefs 完整导出与恢复。此处保留注释便于后续比对标时定位。
     // [批4d] 滑动书签/角标大小/角标图
     PrefKeys.swipeToAddBookmark,
     PrefKeys.bookmarkBadgeImage,

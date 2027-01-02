@@ -164,16 +164,88 @@ void main() {
     expect(loaded.expandTextMenu, isTrue);
     expect(loaded.showSelectMenuIcon, isFalse);
 
+    // [批②-3 | 审查回修 2027-01-02] 长按菜单三项按参考版真实语义处理：
+    // 参考版 `BackupConfig.keyIsNotIgnore` 中 readPrefKeys 是「忽略阅读配置」
+    // 勾选时的**过滤名单**（非导出白名单），三键不在任何忽略组内 → 走
+    // `else -> true` 分支，任何忽略组合下都随 appPrefs 导出与恢复。
     for (final key in [
       PrefKeys.textSelectMenuConfig,
       PrefKeys.expandTextMenu,
       PrefKeys.showSelectMenuIcon,
     ]) {
-      expect(RestoreIgnorePrefs.readPrefKeys, contains(key));
       expect(
-        RestoreIgnorePrefs.keyIsNotIgnore(key, const {'readConfig': true}),
-        isFalse,
+        RestoreIgnorePrefs.alwaysIgnoreKeys,
+        isNot(contains(key)),
+        reason: '三键不在任何忽略组，不得整键排除',
       );
+      expect(
+        RestoreIgnorePrefs.readPrefKeys,
+        isNot(contains(key)),
+        reason: '三键不进「忽略阅读配置」过滤名单（参考版 readPrefKeys 未收录）',
+      );
+      expect(
+        RestoreIgnorePrefs.keyIsNotIgnore(key, const {}),
+        isTrue,
+        reason: '不勾选任何忽略项时随备份往返',
+      );
+      for (final ignore in const <Map<String, bool>>[
+        {'readConfig': true},
+        {'themeConfig': true},
+        {'coverConfig': true},
+        {'bookshelfLayout': true},
+        {'readConfig': true, 'themeConfig': true, 'coverConfig': true},
+      ]) {
+        expect(
+          RestoreIgnorePrefs.keyIsNotIgnore(key, ignore),
+          isTrue,
+          reason: '任意忽略组合下仍随备份往返（参考版未收录三键）',
+        );
+      }
     }
+  });
+
+  test('长按菜单三项随备份导出与恢复（任意忽略组合）', () async {
+    SharedPreferences.setMockInitialValues({
+      PrefKeys.textSelectMenuConfig: '[{"id":"menu_copy","showState":2}]',
+      PrefKeys.expandTextMenu: true,
+      PrefKeys.showSelectMenuIcon: false,
+      // 对照用：属于「忽略阅读配置」过滤名单的相邻阅读键
+      'autoReadSpeed': 12,
+    });
+    final exported = await RestoreIgnorePrefs.collectForBackup(const {});
+    expect(exported[PrefKeys.textSelectMenuConfig],
+        '[{"id":"menu_copy","showState":2}]');
+    expect(exported[PrefKeys.expandTextMenu], isTrue);
+    expect(exported[PrefKeys.showSelectMenuIcon], isFalse);
+    expect(exported['autoReadSpeed'], 12);
+
+    // 勾选「忽略阅读配置」：三键照旧导出，autoReadSpeed 被过滤
+    final withIgnore = await RestoreIgnorePrefs.collectForBackup(
+      const {'readConfig': true},
+    );
+    expect(withIgnore.containsKey(PrefKeys.textSelectMenuConfig), isTrue);
+    expect(withIgnore.containsKey(PrefKeys.expandTextMenu), isTrue);
+    expect(withIgnore.containsKey(PrefKeys.showSelectMenuIcon), isTrue);
+    expect(withIgnore.containsKey('autoReadSpeed'), isFalse);
+
+    // 恢复侧同样不被过滤：备份值覆盖本机
+    SharedPreferences.setMockInitialValues({
+      PrefKeys.expandTextMenu: false,
+      PrefKeys.showSelectMenuIcon: true,
+    });
+    await RestoreIgnorePrefs.applyFromBackup(const {
+      PrefKeys.expandTextMenu: true,
+      PrefKeys.showSelectMenuIcon: false,
+      PrefKeys.textSelectMenuConfig: '[{"id":"menu_copy","showState":2}]',
+      'autoReadSpeed': 99,
+    }, const {'readConfig': true});
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(PrefKeys.expandTextMenu), isTrue);
+    expect(prefs.getBool(PrefKeys.showSelectMenuIcon), isFalse);
+    expect(
+      prefs.getString(PrefKeys.textSelectMenuConfig),
+      '[{"id":"menu_copy","showState":2}]',
+    );
+    expect(prefs.getInt('autoReadSpeed'), isNull, reason: '阅读配置忽略项已过滤');
   });
 }

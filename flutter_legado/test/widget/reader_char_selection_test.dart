@@ -18,6 +18,8 @@
 // 14.[步骤4] 点击空白 → 清选区且浮条消失。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -362,6 +364,37 @@ void main() {
     expect(find.byType(ReaderSelectionToolbar), findsNothing);
   });
 
+  testWidgets('长按判定固定 600ms：500ms（Flutter 默认）不成立，600ms 成立', (tester) async {
+    // [批②-3] 对齐参考版 `LONG_PRESS_TIMEOUT_MILLIS = 600L`
+    const line = 'Hello world';
+    final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
+    await tester.pumpWidget(_host(page));
+    await tester.pumpAndSettle();
+    final point = _globalPointAtChar(tester, line, 6);
+
+    final early = await tester.startGesture(point);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      _state(tester).debugSelection,
+      isNull,
+      reason: '500ms（Flutter kLongPressTimeout）不得起选',
+    );
+    await early.up();
+    await tester.pumpAndSettle();
+    expect(_state(tester).debugSelection, isNull);
+
+    final onTime = await tester.startGesture(point);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(
+      _state(tester).debugSelectionText,
+      'world',
+      reason: '600ms 长按成立（参考版阈值）',
+    );
+    await onTime.up();
+    await tester.pumpAndSettle();
+    expect(_state(tester).debugToolbarVisible, isTrue);
+  });
+
   testWidgets('选区不改变布局：文字 rect 与行高前后一致', (tester) async {
     final page = _page([
       _paragraph([
@@ -574,7 +607,9 @@ void main() {
     expect(_state(tester).debugToolbarVisible, isTrue);
   });
 
-  testWidgets('「更多」面板默认操作对象为字符级选区（不是整段）', (tester) async {
+  testWidgets('浮条右侧单按钮：无折叠项是齿轮（打开「编辑菜单项」），不再弹旧段落面板', (
+    tester,
+  ) async {
     const line = 'Hello world again';
     final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
     await tester.pumpWidget(_host(page));
@@ -583,16 +618,34 @@ void main() {
     await tester.longPressAt(_globalPointAtChar(tester, line, 6));
     await tester.pumpAndSettle();
 
-    await tester.tap(
-      find.byKey(const ValueKey('selection-action-menu_more')),
+    final right = find.byKey(const ValueKey('selection-menu-right'));
+    expect(right, findsOneWidget, reason: '右侧只有一个按钮（参考版 QuickMenuView）');
+    expect(
+      find.descendant(
+        of: right,
+        matching: find.byIcon(Icons.settings_outlined),
+      ),
+      findsOneWidget,
+      reason: '默认 10 项全为一级、无折叠项 → 右侧是齿轮',
     );
+    expect(
+      find.byIcon(Icons.more_horiz),
+      findsNothing,
+      reason: '旧的「更多(…)」按钮已移除',
+    );
+
+    await tester.tap(right);
     await tester.pumpAndSettle();
 
-    expect(find.byType(TextSelectionPanel), findsOneWidget);
     expect(
-      find.text('5 字'),
+      find.byType(TextSelectionPanel),
+      findsNothing,
+      reason: '[批②-3] 浮条不再打开旧段落面板',
+    );
+    expect(
+      find.byKey(const ValueKey('select-menu-config-sheet')),
       findsOneWidget,
-      reason: '面板打开即按选区（world = 5 字），而不是整段 17 字',
+      reason: '齿轮直接打开「编辑菜单项」配置 Sheet',
     );
   });
 
@@ -670,13 +723,15 @@ void main() {
       find.byKey(const ValueKey('selection-action-menu_mark')),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('marking-sheet')), findsOneWidget);
+    // [批②-3] 「笔记」改为打开参考版式内联快捷标记卡（不再弹底部 Sheet）
+    expect(find.byKey(const ValueKey('quick-marking-card')), findsOneWidget);
 
     await tester.enterText(
-      find.byKey(const ValueKey('marking-note-field')),
+      find.byKey(const ValueKey('quick-marking-note')),
       '绝对偏移用例',
     );
-    await tester.tap(find.byKey(const ValueKey('marking-save')));
+    // 备注落库防抖 450ms（参考版同款），等它到期
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
 
     final list = await api.getBookMarkingsByBook(_testBook.name, _testBook.author);
@@ -1192,7 +1247,7 @@ void main() {
     expect(find.byType(ReaderSelectionToolbar), findsNothing);
   });
 
-  testWidgets('打开「更多」面板即清选区：关闭面板后不驻留灰块/手柄', (tester) async {
+  testWidgets('打开「编辑菜单项」配置即清选区：关闭 Sheet 后不驻留灰块/手柄', (tester) async {
     const line = 'Hello world again';
     final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
     await tester.pumpWidget(_host(page));
@@ -1203,19 +1258,27 @@ void main() {
     final state = _state(tester);
     expect(state.debugSelectionText, 'world');
 
-    await tester.tap(find.byKey(const ValueKey('selection-action-menu_more')));
+    await tester.tap(find.byKey(const ValueKey('selection-menu-right')));
     await tester.pumpAndSettle();
 
-    expect(find.byType(TextSelectionPanel), findsOneWidget);
-    expect(state.debugSelection, isNull, reason: '进面板即清选区（设计 §5.5）');
+    expect(
+      find.byKey(const ValueKey('select-menu-config-sheet')),
+      findsOneWidget,
+    );
+    expect(state.debugSelection, isNull, reason: '进配置即清选区（设计 §5.5）');
     expect(state.debugHandleCount, 0);
     expect(_highlightPainter(tester).debugRects(), isEmpty);
 
-    // 关闭面板：不得重新出现灰块/手柄/浮条
-    Navigator.of(tester.element(find.byType(TextSelectionPanel))).pop();
+    // 关闭 Sheet：不得重新出现灰块/手柄/浮条
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('select-menu-config-sheet'))),
+    ).pop();
     await tester.pumpAndSettle();
 
-    expect(find.byType(TextSelectionPanel), findsNothing);
+    expect(
+      find.byKey(const ValueKey('select-menu-config-sheet')),
+      findsNothing,
+    );
     expect(state.debugSelection, isNull);
     expect(state.debugHandleCount, 0);
     expect(startHandle, findsNothing);
@@ -1386,7 +1449,10 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('P2-5 「更多」面板一次折叠点击不把选区退回整段', (tester) async {
+  testWidgets('P2-5 段落面板一次折叠点击不把选区退回整段', (tester) async {
+    // [批②-3] 浮条不再提供旧段落面板入口：面板保留给滚动模式
+    // （ReaderParagraphs 长按 → TextSelectionPanel.show），本用例改从该
+    // 入口进入，验证的面板行为不变——折叠点击不得抹平初始选区。
     const line = 'Hello world again';
     final page = _page([_paragraph([_line(text: line, chapterStart: 0)])]);
     await tester.pumpWidget(_host(page));
@@ -1394,8 +1460,21 @@ void main() {
 
     await tester.longPressAt(_globalPointAtChar(tester, line, 6));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('selection-action-menu_more')),
+    final state = _state(tester);
+    expect(state.debugSelectionText, 'world');
+
+    // 用正文当前选区直接打开段落面板（等价旧「更多」面板入参）
+    final hostContext = tester.element(find.byType(ReaderTextContent));
+    unawaited(
+      TextSelectionPanel.show(
+        hostContext,
+        text: line,
+        chapterPos: 0,
+        initialSelectedText: 'world',
+        initialSelectionStart: 6,
+        initialSelectionChapterPos: state.debugSelection!.start,
+        initialSelectionChapterEnd: state.debugSelection!.endExclusive,
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.text('5 字'), findsOneWidget);
@@ -1468,7 +1547,9 @@ void main() {
       SystemChannels.platform,
       (call) async {
         if (call.method == 'HapticFeedback.vibrate') {
-          haptics.add(call.arguments as String);
+          // [批②-3] `HapticFeedback.vibrate()` 不带参数（Android 映射
+          // LONG_PRESS）；带参数的是 selectionClick 等具名类型。
+          haptics.add((call.arguments as String?) ?? 'longPress');
         }
         return null;
       },
@@ -1512,7 +1593,13 @@ void main() {
     await tester.pumpAndSettle();
     int selectionClicks() =>
         haptics.where((m) => m.contains('selectionClick')).length;
-    expect(selectionClicks(), 1, reason: '起选恰好 1 次');
+    // [批②-3] 起选改用参考版的 LongPress 反馈（不再打 selectionClick）
+    expect(
+      haptics.where((m) => m == 'longPress'),
+      hasLength(1),
+      reason: '长按成立恰好 1 次 LongPress 反馈（对齐参考版）',
+    );
+    expect(selectionClicks(), 0, reason: '长按成立不再打 selectionClick');
 
     final state = _state(tester);
     final gesture = await tester.startGesture(
@@ -1521,11 +1608,11 @@ void main() {
     await tester.pump();
     await gesture.moveBy(const Offset(40, 0));
     await tester.pump();
-    final beforeUp = selectionClicks();
+    final beforeUp = haptics.length;
     await gesture.up();
     await tester.pumpAndSettle();
     expect(
-      selectionClicks(),
+      haptics.length,
       beforeUp,
       reason: '松手重弹浮条不是起选，不得额外振动一次',
     );
@@ -1556,8 +1643,30 @@ void main() {
     final state = _state(tester);
     expect(state.debugSelectionText, '续');
 
-    await tester.tap(
-      find.byKey(const ValueKey('selection-action-menu_more')),
+    // [批②-3] 浮条不再提供旧段落面板入口：先断言浮条交给面板的切片基线
+    // 参数正确（R56 P3-6 的核心），再用同一组参数打开面板验证落库偏移。
+    final toolbar = tester.widget<ReaderSelectionToolbar>(
+      find.byType(ReaderSelectionToolbar),
+    );
+    expect(toolbar.paragraphText, sliceText);
+    expect(
+      toolbar.paragraphChapterPos,
+      150,
+      reason: '基线应为切片首行 150（不是整段起点 100）',
+    );
+    expect(toolbar.selectionStartInParagraph, 1);
+
+    final hostContext = tester.element(find.byType(ReaderTextContent));
+    unawaited(
+      TextSelectionPanel.show(
+        hostContext,
+        text: toolbar.paragraphText ?? '',
+        chapterPos: toolbar.paragraphChapterPos ?? 0,
+        initialSelectedText: toolbar.selectedText,
+        initialSelectionStart: toolbar.selectionStartInParagraph,
+        initialSelectionChapterPos: toolbar.selectionStartChapterPos,
+        initialSelectionChapterEnd: toolbar.selectionEndChapterPos,
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.byType(TextSelectionPanel), findsOneWidget);

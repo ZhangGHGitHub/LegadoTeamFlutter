@@ -380,15 +380,17 @@ void main() {
       tester,
     ) async {
       // [批1a 审查回修] mock flutter/platform 通道捕获 HapticFeedback.vibrate
-      // 消息（HapticFeedback.selectionClick 发送
-      // ('HapticFeedback.vibrate', 'HapticFeedbackType.selectionClick')，
-      // 见 SDK haptic_feedback.dart L90-95），开=1 次 / 关=0 次 — 全栈工程师
+      // 消息，开=1 次 / 关=0 次 — 全栈工程师
+      // [批②-3] 起选振动改为参考版的 LongPress 反馈：
+      // `HapticFeedback.vibrate()` 不带参数（Android 映射
+      // `HapticFeedbackConstants.LONG_PRESS`，见 SDK haptic_feedback.dart
+      // L20-25），故无参消息记为 'longPress'。
       final haptics = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async {
           if (call.method == 'HapticFeedback.vibrate') {
-            haptics.add(call.arguments as String);
+            haptics.add((call.arguments as String?) ?? 'longPress');
           }
           return null;
         },
@@ -419,9 +421,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        haptics.where((m) => m.contains('selectionClick')),
+        haptics.where((m) => m == 'longPress'),
         hasLength(1),
-        reason: 'selectVibrator=true 起选即发一次 selectionClick 通道消息',
+        reason: 'selectVibrator=true 长按成立即发一次 LongPress 通道消息',
       );
     });
 
@@ -431,7 +433,7 @@ void main() {
         SystemChannels.platform,
         (call) async {
           if (call.method == 'HapticFeedback.vibrate') {
-            haptics.add(call.arguments as String);
+            haptics.add((call.arguments as String?) ?? 'longPress');
           }
           return null;
         },
@@ -451,7 +453,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        haptics.where((m) => m.contains('selectionClick')),
+        haptics.where((m) => m == 'longPress'),
         isEmpty,
         reason: '默认关闭不发送振动（对齐参考版默认 false）',
       );

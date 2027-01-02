@@ -1,9 +1,11 @@
 // [批4c] 选择菜单浮条/面板/配置 Sheet 测试
 //
 // 编写：全栈工程师（批4c） ｜ 2026-11-04
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +19,7 @@ import 'package:flutter_legado/src/screens/reader_config_panel.dart';
 import 'package:flutter_legado/src/services/book_api.dart';
 import 'package:flutter_legado/src/services/mock_book_api.dart';
 import 'package:flutter_legado/src/theme/app_theme.dart';
+import 'package:flutter_legado/src/widgets/reader/quick_marking_card.dart';
 import 'package:flutter_legado/src/widgets/reader/reader_text_content.dart';
 import 'package:flutter_legado/src/widgets/reader/text_selection_panel.dart';
 import 'package:flutter_legado/src/widgets/reader/text_select_menu_config_sheet.dart';
@@ -89,6 +92,48 @@ class _CapturingAudioNotifier extends AudioNotifier {
   }
 }
 
+/// [批②-3 审查回修] P2-1 并发落库回归用：第 1 次 save 被门闸卡住，
+/// 直到测试显式放行，用于制造「写库在途时又发生新变更」的时序。
+class _GatedMarkingApi extends MockBookApi {
+  Completer<void>? gate = Completer<void>();
+  int saveCalls = 0;
+
+  @override
+  Future<BookMarking> saveBookMarking(BookMarking marking) async {
+    saveCalls++;
+    final g = gate;
+    if (saveCalls == 1 && g != null && !g.isCompleted) {
+      await g.future;
+    }
+    return super.saveBookMarking(marking);
+  }
+}
+
+/// 单独挂载快捷标记卡（绕开浮条，直接控制锚点以验证换选区行为）
+Widget _markingCardHost(
+  ProviderContainer container, {
+  required int chapterPosition,
+  required String selectedText,
+}) => UncontrolledProviderScope(
+  container: container,
+  child: MaterialApp(
+    home: Scaffold(
+      body: Center(
+        child: ReaderQuickMarkingCard(
+          bookName: '测试书',
+          bookAuthor: '作者A',
+          bookUrl: 'https://src.com/book/1',
+          chapterIndex: 0,
+          chapterName: '第一章',
+          chapterPosition: chapterPosition,
+          selectedText: selectedText,
+          onDismiss: () {},
+        ),
+      ),
+    ),
+  ),
+);
+
 const _testReaderState = ReaderState(
   currentBook: Book(
     bookUrl: 'https://src.com/book/1',
@@ -108,7 +153,13 @@ const _testReaderState = ReaderState(
   chapterContent: '选中文本',
 );
 
-Widget _toolbar(ProviderContainer container) => UncontrolledProviderScope(
+Widget _toolbar(
+  ProviderContainer container, {
+  Rect? selectionBounds,
+  double? selectionStartX,
+  String? selectedText,
+  VoidCallback? onDismiss,
+}) => UncontrolledProviderScope(
   container: container,
   child: MaterialApp(
     home: Scaffold(
@@ -117,7 +168,10 @@ Widget _toolbar(ProviderContainer container) => UncontrolledProviderScope(
           anchor: const Offset(200, 200),
           text: '选中文本',
           chapterPos: 0,
-          onDismiss: () {},
+          selectedText: selectedText,
+          selectionBounds: selectionBounds,
+          selectionStartX: selectionStartX,
+          onDismiss: onDismiss ?? () {},
         ),
       ),
     ),
@@ -164,7 +218,7 @@ void main() {
   });
 
   group('浮条', () {
-    testWidgets('默认按配置顺序渲染已实现项 + 更多 + 管理', (tester) async {
+    testWidgets('默认按配置顺序渲染已实现项 + 右侧单按钮', (tester) async {
       await tester.pumpWidget(_toolbar(_container(_config())));
       await tester.pump();
       for (final id in [
@@ -185,14 +239,12 @@ void main() {
           reason: id,
         );
       }
+      // [批②-3] 右侧只有一个按钮：无折叠项时为齿轮（直接打开配置）
       expect(
-        find.byKey(const ValueKey('selection-action-menu_more')),
+        find.byKey(const ValueKey('selection-menu-right')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('selection-menu-manage')),
-        findsOneWidget,
-      );
+      expect(find.byIcon(Icons.more_horiz), findsNothing, reason: '旧「更多」已移除');
       expect(
         find.byKey(const ValueKey('selection-action-menu_ai_clean')),
         findsNothing,
@@ -211,9 +263,38 @@ void main() {
           )
           .dx;
       expect(xCopy < xShare && xShare < xBrowser, isTrue, reason: '参考默认顺序');
+      // 参考版：项间无分隔线（卡片内仅右侧一条竖线）
+      expect(
+        find.byType(VerticalDivider),
+        findsOneWidget,
+        reason: '仅右侧「竖线 + 单按钮」处一条分隔线，项间不再插线',
+      );
     });
 
-    testWidgets('360dp 默认 10 项：更多/管理固定在滚动区外且可点', (tester) async {
+    testWidgets('浮条样式：16dp onSurface 图标 + labelMedium 文案 + surfaceBright 卡片', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_toolbar(_container(_config())));
+      await tester.pump();
+      final copy = find.byKey(const ValueKey('selection-action-menu_copy'));
+      final icon = tester.widget<Icon>(
+        find.descendant(of: copy, matching: find.byType(Icon)),
+      );
+      expect(icon.size, 16, reason: '参考版图标 16dp');
+      final theme = Theme.of(tester.element(copy));
+      expect(icon.color, theme.colorScheme.onSurface, reason: '图标取 onSurface');
+      final label = tester.widget<Text>(
+        find.descendant(of: copy, matching: find.byType(Text)),
+      );
+      expect(label.style?.fontSize, theme.textTheme.labelMedium?.fontSize);
+      final card = tester.widget<Material>(
+        find.byKey(const ValueKey('selection-menu-card')),
+      );
+      expect(card.color, theme.colorScheme.surfaceBright);
+      expect(card.elevation, 6);
+    });
+
+    testWidgets('360dp 默认 10 项：右侧按钮固定在滚动区外且可点', (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -229,26 +310,22 @@ void main() {
         reason: '首个动作仍可见',
       );
       expect(
-        find.byKey(const ValueKey('selection-action-menu_more')).hitTestable(),
+        find.byKey(const ValueKey('selection-menu-right')).hitTestable(),
         findsOneWidget,
-        reason: '更多不得被横向滚动挤出屏幕',
+        reason: '右侧按钮不得被横向滚动挤出屏幕',
       );
-      expect(
-        find.byKey(const ValueKey('selection-menu-manage')).hitTestable(),
-        findsOneWidget,
-        reason: '管理不得被横向滚动挤出屏幕',
+      final rightRect = tester.getRect(
+        find.byKey(const ValueKey('selection-menu-right')),
       );
-      final moreRect = tester.getRect(
-        find.byKey(const ValueKey('selection-action-menu_more')),
+      expect(rightRect.right, lessThanOrEqualTo(360));
+      // 参考版宽约束 = 窗宽 − 32dp（水平边距 16dp）
+      final cardRect = tester.getRect(
+        find.byKey(const ValueKey('selection-menu-card')),
       );
-      final manageRect = tester.getRect(
-        find.byKey(const ValueKey('selection-menu-manage')),
-      );
-      expect(moreRect.right, lessThanOrEqualTo(360));
-      expect(manageRect.right, lessThanOrEqualTo(360));
+      expect(cardRect.right, lessThanOrEqualTo(360 - 16 + 0.01));
     });
 
-    testWidgets('展开模式屏底锚点 + 1.6 倍字号：菜单不越界且管理可点', (tester) async {
+    testWidgets('展开模式屏底锚点 + 1.6 倍字号：菜单不越界且编辑菜单项可点', (tester) async {
       tester.view.physicalSize = const Size(576, 1024);
       tester.view.devicePixelRatio = 1.6;
       tester.platformDispatcher.textScaleFactorTestValue = 1.6;
@@ -267,12 +344,12 @@ void main() {
         reason: '首行仍可见',
       );
       expect(
-        find.byKey(const ValueKey('selection-menu-manage')).hitTestable(),
+        find.byKey(const ValueKey('selection-expanded-manage')).hitTestable(),
         findsOneWidget,
-        reason: '管理按钮仍可点',
+        reason: '末尾「编辑菜单项」行仍可点',
       );
       final manageRect = tester.getRect(
-        find.byKey(const ValueKey('selection-menu-manage')),
+        find.byKey(const ValueKey('selection-expanded-manage')),
       );
       expect(manageRect.top, greaterThanOrEqualTo(0));
       expect(manageRect.bottom, lessThanOrEqualTo(640));
@@ -295,44 +372,153 @@ void main() {
       );
     });
 
-    testWidgets('折叠项进更多；隐藏项不渲染', (tester) async {
-      await tester.pumpWidget(
-        _toolbar(
-          _container(
-            _config(
-              states: {SelectionMenuIds.copy: 1, SelectionMenuIds.mark: 2},
-            ),
-          ),
+    testWidgets('折叠项：点 ⋮ 打开二级列表（返回箭头顶部 + 折叠项 + 底部编辑菜单项），执行动作即收菜单', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      // 折叠项动作走「复制」→ 需要捕获剪贴板通道，否则平台消息不回包
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text']! as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
         ),
       );
-      await tester.pump();
+      await _openOverlayToolbar(
+        tester,
+        _container(
+          _config(states: {SelectionMenuIds.copy: 1, SelectionMenuIds.mark: 2}),
+        ),
+        const Offset(200, 300),
+      );
+
       expect(
         find.byKey(const ValueKey('selection-action-menu_copy')),
         findsNothing,
+        reason: '折叠项不在浮条一级区',
       );
       expect(
         find.byKey(const ValueKey('selection-action-menu_mark')),
         findsNothing,
+        reason: '隐藏项不渲染',
+      );
+      final right = find.byKey(const ValueKey('selection-menu-right'));
+      expect(
+        find.descendant(of: right, matching: find.byIcon(Icons.more_vert)),
+        findsOneWidget,
+        reason: '有折叠项时右侧为 ⋮',
       );
 
-      await tester.tap(
-        find.byKey(const ValueKey('selection-action-menu_more')),
-      );
+      await tester.tap(right);
       await tester.pumpAndSettle();
-      expect(find.byType(TextSelectionPanel), findsOneWidget);
+      expect(find.byKey(const ValueKey('selection-more-card')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('selection-panel-action-menu_copy')),
+        find.byKey(const ValueKey('selection-more-back')),
         findsOneWidget,
-        reason: '折叠项在底部面板可见',
+        reason: '顶部返回箭头行',
       );
       expect(
-        find.byKey(const ValueKey('selection-panel-action-menu_mark')),
+        find.byKey(const ValueKey('selection-more-action-menu_copy')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('selection-more-action-menu_mark')),
         findsNothing,
         reason: '隐藏项不渲染',
       );
+      expect(
+        find.byKey(const ValueKey('selection-more-manage')),
+        findsOneWidget,
+        reason: '底部「编辑菜单项」行',
+      );
+      expect(find.text('编辑菜单项'), findsOneWidget);
+      expect(
+        find.byType(TextSelectionPanel),
+        findsNothing,
+        reason: '折叠项列表不再打开旧段落面板',
+      );
+
+      // 返回箭头收起折叠项列表，回到浮条
+      await tester.tap(find.byKey(const ValueKey('selection-more-back')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('selection-more-card')), findsNothing);
+
+      // 再打开并点折叠项：执行动作（复制）并收菜单
+      await tester.tap(find.byKey(const ValueKey('selection-menu-right')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('selection-more-action-menu_copy')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('selection-more-card')), findsNothing);
+      expect(find.byType(ReaderSelectionToolbar), findsNothing);
+      expect(copied, ['选中文本'], reason: '折叠项动作按选区文本执行并收菜单');
     });
 
-    testWidgets('expandTextMenu=true：一级+折叠合并多行，隐藏不显示', (tester) async {
+    testWidgets('水平落位：x = 选区首行左边界（startX），宽度约束 = 窗宽 − 32dp', (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _toolbar(
+          // 只留 2 个一级项，卡片窄于「窗宽 − 32dp」，才能看出水平落位
+          _container(
+            _config(
+              states: {
+                for (final def in kSelectionMenuItems) def.id: 2,
+                SelectionMenuIds.copy: 0,
+                SelectionMenuIds.share: 0,
+              },
+            ),
+          ),
+          // 选区矩形居中，但首行左边界在 x=88：浮条须左对齐 88（不再居中）
+          selectionBounds: const Rect.fromLTWH(120, 300, 160, 24),
+          selectionStartX: 88,
+        ),
+      );
+      await tester.pump();
+      final card = tester.getRect(
+        find.byKey(const ValueKey('selection-menu-card')),
+      );
+      expect(card.left, 88, reason: 'x = 选区首行左边界（参考版 startX）');
+      expect(
+        card.top,
+        closeTo(300 + 24 + 18, 0.01),
+        reason: '垂直口径不变：贴选区下沿 + 手柄净空 18dp',
+      );
+    });
+
+    testWidgets('水平落位：startX 贴右边缘时夹到 16dp 安全边距内', (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _toolbar(
+          _container(_config()),
+          selectionBounds: const Rect.fromLTWH(360, 300, 30, 20),
+          selectionStartX: 380,
+        ),
+      );
+      await tester.pump();
+      final card = tester.getRect(
+        find.byKey(const ValueKey('selection-menu-card')),
+      );
+      expect(card.right, lessThanOrEqualTo(400 - 16 + 0.01));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('expandTextMenu=true：一级+折叠合并多行，隐藏不显示，末尾编辑菜单项', (tester) async {
       await tester.pumpWidget(
         _toolbar(
           _container(
@@ -353,9 +539,14 @@ void main() {
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('selection-action-menu_more')),
+        find.byKey(const ValueKey('selection-menu-right')),
         findsNothing,
-        reason: '多行模式不再需要更多',
+        reason: '多行模式不再需要 ⋮/齿轮单按钮',
+      );
+      expect(
+        find.byKey(const ValueKey('selection-expanded-manage')),
+        findsOneWidget,
+        reason: '末尾「编辑菜单项」行',
       );
     });
 
@@ -381,9 +572,12 @@ void main() {
       );
     });
 
-    testWidgets('menu_mark 打开笔记 Sheet；管理打开配置 Sheet', (tester) async {
+    testWidgets('menu_mark 打开快捷标记卡；齿轮打开编辑菜单项配置', (tester) async {
+      final api = MockBookApi();
       await tester.pumpWidget(
-        _toolbar(_container(_config(), readerState: _testReaderState)),
+        _toolbar(
+          _container(_config(), readerState: _testReaderState, api: api),
+        ),
       );
       await tester.pump();
       expect(find.text('笔记'), findsOneWidget, reason: 'menu_mark 文案对齐参考版');
@@ -391,23 +585,24 @@ void main() {
         find.byKey(const ValueKey('selection-action-menu_mark')),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('marking-sheet')), findsOneWidget);
-      expect(find.text('编辑笔记'), findsNothing);
-      Navigator.of(
-        tester.element(find.byKey(const ValueKey('marking-sheet'))),
-      ).pop();
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('selection-menu-manage')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      // [批②-3] 参考版 MarkingSelectionMenu：内联快捷标记卡替换文本菜单
+      expect(find.byKey(const ValueKey('quick-marking-card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('marking-sheet')), findsNothing);
       expect(
-        find.byKey(const ValueKey('select-menu-config-sheet')),
-        findsOneWidget,
+        find.byKey(const ValueKey('selection-menu-card')),
+        findsNothing,
+        reason: '标记卡替换文本菜单（参考版二者互斥）',
       );
+      expect(find.text('编辑笔记'), findsNothing);
+      // 快捷标记即时落库：新建时按默认样式（背景 + 默认色）建一条
+      final list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(1), reason: '打开卡片即落库（参考版 ApplyQuickMarking）');
+      expect(list.single.note, '');
+      final style = BookMarkingStyle.tryParse(list.single.styleJson)!;
+      expect(style.bgColor, isNotNull, reason: '默认效果为背景色（MarkingEffect.BG）');
     });
 
-    testWidgets('浮条管理→保存：Sheet 关闭、配置落盘、重开回显且无异常', (tester) async {
+    testWidgets('浮条齿轮→保存：Sheet 关闭、配置落盘、重开回显且无异常', (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -415,7 +610,7 @@ void main() {
       await _openOverlayToolbar(tester, container, const Offset(200, 300));
 
       // 真实 Overlay 路径：浮条先 dismiss，再打开配置 Sheet
-      await tester.tap(find.byKey(const ValueKey('selection-menu-manage')));
+      await tester.tap(find.byKey(const ValueKey('selection-menu-right')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('select-menu-config-sheet')),
@@ -454,13 +649,285 @@ void main() {
       // 再次从浮条打开，回显已保存的隐藏分区
       await tester.tap(find.byKey(const ValueKey('open-selection-toolbar')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('selection-menu-manage')));
+      await tester.tap(find.byKey(const ValueKey('selection-menu-right')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('select-menu-config-sheet')),
         findsOneWidget,
       );
       expect(find.text('已隐藏项目（1）'), findsOneWidget);
+    });
+  });
+
+  group('快捷标记卡（menu_mark 内联形态）', () {
+    testWidgets('打开即按默认样式落库；点预设色/效果格即时原地更新', (tester) async {
+      final api = MockBookApi();
+      await tester.pumpWidget(
+        _toolbar(
+          _container(_config(), readerState: _testReaderState, api: api),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('selection-action-menu_mark')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('quick-marking-card')), findsOneWidget);
+
+      // 新建：默认背景色 + 默认色，立即落库
+      var list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(1));
+      expect(list.single.note, '');
+      expect(
+        BookMarkingStyle.tryParse(list.single.styleJson)!.bgColor,
+        (MarkingEffect.defaultColor & 0x00FFFFFF) | 0x33000000,
+        reason: '默认效果 = MarkingEffect.bg + defaultColor',
+      );
+
+      // 预设色（首个红 0xFFF44848）→ 即时更新同一行
+      await tester.tap(
+        find.byKey(const ValueKey('quick-marking-color-fff44848')),
+      );
+      await tester.pumpAndSettle();
+      list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(1), reason: '同锚点原地更新，不新增行');
+      expect(
+        BookMarkingStyle.tryParse(list.single.styleJson)!.bgColor,
+        0x33F44848,
+      );
+
+      // 效果格「单实线」→ 改为下划线样式
+      await tester.tap(
+        find.byKey(const ValueKey('quick-marking-effect-solid')),
+      );
+      await tester.pumpAndSettle();
+      list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(1));
+      final style = BookMarkingStyle.tryParse(list.single.styleJson)!;
+      expect(style.underlineMode, 1);
+      expect(style.underlineColor, 0xFFF44848, reason: '颜色沿用当前选中色');
+    });
+
+    testWidgets('备注输入防抖 450ms 后落库', (tester) async {
+      final api = MockBookApi();
+      await tester.pumpWidget(
+        _toolbar(
+          _container(_config(), readerState: _testReaderState, api: api),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('selection-action-menu_mark')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('quick-marking-note')),
+        '快捷备注',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      var list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list.single.note, '', reason: '防抖未到期不落库');
+
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list.single.note, '快捷备注');
+    });
+
+    testWidgets('编辑既有标记：预填旧样式/备注并显示删除按钮，点删除即删除', (tester) async {
+      final api = MockBookApi();
+      final anchor = buildBookMarkingAnchor(
+        chapterIndex: 0,
+        chapterPosition: 0,
+        selectedText: '选中文本',
+      );
+      await api.saveBookMarking(
+        BookMarking(
+          bookUrl: _testReaderState.currentBook!.bookUrl,
+          bookName: '测试书',
+          bookAuthor: '作者A',
+          chapterIndex: 0,
+          anchorJson: anchor.encode(),
+          styleJson: const BookMarkingStyle(
+            underlineMode: 2,
+            underlineColor: 0xFF3B82F6,
+          ).encode(),
+          note: '既有备注',
+          chapterName: '第一章',
+          enabled: true,
+        ),
+      );
+      await tester.pumpWidget(
+        _toolbar(
+          _container(_config(), readerState: _testReaderState, api: api),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('selection-action-menu_mark')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('quick-marking-note')))
+            .controller
+            ?.text,
+        '既有备注',
+        reason: '编辑既有标记时预填旧备注',
+      );
+      final delete = find.byKey(const ValueKey('quick-marking-delete'));
+      expect(delete, findsOneWidget, reason: '编辑既有标记时才出现删除按钮');
+
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      final list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, isEmpty, reason: '删除既有标记');
+    });
+
+    testWidgets('新建标记不显示删除按钮；卡片宽 = 窗宽 − 32dp', (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      var dismissed = 0;
+      await tester.pumpWidget(
+        _toolbar(
+          _container(_config(), readerState: _testReaderState),
+          selectionBounds: const Rect.fromLTWH(100, 300, 120, 24),
+          selectionStartX: 100,
+          onDismiss: () => dismissed++,
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('selection-action-menu_mark')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('quick-marking-delete')), findsNothing);
+      final card = tester.getRect(
+        find.byKey(const ValueKey('quick-marking-card')),
+      );
+      expect(card.width, 400 - 32, reason: '参考版宽 = 窗口宽 − 32dp（水平边距 16dp）');
+      expect(card.left, 16, reason: '满宽卡片夹在 16dp 水平边距内');
+      expect(
+        card.top,
+        closeTo(300 + 24 + 18, 0.01),
+        reason: '跟随选区：贴选区下沿（+ 手柄净空 18dp）',
+      );
+
+      // 点卡片外收起（参考版 onMenuActionFinally）
+      await tester.tapAt(const Offset(10, 60));
+      await tester.pumpAndSettle();
+      expect(dismissed, 1, reason: '点标识卡外收起浮层');
+    });
+
+    // ===== [批②-3 审查回修] P2-1 并发落库不丢更新 =====
+
+    testWidgets('写库在途时的新变更补跑一次，不静默丢失', (tester) async {
+      final api = _GatedMarkingApi();
+      final container = _container(_config(), api: api);
+      await tester.pumpWidget(
+        _markingCardHost(container, chapterPosition: 0, selectedText: '选中文本'),
+      );
+      // 首次落库（新建）被门闸卡住
+      await tester.pump();
+      await tester.pump();
+      expect(api.saveCalls, 1, reason: '打开卡片即新建落库');
+
+      // 写库在途时点预设色 → 第二次 _apply 只能排队
+      await tester.tap(
+        find.byKey(const ValueKey('quick-marking-color-fff44848')),
+      );
+      await tester.pump();
+      expect(api.saveCalls, 1, reason: '并发写库串行，不并行发起');
+
+      // 门闸放开：串行结束后补跑一次，把新颜色写进库
+      api.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(api.saveCalls, 2, reason: '补跑一次（P2-1）');
+      final list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(1), reason: '同锚点原地更新');
+      expect(
+        BookMarkingStyle.tryParse(list.single.styleJson)!.bgColor,
+        0x33F44848,
+        reason: '在途期间选的颜色不得丢失',
+      );
+    });
+
+    // ===== [批②-3 审查回修] P2-2 换选区重用同一 State 时按新锚点重读 =====
+
+    testWidgets('换选区（锚点变化）按新锚点重读，不用旧锚点写库', (tester) async {
+      final api = MockBookApi();
+      final anchor = buildBookMarkingAnchor(
+        chapterIndex: 0,
+        chapterPosition: 200,
+        selectedText: '第二段',
+      );
+      await api.saveBookMarking(
+        BookMarking(
+          bookUrl: _testReaderState.currentBook!.bookUrl,
+          bookName: '测试书',
+          bookAuthor: '作者A',
+          chapterIndex: 0,
+          anchorJson: anchor.encode(),
+          styleJson: const BookMarkingStyle(
+            underlineMode: 2,
+            underlineColor: 0xFF3B82F6,
+          ).encode(),
+          note: '旧选区备注',
+          chapterName: '第一章',
+          enabled: true,
+        ),
+      );
+      final container = _container(_config(), api: api);
+      // 先开旧选区：预填旧备注 + 删除按钮
+      await tester.pumpWidget(
+        _markingCardHost(container, chapterPosition: 200, selectedText: '第二段'),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('quick-marking-note')))
+            .controller
+            ?.text,
+        '旧选区备注',
+      );
+
+      // 换选区（同一 State 复用，只有锚点变）→ 必须按新锚点重读
+      await tester.pumpWidget(
+        _markingCardHost(container, chapterPosition: 100, selectedText: '第一段'),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('quick-marking-note')))
+            .controller
+            ?.text,
+        '',
+        reason: '新锚点无既有标记 → 不应残留旧选区的备注',
+      );
+      expect(
+        find.byKey(const ValueKey('quick-marking-delete')),
+        findsNothing,
+        reason: '新锚点按新建处理（不显示删除）',
+      );
+      final list = await api.getBookMarkingsByBook('测试书', '作者A');
+      expect(list, hasLength(2), reason: '新选区新建一行，旧选区行保留');
+      final anchors = list
+          .map((m) => BookMarkingAnchor.tryParse(m.anchorJson)!)
+          .toList();
+      expect(anchors.map((a) => a.selectedText).toSet(), {'第二段', '第一段'});
+      expect(
+        list.firstWhere(
+          (m) => BookMarkingAnchor.tryParse(m.anchorJson)!.selectedText == '第一段',
+        ).note,
+        '',
+        reason: '新选区行不得带上旧选区备注',
+      );
     });
   });
 

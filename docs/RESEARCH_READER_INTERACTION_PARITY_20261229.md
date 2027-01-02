@@ -105,7 +105,8 @@
 #### 设置项与默认值（参考版）
 - `ReadSettings.kt:51-53`：`expandTextMenu: Boolean = false`、`showSelectMenuIcon: Boolean = true`、`textSelectMenuConfig: String = ""`。
 - 持久化：DataStore keys 在 `ReadSettingsRepository.kt:540-542`，默认回退值在 `ReadSettingsRepository.kt:418-420`；读写 `ReadSettingsRepository.kt:163-167`。
-- 备份：`BackupConfig.kt` 的 readPrefKeys（`BackupConfig.kt:197-...`）**未包含** `expandTextMenu` / `showSelectMenuIcon` / `textSelectMenuConfig`（grep 全仓仅 BackupConfig 命中 `autoReadSpeed`，见 1.3 节）。结论：参考版不随备份导出长按菜单配置。
+- 备份：`BackupConfig.kt` 的 readPrefKeys（`BackupConfig.kt:197-...`）**未收录** `expandTextMenu` / `showSelectMenuIcon` / `textSelectMenuConfig`（grep 全仓仅 BackupConfig 命中 `autoReadSpeed`，见 1.3 节）。
+  - **2027-01-02 更正**：本段原有结论「参考版不随备份导出长按菜单配置」是**错误推断**。`BackupConfig.keyIsNotIgnore`（`BackupConfig.kt:475-489`）里 readPrefKeys 只是「忽略阅读配置」勾选时的**过滤名单**，不是导出白名单；真正整键排除的只有 `alwaysIgnoredPreferenceKeys`，不在任何忽略组的键走 `else -> true`。三键既不在 `alwaysIgnoredPreferenceKeys` 也不在任何忽略组 → **任何忽略组合下都随 appPrefs 导出与恢复**（只是不受「忽略阅读配置」开关控制）。
 
 ### 1.2 Android 原版（legado-upstream）
 
@@ -163,7 +164,8 @@
 #### 设置存储与备份（上游）
 - `textSelectMenuConfig`：SharedPreferences 字符串 JSON `{bar:[...], more:[...]}`，`TextSelectMenuItem.loadTextSelectMenuConfig/saveTextSelectMenuConfig` 读写（`TextSelectMenuItem.kt:29-43`）。
 - `expandTextMenu`：旧 boolean，仅迁移用（`TextSelectMenuItem.kt:32-36`）。
-- 备份：上游 `BackupConfig.kt` 仅命中 `autoReadSpeed`（128 行），**未包含** `textSelectMenuConfig` / `expandTextMenu` / `showSelectMenuIcon`（grep 无结果）→ 上游也不随备份导出长按菜单配置。
+- 备份：上游 `BackupConfig.kt` 仅命中 `autoReadSpeed`（128 行），**未收录** `textSelectMenuConfig` / `expandTextMenu` / `showSelectMenuIcon`（grep 无结果）。
+  - **2027-01-02 更正**：原结论「上游也不随备份导出长按菜单配置」同样错误。上游 `BackupConfig.keyIsNotIgnore`（`BackupConfig.kt:180-192`）的 readPrefKeys 只是「忽略阅读配置」勾选时的**过滤名单**；整键排除只看 `ignorePrefKeys`，其余走 `else -> true` → `textSelectMenuConfig` / `expandTextMenu` 在上游**始终随备份导出与恢复**（上游无 `showSelectMenuIcon` 键）。
 - 上游**没有** `showSelectMenuIcon`（菜单无图标）与“菜单项隐藏”概念（只有 bar/more 两组）。
 
 ### 1.3 我方（legado / Flutter）
@@ -532,12 +534,13 @@
 - **不需要新增依赖**：现有依赖已覆盖（`material_symbols_icons`、`share_plus`、`url_launcher`、`flutter_riverpod`、`shared_preferences` 等；参考版所需的 `ReorderableListView`/`Slider`/`Overlay`/`Wrap`/`TabBar` 都是 Flutter SDK 能力）。
 - **备份/恢复影响（我方现状）**：
   - 我方备份 `appPrefs` 的采集规则：`RestoreIgnorePrefs.collectForBackup`（`services\restore_ignore_prefs.dart:401-422`）导出**除 `alwaysIgnoreKeys` / `backupExcludedKeys` 外的全部偏好**，并受恢复忽略选项过滤：`keyIsNotIgnore`（367-399）在 `ignore['readConfig'] == true` 时排除 `readPrefKeys` 内的键。
-  - `textSelectMenuConfig`、`expandTextMenu`、`showSelectMenuIcon`、`autoReadSpeed` 都在 `readPrefKeys`（`restore_ignore_prefs.dart:117-155`）→ **随备份导出**，勾选“忽略阅读配置”恢复时不覆盖。
+  - `textSelectMenuConfig`、`expandTextMenu`、`showSelectMenuIcon` **不在** `readPrefKeys`（`restore_ignore_prefs.dart`）也不在任何忽略组 → **任何忽略组合下都随 appPrefs 导出与恢复**（「忽略阅读配置」也不过滤它们，见 2027-01-02 更正）；`autoReadSpeed` 在 `readPrefKeys` 内 → 随备份导出，但勾选“忽略阅读配置”时不导出/不恢复。
   - 我方自动翻页实际使用的 `reader_adv_auto_page_turn` / `reader_adv_auto_interval` / `reader_adv_auto_forward` **不在** `readPrefKeys`（也不在 `alwaysIgnoreKeys`）→ 随备份导出，且**不受“忽略阅读配置”过滤**。
   - 我方代码中 `autoReadSpeed` 键目前**无文本阅读侧消费者**（grep 只命中 `restore_ignore_prefs.dart:124` 与漫画 `mangaAutoReadSpeed`）——《阅读》自动翻页不使用它。因此恢复参考版/上游备份里的 `autoReadSpeed` 不会影响我方文本自动翻页速度；反向我方备份也不会按参考版语义恢复。
-  - 参考版：`BackupConfig.kt:203` 的 readPrefKeys 仅含 `autoReadSpeed`；**不含** `expandTextMenu/showSelectMenuIcon/textSelectMenuConfig`（grep 全仓无命中）→ 参考版不导出长按菜单配置，只导出自动翻页速度。
-  - 上游：`BackupConfig.kt:128` 仅含 `autoReadSpeed`，同样不含 `textSelectMenuConfig/expandTextMenu`。
-  - 结论/待确认：若要“随备份导出”与参考版一致，需要决定我方是把菜单配置从备份排除（改 `restore_ignore_prefs`），还是保留现状；自动翻页速度若要兼容参考版备份，需要决定是否把 `reader_adv_auto_interval` 迁移到 `autoReadSpeed`（或双读）。
+  - 参考版：`BackupConfig.kt:203` 的 readPrefKeys 仅含 `autoReadSpeed`；未收录 `expandTextMenu/showSelectMenuIcon/textSelectMenuConfig`（grep 全仓无命中）。
+    - **2027-01-02 更正**：readPrefKeys 是「忽略阅读配置」勾选时的**过滤名单**，不是导出白名单；三键不在任何忽略组 → 按 `keyIsNotIgnore` 的 `else -> true` 分支，参考版**同样始终导出/恢复**长按菜单配置（与自动翻页速度一起吃「忽略阅读配置」过滤的只有 `autoReadSpeed`）。
+  - 上游：`BackupConfig.kt:128` 仅含 `autoReadSpeed`，同样未收录 `textSelectMenuConfig/expandTextMenu`（同上述更正：始终随备份导出/恢复）。
+  - 结论/待确认（2027-01-02 更新）：长按菜单三键按参考版真实语义「始终随备份往返」——我方已撤回任何排除，无需再裁决；自动翻页速度若要兼容参考版备份，需要决定是否把 `reader_adv_auto_interval` 迁移到 `autoReadSpeed`（或双读）。
 
 ### 4.3 现有测试与建议补充的 Flutter 界面测试
 
@@ -606,9 +609,9 @@
    - 参考版/上游：`autoReadSpeed` 参与备份；我方文本自动翻页使用 `reader_adv_auto_interval`（不在 `readPrefKeys`，`autoReadSpeed` 对文本阅读无消费者）。
    - 请决定：是否把自动翻页速度迁移为/双读 `autoReadSpeed`（以兼容参考版/上游备份），以及“忽略阅读配置”恢复时是否包含 `reader_adv_auto_*`（目前不受该忽略项控制）。
 
-9. **长按菜单配置的备份范围**
-   - 参考版/上游：`textSelectMenuConfig`/`expandTextMenu`/`showSelectMenuIcon` 不随备份导出。
-   - 我方：三者已在 `RestoreIgnorePrefs.readPrefKeys`，默认随备份导出（仅“忽略阅读配置”时被跳过）。请决定是否保留我方现状或按参考版排除。
+9. **长按菜单配置的备份范围**（2027-01-02 已核实并更正，原“待确认”项关闭）
+   - 参考版/上游：`textSelectMenuConfig`/`expandTextMenu`/`showSelectMenuIcon` 不在 `alwaysIgnoredPreferenceKeys`、也不在任何忽略组（readPrefKeys 只是「忽略阅读配置」勾选时的过滤名单，不是导出白名单）→ 按 `keyIsNotIgnore` 的 `else -> true`，**任何忽略组合下都随 appPrefs 导出与恢复**。
+   - 我方：三者不在 `alwaysIgnoreKeys`、也不在 `readPrefKeys` → 同样始终随备份导出与恢复，与参考版一致（见 `test\unit\selection_menu_config_test.dart` 的断言）。
 
 10. **菜单项分组与“隐藏”组**
     - 参考版配置 Sheet 有 3 组（一级/折叠/隐藏）并支持拖拽；上游只有 bar/more 两组；我方实现为 3 组（一级/折叠/隐藏），且折叠项在常规浮条中不显示（被“更多”面板替代）。若浮条改为参考版形态（折叠项二级列表），配置/折叠组的展示逻辑需同步调整——需确认是否按参考版实现二级折叠列表。

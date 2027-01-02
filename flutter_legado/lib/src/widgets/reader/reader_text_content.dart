@@ -1,7 +1,8 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueChanged, ValueListenable;
-import 'package:flutter/gestures.dart' show DragStartBehavior, kTouchSlop;
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, LongPressGestureRecognizer, kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderBox, RenderParagraph;
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -23,6 +24,13 @@ import 'text_selection_panel.dart';
 
 /// 段评角标点击（段落索引 1-based、评论数）
 typedef ReviewTapCallback = void Function(int paragraphIndex, int count);
+
+/// [批②-3] 正文长按判定时长：固定 600ms
+///
+/// 对齐参考版 `ReaderCanvasSurface.kt` 的 `LONG_PRESS_TIMEOUT_MILLIS = 600L`
+/// （注释：「旧 ReadView.longPressTimeout = 600L，不是平台 longPressTimeout」）。
+/// Flutter 默认 `kLongPressTimeout` 为 500ms，故这里自管时长。
+const Duration _kReaderLongPressTimeout = Duration(milliseconds: 600);
 
 /// 阅读器正文排版渲染
 ///
@@ -753,7 +761,33 @@ class ReaderTextContentState extends State<ReaderTextContent> {
       _setSelection(null);
       return;
     }
-    _setSelection(_wordSelectionAt(hit.handle, hit.localOffset));
+    final word = _wordSelectionAt(hit.handle, hit.localOffset);
+    _setSelection(word);
+    // [批②-3] 长按成立振动（对齐参考版：`startWord` 成功后才打
+    // `HapticFeedbackType.LongPress`）；落到空白/未命中时不振动。
+    if (word != null) _maybeLongPressHaptic();
+  }
+
+  /// [批②-3] 长按成立振动（对齐参考版 `HapticFeedbackType.LongPress`）
+  ///
+  /// Flutter 侧 `HapticFeedback.vibrate()` 在 Android 映射为
+  /// `HapticFeedbackConstants.LONG_PRESS`，与参考版同一系统常量；仍受
+  /// 「选择文本时震动」开关（`selectVibrator`，参考版
+  /// `selectionHapticsEnabled`）门控，保持「每次起选恰好 1 次」。
+  void _maybeLongPressHaptic() {
+    bool enabled;
+    try {
+      // 叶子组件不强制要求 ProviderScope（部分渲染测试直接挂载）
+      enabled =
+          ProviderScope.containerOf(context, listen: false)
+              .read(readerAdvConfigProvider)
+              ?.selectVibrator ??
+          false;
+    } catch (_) {
+      enabled = false;
+    }
+    if (!enabled) return;
+    HapticFeedback.vibrate();
   }
 
   /// [R56 P3-4] 长按落点的词级选区（空白/占位符吸附邻近文本）
@@ -946,9 +980,9 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     _handleDrag.value = null;
     _syncHandleGeometryNow();
     // 松手后按新选区重新弹出浮条（参考 ReaderCanvasSurface.kt:1380-1388）
-    // [R56 P3-3] 重弹浮条不是「起选」：手柄拖动已有节流振动，不再叠一次
-    // 起选振动（selectVibrator 开启时松手不得多打一次）。
-    _showSelectionToolbar(selectionHaptic: false);
+    // [R56 P3-3] 重弹浮条不是「起选」，浮条本身已不再打振动，因此不会
+    // 叠加第二次起选振动。
+    _showSelectionToolbar();
   }
 
   void _cancelHandleDrag() {
@@ -957,6 +991,10 @@ class ReaderTextContentState extends State<ReaderTextContent> {
   }
 
   /// 手柄拖动振动（selectVibrator 开启时节流 60ms）
+  ///
+  /// [批②-3] 参考版在拖动经过字符边界时打 `HapticFeedbackType.TextHandleMove`
+  /// 振动；Flutter 的 `HapticFeedback` 未暴露该类型，这里沿用最接近的
+  /// `selectionClick()`（Android 为 `CLOCK_TICK`）并保留 60ms 节流。
   void _maybeHandleHaptic() {
     final now = DateTime.now();
     if (now.difference(_lastHandleHapticAt).inMilliseconds < 60) return;
@@ -980,9 +1018,9 @@ class ReaderTextContentState extends State<ReaderTextContent> {
 
   /// 按当前选区弹出浮条：动作作用于选区文本，锚定选区矩形
   ///
-  /// [selectionHaptic] 为 false 时跳过 `selectVibrator` 起选振动（手柄拖动
-  /// 松手重弹浮条复用，避免一次拖动多打一次振动，见 R56 P3-3）。
-  void _showSelectionToolbar({bool selectionHaptic = true}) {
+  /// [批②-3] 起选振动已上移到长按成立处（[_maybeLongPressHaptic]），
+  /// 因此本方法不再有 `selectionHaptic` 参数。
+  void _showSelectionToolbar() {
     final selection = _selection.value;
     if (selection == null || selection.isCollapsed) return;
     final selectedText = readerSelectionText(pageInfo, selection);
@@ -993,7 +1031,10 @@ class ReaderTextContentState extends State<ReaderTextContent> {
     final root = _contentStackKey.currentContext?.findRenderObject();
     Rect? bounds;
     Offset anchor;
+    // [批②-3] 选区首行左边界（参考版 startX）：浮条水平左对齐到它
+    double? startX;
     if (geometry != null && root is RenderBox) {
+      startX = root.localToGlobal(Offset(geometry.start.x, 0)).dx;
       bounds = Rect.fromPoints(
         root.localToGlobal(geometry.bounds.topLeft),
         root.localToGlobal(geometry.bounds.bottomRight),
@@ -1038,7 +1079,8 @@ class ReaderTextContentState extends State<ReaderTextContent> {
       paragraphChapterPos: paragraphStart,
       selectionStartInParagraph: localStart,
       selectionBounds: bounds,
-      selectionHaptic: selectionHaptic,
+      // [批②-3] 选区首行左边界：浮条水平左对齐到它（参考版 startX）
+      selectionStartX: startX,
       // [R49 回修 P1-1] 执行动作 / 进「更多」面板后由浮条回调清页面选区
       // （设计 §5.5）；`onDismiss` 只收 Overlay，外部点击/抓手柄仍保留选区。
       onExecuted: () {
@@ -1550,23 +1592,40 @@ class ReaderTextContentState extends State<ReaderTextContent> {
                 )
               : paragraphBody;
           if (selectText && paraText.trim().isNotEmpty) {
-            paragraphContent = GestureDetector(
+            // [批②-3] 长按判定固定 600ms（对齐参考版 `LONG_PRESS_TIMEOUT_MILLIS`
+            // = 600ms，而非 Flutter 默认 `kLongPressTimeout` = 500ms）：
+            // 用 `RawGestureDetector` 显式指定 `duration`，其余口径与
+            // `GestureDetector` 的长按一致（`postAcceptSlopTolerance` 默认 null）。
+            paragraphContent = RawGestureDetector(
               // [R49 阶段B] 长按起选（灰块 + 2 只手柄），释放后按选区浮出
               // 非模态浮条（动作作用于选区文本）；手柄拖拽由叠加层接管 —
               // full-stack-engineer
-              onLongPressStart: (details) =>
-                  _startSelectionAt(details.globalPosition),
-              onLongPressMoveUpdate: (details) =>
-                  _extendSelectionTo(details.globalPosition),
-              onLongPressEnd: (_) {
-                // [R54] 长按在手柄上起手（慢拖）时由手柄拖拽收尾（含重弹浮条）
-                if (_handleDrag.value != null) {
-                  _endHandleDrag();
-                } else {
-                  _showSelectionToolbar();
-                }
+              gestures: <Type, GestureRecognizerFactory>{
+                LongPressGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      LongPressGestureRecognizer
+                    >(
+                      () => LongPressGestureRecognizer(
+                        duration: _kReaderLongPressTimeout,
+                      ),
+                      (instance) {
+                        instance.onLongPressStart = (details) =>
+                            _startSelectionAt(details.globalPosition);
+                        instance.onLongPressMoveUpdate = (details) =>
+                            _extendSelectionTo(details.globalPosition);
+                        instance.onLongPressEnd = (_) {
+                          // [R54] 长按在手柄上起手（慢拖）时由手柄拖拽收尾
+                          // （含重弹浮条）
+                          if (_handleDrag.value != null) {
+                            _endHandleDrag();
+                          } else {
+                            _showSelectionToolbar();
+                          }
+                        };
+                        instance.onLongPressCancel = _cancelLongPress;
+                      },
+                    ),
               },
-              onLongPressCancel: _cancelLongPress,
               child: paragraphContent,
             );
           }
@@ -1984,9 +2043,15 @@ class _HandleDragState {
 
 /// [R49] 选区 pin 手柄绘制（2dp 竖线 + 行底 7dp 空心圆）
 ///
-/// 对齐参考版 `ReaderCanvasSurface.kt:1783-1830`：竖线从行框顶画到行框底，
-/// 空心圆圆心挂在 `行底 + 半径`；拖拽中的手柄按手指位移整体平移（竖线与
-/// 圆是同一只手柄）。纯叠加绘制，不参与布局、不改变任何正文尺寸。
+/// 对齐参考版 `ReaderCanvasSurface.kt` 的手柄绘制：竖线从行框顶画到行框底
+/// （圆头线帽），空心圆圆心挂在 `行底 + 半径`，圆下带柔和阴影，再描一圈
+/// 选区色描边；拖拽中的手柄按手指位移整体平移（竖线与圆是同一只手柄）。
+/// 纯叠加绘制，不参与布局、不改变任何正文尺寸。
+///
+/// [批②-3] 阴影对齐参考版 `handleShadowPaint`
+///（`setShadowLayer(4dp, 0, 2dp, 0x40000000)`，底色为白）：Flutter 侧用
+/// 两笔实现——先在下方偏移 2dp 画一层模糊的 25% 黑色柔和阴影，再画白色
+/// 圆盘 + 选区色描边，观感与参考版一致。
 class _ReaderSelectionHandlesPainter extends CustomPainter {
   _ReaderSelectionHandlesPainter({
     required Listenable repaint,
@@ -1999,6 +2064,11 @@ class _ReaderSelectionHandlesPainter extends CustomPainter {
   final _SelectionGeometry? Function() geometryBuilder;
   final _HandleDragState? Function() dragBuilder;
 
+  /// 手柄圆阴影：模糊半径 4dp、下移 2dp、25% 黑（参考版 `setShadowLayer`）
+  static const double _shadowBlurSigma = 2.4; // 4dp 模糊半径的高斯近似
+  static const double _shadowOffsetY = 2.0;
+  static const Color _shadowColor = Color(0x40000000);
+
   @override
   void paint(Canvas canvas, Size size) {
     final geometry = geometryBuilder();
@@ -2009,6 +2079,9 @@ class _ReaderSelectionHandlesPainter extends CustomPainter {
       ..strokeWidth = kReaderSelectionHandleStrokeWidth
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
+    final shadowPaint = Paint()
+      ..color = _shadowColor
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, _shadowBlurSigma);
     final fillPaint = Paint()..color = Colors.white;
     final circlePaint = Paint()
       ..color = color
@@ -2027,6 +2100,11 @@ class _ReaderSelectionHandlesPainter extends CustomPainter {
       canvas.drawLine(Offset(x, top), Offset(x, bottom), linePaint);
       // 圆心取几何里的实际值（页底末行已内缩到正文框内，见 P2-2）
       final center = Offset(x, line.circleCenterY + delta.dy);
+      canvas.drawCircle(
+        center + const Offset(0, _shadowOffsetY),
+        kReaderSelectionHandleRadius,
+        shadowPaint,
+      );
       canvas.drawCircle(center, kReaderSelectionHandleRadius, fillPaint);
       canvas.drawCircle(center, kReaderSelectionHandleRadius, circlePaint);
     }

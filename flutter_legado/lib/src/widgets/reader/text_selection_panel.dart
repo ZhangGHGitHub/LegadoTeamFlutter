@@ -25,6 +25,7 @@ import '../../providers/providers.dart';
 import '../../providers/reader/reader_notifier.dart';
 import '../../screens/reader_config_panel.dart';
 import 'marking_sheet.dart';
+import 'quick_marking_card.dart';
 import 'reader_text_selection.dart' show kReaderSelectionHandleRadius;
 import 'selection_menu_actions.dart';
 import 'text_select_menu_config_sheet.dart';
@@ -821,7 +822,25 @@ class _TextSelectionPanelState extends ConsumerState<TextSelectionPanel> {
 /// - 动作作用于**选区文本**（[selectedText]）与选区起点（
 ///   [selectionStartChapterPos]），不再是整段；
 /// - 锚点优先用选区矩形（[selectionBounds]），贴选区下方展开、放不下上翻。
-class ReaderSelectionToolbar extends ConsumerWidget {
+///
+/// [批②-3 正文长按菜单 | 2027-01-02] 形态对齐参考版 3.26.34
+/// `TextActionSelectionMenu.kt`：
+/// - 项间**无分隔线**；右侧为「一条竖线 + 单个按钮」：有折叠项时是 ⋮（打开
+///   折叠项二级列表），否则是齿轮（直接打开「编辑菜单项」配置）；
+/// - 每项 16dp 图标（onSurface）+ 4dp 间距 + labelMedium 文案，项间
+///   startPadding 首项 16 / 其余 10、endPadding 8、上下 12；
+/// - 卡片 surfaceBright + elevation 6 + 圆角 12；
+/// - 水平落位 x = 选区首行左边界（参考版 `startX`），水平边距 16dp，
+///   宽约束 = 窗宽 − 32dp；
+/// - 多行形态（`expandTextMenu=true`）：换行排布 + 最大高 300dp 可纵滚 +
+///   末尾「编辑菜单项」行；
+/// - 「笔记」`menu_mark` 改为打开内联快捷标记卡（[ReaderQuickMarkingCard]），
+///   替换文本菜单（参考版 `MarkingSelectionMenu`）。
+///
+/// 组件自持全屏 Stack：定位由内部 `CustomSingleChildLayout` 完成（Overlay
+/// 交给它的约束是 tight 全屏），因此折叠项列表与快捷标记卡也在同一浮层内，
+/// 独立挂载（组件测试直接构造）时同样可用。
+class ReaderSelectionToolbar extends ConsumerStatefulWidget {
   /// 按压点全局坐标（工具条锚点）
   final Offset anchor;
 
@@ -856,6 +875,14 @@ class ReaderSelectionToolbar extends ConsumerWidget {
   /// [R49] 选区矩形（全局坐标，浮条锚定）
   final Rect? selectionBounds;
 
+  /// [批②-3] 选区首行左边界（全局 x，参考版 `startX`）：有值时浮条左对齐
+  /// 到它，不再相对选区水平居中；缺省回退 [selectionBounds] 的左边界
+  final double? selectionStartX;
+
+  /// [批②-3] 旧路径（无精确选区文本）用全屏点击屏障；字符级选区路径为
+  /// false，用 `TapRegion` 外部点击收起
+  final bool modalBarrier;
+
   final VoidCallback onDismiss;
 
   /// [R49 回修 P1-1] 动作已执行 / 已进入面板：与 [onDismiss] 分离
@@ -879,6 +906,8 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     this.paragraphChapterPos,
     this.selectionStartInParagraph,
     this.selectionBounds,
+    this.selectionStartX,
+    this.modalBarrier = false,
     required this.onDismiss,
     this.onExecuted,
   });
@@ -906,6 +935,10 @@ class ReaderSelectionToolbar extends ConsumerWidget {
   /// 浮出：非模态工具条（字符级选区）/ 点击屏障工具条（旧路径）
   ///
   /// 返回控制器（`dismiss()` / `update()`）；旧调用可忽略返回值。
+  ///
+  /// [批②-3] 起选振动已上移到正文层「长按成立」处（对齐参考版
+  /// `ReaderCanvasSurface` 的 `HapticFeedbackType.LongPress`），浮条本身
+  /// 不再打振动，因此不再有 `selectionHaptic` 参数。
   static ReaderSelectionToolbarHandle show(
     BuildContext context, {
     required Offset anchor,
@@ -920,23 +953,10 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     int? paragraphChapterPos,
     int? selectionStartInParagraph,
     Rect? selectionBounds,
+    double? selectionStartX,
     bool? modalBarrier,
-    bool selectionHaptic = true,
     VoidCallback? onExecuted,
   }) {
-    // [批1a | 2026-10-31] selectVibrator 接线（对标参考版
-    // ReadBookRouteScreen selectionHapticsEnabled → ReaderCanvasSurface
-    // 选词起选时 HapticFeedback）：选词振动开关开启时长按起选即触发 —
-    // 全栈工程师
-    // [R49 阶段B] 仍保持「每次起选恰好 1 次」：手柄拖动另有节流振动，
-    // 但不再叠加第二次起选振动（reader_wiring_1a_test 断言）。
-    // [R56 P3-3] 手柄拖拽松手重弹浮条不算起选（selectionHaptic=false），
-    // 不再多打一次振动。
-    final container = ProviderScope.containerOf(context);
-    if (selectionHaptic &&
-        (container.read(readerAdvConfigProvider)?.selectVibrator ?? false)) {
-      HapticFeedback.selectionClick();
-    }
     final overlay = Overlay.of(context, rootOverlay: true);
     final params = ValueNotifier<_ReaderToolbarParams>(
       _ReaderToolbarParams(
@@ -952,6 +972,7 @@ class ReaderSelectionToolbar extends ConsumerWidget {
         paragraphChapterPos: paragraphChapterPos,
         selectionStartInParagraph: selectionStartInParagraph,
         selectionBounds: selectionBounds,
+        selectionStartX: selectionStartX,
         // 字符级选区块（有精确选区文本）默认非模态，手柄才能继续拖动
         modalBarrier:
             modalBarrier ?? (selectedText == null || selectedText.isEmpty),
@@ -959,198 +980,458 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     );
     final handle = ReaderSelectionToolbarHandle._(params);
     final entry = OverlayEntry(
-      builder: (overlayContext) {
-        final expanded =
-            container.read(readerAdvConfigProvider)?.expandTextMenu ?? false;
-        final screen = MediaQuery.sizeOf(overlayContext);
-        return ValueListenableBuilder<_ReaderToolbarParams>(
-          valueListenable: params,
-          builder: (context, current, _) {
-            // [审查 P2-2/P2-3] 统一由布局代理双向 clamp：窄屏下
-            // `width-342` 可能小于 12，底部锚点也可能让菜单越界。
-            final toolbar = CustomSingleChildLayout(
-              delegate: _ReaderToolbarLayoutDelegate(
-                anchor: current.anchor,
-                expanded: expanded,
-                screenSize: screen,
-                selectionBounds: current.selectionBounds,
-              ),
-              child: Material(
-                elevation: 6,
-                borderRadius: BorderRadius.circular(12),
-                color: Theme.of(
-                  overlayContext,
-                ).colorScheme.surfaceContainerHighest,
-                child: ReaderSelectionToolbar(
-                  anchor: current.anchor,
-                  text: current.text,
-                  chapterPos: current.chapterPos,
-                  chapterIndex: current.chapterIndex,
-                  chapterTitle: current.chapterTitle,
-                  selectedText: current.selectedText,
-                  selectionStartChapterPos: current.selectionStartChapterPos,
-                  selectionEndChapterPos: current.selectionEndChapterPos,
-                  paragraphText: current.paragraphText,
-                  paragraphChapterPos: current.paragraphChapterPos,
-                  selectionStartInParagraph: current.selectionStartInParagraph,
-                  selectionBounds: current.selectionBounds,
-                  onDismiss: handle.dismiss,
-                  onExecuted: onExecuted,
-                ),
-              ),
-            );
-            if (current.modalBarrier) {
-              return Stack(
-                children: [
-                  // 旧路径：点击屏障（任意点按收起浮条）
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: handle.dismiss,
-                      child: const SizedBox.expand(),
-                    ),
-                  ),
-                  toolbar,
-                ],
-              );
-            }
-            // [R49] 非模态：手柄拖拽不被浮条拦截；外部点击仍收起
-            return TapRegion(
-              groupId: params,
-              onTapOutside: (_) => handle.dismiss(),
-              child: toolbar,
-            );
-          },
-        );
-      },
+      builder: (overlayContext) => ValueListenableBuilder<_ReaderToolbarParams>(
+        valueListenable: params,
+        builder: (context, current, _) => ReaderSelectionToolbar(
+          anchor: current.anchor,
+          text: current.text,
+          chapterPos: current.chapterPos,
+          chapterIndex: current.chapterIndex,
+          chapterTitle: current.chapterTitle,
+          selectedText: current.selectedText,
+          selectionStartChapterPos: current.selectionStartChapterPos,
+          selectionEndChapterPos: current.selectionEndChapterPos,
+          paragraphText: current.paragraphText,
+          paragraphChapterPos: current.paragraphChapterPos,
+          selectionStartInParagraph: current.selectionStartInParagraph,
+          selectionBounds: current.selectionBounds,
+          selectionStartX: current.selectionStartX,
+          modalBarrier: current.modalBarrier,
+          onDismiss: handle.dismiss,
+          onExecuted: onExecuted,
+        ),
+      ),
     );
     handle.attach(entry);
     overlay.insert(entry);
     return handle;
   }
 
+  /// 笔记快捷标记卡的章节偏移（字符级选区起点优先，否则按段落换算）
+  int get quickMarkingChapterPosition =>
+      selectionStartChapterPos ??
+      chapterOffsetOfSelection(
+        paragraphText: _actionParagraphText,
+        chapterPos: _actionParagraphChapterPos,
+        selection: selectedText ?? '',
+        fineSelection: selectionStartInParagraph != null,
+        selectionStart: selectionStartInParagraph,
+      );
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ReaderSelectionToolbar> createState() =>
+      _ReaderSelectionToolbarState();
+}
+
+/// [批②-3] 长按浮层形态（对齐参考版：文本菜单 / 折叠项列表 / 快捷标记卡）
+enum _SelectionOverlayMode { menu, more, marking }
+
+/// [批②-3] 长按浮层状态：菜单项配置、当前形态、折叠项锚点
+class _ReaderSelectionToolbarState extends ConsumerState<ReaderSelectionToolbar> {
+  /// 当前浮层形态
+  _SelectionOverlayMode _mode = _SelectionOverlayMode.menu;
+
+  /// 折叠项列表锚点（⋮ 按钮的全局矩形；参考 `MoreMenuPositionProvider`）
+  Rect? _moreAnchor;
+
+  @override
+  Widget build(BuildContext context) {
     final cfg = ref.watch(readerAdvConfigProvider) ?? ReaderAdvancedConfig();
     final view = SelectionMenuConfig.decode(cfg.textSelectMenuConfig).view;
-    final items = cfg.expandTextMenu ? view.active : view.primary;
-    final buttons = [
-      for (final def in items)
-        _buildActionButton(
-          context,
-          def,
-          showIcon: cfg.showSelectMenuIcon,
-          onTap: _actionFor(context, ref, def.id),
-        ),
-    ];
-    final manage = IconButton(
-      key: const ValueKey('selection-menu-manage'),
-      tooltip: AppStrings.manageSelectionMenu,
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.settings_outlined, size: 20),
-      onPressed: () {
-        // [设备验收 P2] 不能在 onDismiss 后继续使用浮条的 WidgetRef；
-        // 先取稳定 Navigator 与 ProviderContainer，再关闭浮条并打开 Sheet。
-        final navigator = Navigator.of(context, rootNavigator: true);
-        final container = ProviderScope.containerOf(context, listen: false);
-        _executed();
-        unawaited(
-          TextSelectMenuConfigSheet.showForReader(navigator.context, container),
-        );
-      },
+    final expanded = cfg.expandTextMenu;
+    final showIcon = cfg.showSelectMenuIcon;
+    final marking = _mode == _SelectionOverlayMode.marking;
+    // 整层为全屏 Stack：Overlay 交给本组件的约束是 tight 全屏，内部再用
+    // CustomSingleChildLayout 落位（与改造前的约束口径一致）。
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 旧路径（无精确选区文本）：全屏点击屏障（任意点按收起浮条）
+        if (widget.modalBarrier && !marking)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onDismiss,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        if (!marking)
+          Positioned.fill(
+            child: CustomSingleChildLayout(
+              delegate: _ReaderToolbarLayoutDelegate(
+                anchor: widget.anchor,
+                expanded: expanded,
+                selectionBounds: widget.selectionBounds,
+                selectionStartX: widget.selectionStartX,
+              ),
+              // [R49] 非模态：手柄拖拽不被浮条拦截；外部点击仍收起
+              child: TapRegion(
+                groupId: this,
+                onTapOutside: (_) => widget.onDismiss(),
+                child: Material(
+                  key: const ValueKey('selection-menu-card'),
+                  elevation: 6,
+                  color: Theme.of(context).colorScheme.surfaceBright,
+                  borderRadius: BorderRadius.circular(12),
+                  clipBehavior: Clip.antiAlias,
+                  child: expanded
+                      ? _buildMultiLineMenu(view, showIcon)
+                      : _buildQuickMenu(view, showIcon),
+                ),
+              ),
+            ),
+          ),
+        if (_mode == _SelectionOverlayMode.more && _moreAnchor != null)
+          Positioned.fill(
+            child: CustomSingleChildLayout(
+              delegate: _MoreMenuLayoutDelegate(anchor: _moreAnchor!),
+              child: TapRegion(groupId: this, child: _buildMoreMenu(view, showIcon)),
+            ),
+          ),
+        if (marking) Positioned.fill(child: _buildQuickMarking()),
+      ],
     );
-    final screen = MediaQuery.sizeOf(context);
+  }
+
+  /// 常规形态（`expandTextMenu=false`）：单行横向浮条（参考版 `QuickMenuView`）
+  ///
+  /// 项间**无分隔线**，右侧「一条竖线 + 单个按钮」：有折叠项时是 ⋮，否则齿轮。
+  Widget _buildQuickMenu(SelectionMenuView view, bool showIcon) {
+    final theme = Theme.of(context);
+    final primary = view.primary;
+    final hasMore = view.collapsed.isNotEmpty;
     final divider = SizedBox(
-      height: 24,
+      height: 20,
       child: VerticalDivider(
         width: 1,
-        color: Theme.of(context).colorScheme.outlineVariant,
+        thickness: 1,
+        color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
       ),
     );
-    if (cfg.expandTextMenu) {
-      // [审查 P2-2] 参考 MultiLineMenuView 的 heightIn(max=300) +
-      // verticalScroll；这里按窗口高度封顶并允许纵向滚动，屏底锚点
-      // 由布局代理上移，首行与管理按钮仍可达。
-      return ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: math.max(0, screen.width - 24),
-          maxHeight: math.max(0, screen.height - 24),
-        ),
-        child: SingleChildScrollView(
-          key: const ValueKey('selection-expanded-scroll'),
-          padding: const EdgeInsets.all(4),
-          child: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [...buttons, manage],
+    // [审查 P2-1] 一级动作可横向滚动；分隔线与右侧按钮固定在滚动区外，
+    // 360dp 默认 10 项时右侧按钮仍可点击。
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: SingleChildScrollView(
+            key: const ValueKey('selection-actions-scroll'),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < primary.length; i++)
+                  _buildActionButton(
+                    primary[i],
+                    showIcon: showIcon,
+                    // 参考版：首项 startPadding 16，其余 10，endPadding 8
+                    startPadding: i == 0 ? 16 : 10,
+                    endPadding: 8,
+                    onTap: _actionFor(primary[i].id),
+                  ),
+              ],
+            ),
           ),
         ),
-      );
-    }
-    // [审查 P2-1] 一级动作可横向滚动；分隔线、更多、管理固定在
-    // 滚动区外，360dp 默认 10 项时仍可点击并进入折叠组。
+        if (primary.isNotEmpty) divider,
+        _buildRightButton(hasMore: hasMore),
+      ],
+    );
+  }
+
+  /// 右侧单按钮：有折叠项时 ⋮（打开折叠项列表），否则齿轮（打开「编辑菜单项」）
+  Widget _buildRightButton({required bool hasMore}) {
+    final theme = Theme.of(context);
+    return Builder(
+      builder: (buttonContext) => InkWell(
+        key: const ValueKey('selection-menu-right'),
+        onTap: () {
+          if (!hasMore) {
+            _openMenuConfig();
+            return;
+          }
+          // 折叠项列表锚定在 ⋮ 按钮上（参考 `MoreMenuPositionProvider`）
+          final box = buttonContext.findRenderObject();
+          final anchor = box is RenderBox && box.hasSize
+              ? box.localToGlobal(Offset.zero) & box.size
+              : widget.selectionBounds;
+          setState(() {
+            _moreAnchor = anchor;
+            _mode = _SelectionOverlayMode.more;
+          });
+        },
+        child: Padding(
+          padding: const EdgeInsets.only(
+            left: 12,
+            right: 16,
+            top: 12,
+            bottom: 12,
+          ),
+          child: Icon(
+            hasMore ? Icons.more_vert : Icons.settings_outlined,
+            size: 16,
+            color: theme.colorScheme.onSurface,
+            semanticLabel: hasMore
+                ? AppStrings.moreActions
+                : AppStrings.manageSelectionMenu,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 多行形态（`expandTextMenu=true`）：换行排布 + 最大高 300dp 可纵滚 +
+  /// 末尾「编辑菜单项」行（参考版 `MultiLineMenuView`）
+  Widget _buildMultiLineMenu(SelectionMenuView view, bool showIcon) {
+    final theme = Theme.of(context);
     return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: math.max(0, screen.width - 24)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: SingleChildScrollView(
-              key: const ValueKey('selection-actions-scroll'),
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var i = 0; i < buttons.length; i++) ...[
-                    if (i > 0) divider,
-                    buttons[i],
+      constraints: const BoxConstraints(maxHeight: 300),
+      child: SingleChildScrollView(
+        key: const ValueKey('selection-expanded-scroll'),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 0,
+          children: [
+            for (final def in view.active)
+              _buildActionButton(
+                def,
+                showIcon: showIcon,
+                onTap: _actionFor(def.id),
+              ),
+            InkWell(
+              key: const ValueKey('selection-expanded-manage'),
+              onTap: _openMenuConfig,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.settings_outlined,
+                      size: 16,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      AppStrings.editMenuItems,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 折叠项二级列表（参考版 `MoreMenuView`）
+  ///
+  /// 顶部返回箭头行 → 折叠项纵向列表（图标 20dp + 12dp 间距 + labelMedium）
+  /// → 底部「编辑菜单项」行（齿轮 + 文案）。点折叠项执行动作并收菜单。
+  Widget _buildMoreMenu(SelectionMenuView view, bool showIcon) {
+    final theme = Theme.of(context);
+    final divider = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Divider(
+        height: 1,
+        thickness: 1,
+        color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+      ),
+    );
+    return Material(
+      key: const ValueKey('selection-more-card'),
+      elevation: 6,
+      color: theme.colorScheme.surfaceBright,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('selection-more-back'),
+            onTap: () => setState(() => _mode = _SelectionOverlayMode.menu),
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 12,
+                bottom: 8,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Icon(
+                  Icons.arrow_back,
+                  size: 20,
+                  color: theme.colorScheme.onSurface,
+                  semanticLabel: AppStrings.back,
+                ),
+              ),
+            ),
+          ),
+          divider,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: SingleChildScrollView(
+              key: const ValueKey('selection-more-scroll'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final def in view.collapsed)
+                    _buildMoreItem(def, showIcon),
                 ],
               ),
             ),
           ),
           divider,
-          _buildActionButton(
-            context,
-            SelectionMenuItemDef(
-              id: 'menu_more',
-              label: AppStrings.moreActions,
-              icon: Icons.more_horiz,
-              implemented: true,
+          InkWell(
+            key: const ValueKey('selection-more-manage'),
+            onTap: _openMenuConfig,
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 8,
+                bottom: 12,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.settings_outlined,
+                    size: 20,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      AppStrings.editMenuItems,
+                      style: theme.textTheme.labelMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            showIcon: cfg.showSelectMenuIcon,
-            onTap: () {
-              onDismiss();
-              TextSelectionPanel.show(
-                context,
-                text: text,
-                chapterPos: chapterPos,
-                chapterIndex: chapterIndex,
-                chapterTitle: chapterTitle,
-                // [R49] 面板打开即按字符级选区执行动作
-                initialSelectedText: selectedText,
-                initialSelectionStart: selectionStartInParagraph,
-                initialSelectionChapterPos: selectionStartChapterPos,
-                initialSelectionChapterEnd: selectionEndChapterPos,
-              );
-              // [R49 回修 P1-1] 进面板即清页面选区（设计 §5.5）：面板首屏
-              // 已持有 initialSelectedText，不依赖页面选区；否则灰块/手柄
-              // 驻留会吞掉下一次点击。
-              onExecuted?.call();
-            },
           ),
-          manage,
         ],
       ),
     );
   }
 
-  VoidCallback _actionFor(BuildContext context, WidgetRef ref, String id) {
+  /// 折叠项一行（图标 20dp + 12dp 间距 + labelMedium）
+  Widget _buildMoreItem(SelectionMenuItemDef def, bool showIcon) {
+    final theme = Theme.of(context);
+    return InkWell(
+      key: ValueKey('selection-more-action-${def.id}'),
+      onTap: _actionFor(def.id),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            if (showIcon) ...[
+              Icon(def.icon, size: 20, color: theme.colorScheme.onSurface),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Text(
+                def.label,
+                style: theme.textTheme.labelMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 笔记快捷标记卡（参考版 `MarkingSelectionMenu`）：跟随选区、宽 = 窗宽 − 32dp
+  Widget _buildQuickMarking() {
+    final state = ref.watch(readerNotifierProvider);
+    final book = state.currentBook;
+    if (book == null) return const SizedBox.shrink();
+    final selected = (widget.selectedText ?? widget.text).trim();
+    final position = widget.quickMarkingChapterPosition;
+    final around = markingContextAround(
+      state.chapterContent,
+      position,
+      selected.length,
+      // [R56 P3-9] 字符级选区已知绝对半开终点时直接采用（CRLF/跨段对齐）
+      selectedEnd: widget.selectionEndChapterPos,
+    );
+    return CustomSingleChildLayout(
+      delegate: _ReaderToolbarLayoutDelegate(
+        anchor: widget.anchor,
+        expanded: false,
+        selectionBounds: widget.selectionBounds,
+        selectionStartX: widget.selectionStartX,
+        fillWidth: true,
+      ),
+      child: TapRegion(
+        groupId: this,
+        // 参考版 MarkingSelectionMenu 的 onDismiss = onMenuActionFinally
+        //（收菜单 + 清选区）：标记已实时落库，点卡片外即结束本次选区
+        onTapOutside: (_) => widget._executed(),
+        child: ReaderQuickMarkingCard(
+          bookName: book.name,
+          bookAuthor: book.author,
+          bookUrl: book.bookUrl,
+          chapterIndex: widget.chapterIndex ?? state.currentChapterIndex,
+          chapterName: widget.chapterTitle ?? state.currentChapter?.title ?? '',
+          chapterPosition: position,
+          selectedText: selected,
+          contextBefore: around.before,
+          contextAfter: around.after,
+          // 关闭卡片即收浮层 + 清页面选区（参考版 onMenuActionFinally）
+          onDismiss: widget._executed,
+        ),
+      ),
+    );
+  }
+
+  /// 打开「编辑菜单项」配置 Sheet（先收起浮层并清选区）
+  void _openMenuConfig() {
+    // [设备验收 P2] 不能在收起浮层后继续使用浮条的 context/ref；
+    // 先取稳定 Navigator 与 ProviderContainer，再打开 Sheet。
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final container = ProviderScope.containerOf(context, listen: false);
+    widget._executed();
+    unawaited(
+      TextSelectMenuConfigSheet.showForReader(navigator.context, container),
+    );
+  }
+
+  /// 「笔记」入口：切到内联快捷标记卡（无书上下文时提示并留在菜单）
+  void _openQuickMarking() {
+    final state = ref.read(readerNotifierProvider);
+    if (state.currentBook == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppStrings.noteNoBook),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    setState(() => _mode = _SelectionOverlayMode.marking);
+  }
+
+  VoidCallback _actionFor(String id) {
     // [R49] 字符级选区：动作一律作用于选区文本/选区起点；
     // 旧路径（selectedText 为空）行为完全不变。
     // [R49 回修 P1-1] 所有动作统一走 `_executed`：收起浮条 + 清页面选区
     // （设计 §5.5「执行动作：清」；旧行为只收浮条，灰块与手柄驻留）。
-    final actionText = _actionText;
-    final executed = _executed;
+    final actionText = widget._actionText;
+    final executed = widget._executed;
     switch (id) {
       case SelectionMenuIds.copy:
         return () => unawaited(selectionCopy(context, actionText, executed));
@@ -1165,9 +1446,9 @@ class ReaderSelectionToolbar extends ConsumerWidget {
             ref,
             context,
             selectedText: actionText,
-            paragraphText: _actionParagraphText,
-            chapterPos: _actionChapterPos,
-            chapterIndex: chapterIndex,
+            paragraphText: widget._actionParagraphText,
+            chapterPos: widget._actionChapterPos,
+            chapterIndex: widget.chapterIndex,
             onDone: executed,
           ),
         );
@@ -1177,30 +1458,17 @@ class ReaderSelectionToolbar extends ConsumerWidget {
             ref,
             context,
             selectedText: actionText,
-            chapterPos: _actionChapterPos,
-            chapterIndex: chapterIndex,
-            chapterTitle: chapterTitle,
+            chapterPos: widget._actionChapterPos,
+            chapterIndex: widget.chapterIndex,
+            chapterTitle: widget.chapterTitle,
             onDone: executed,
           ),
         );
       case SelectionMenuIds.mark:
-        return () => unawaited(
-          openMarkingForSelection(
-            context,
-            ref,
-            paragraphText: _actionParagraphText,
-            chapterPos: _actionParagraphChapterPos,
-            selectedText: actionText.trim(),
-            fineSelection: selectionStartChapterPos != null,
-            // [R49] 笔记锚点直接用章节绝对起点，不再按段落文本反查
-            absoluteChapterPos: selectionStartChapterPos,
-            // [R56 P3-9] 绝对半开终点（跨段/CRLF 前后文片段对齐）
-            absoluteChapterEnd: selectionEndChapterPos,
-            chapterIndex: chapterIndex,
-            chapterTitle: chapterTitle,
-            onBeforeOpen: executed,
-          ),
-        );
+        // [批②-3] 「笔记」改为打开内联快捷标记卡（参考版
+        // `onOpenQuickMarking` → `MarkingSelectionMenu`），不再走底部
+        // MarkingSheet（旧入口仅在段落面板保留）。
+        return _openQuickMarking;
       case SelectionMenuIds.dict:
         return () => selectionLookupDict(context, actionText, executed);
       case SelectionMenuIds.replace:
@@ -1214,30 +1482,35 @@ class ReaderSelectionToolbar extends ConsumerWidget {
     }
   }
 
+  /// 菜单项（对齐参考版 `QuickMenuItem`：16dp 图标 onSurface + 4dp 间距 +
+  /// labelMedium 文案，默认 startPadding 16 / endPadding 16 / 上下 12）
   Widget _buildActionButton(
-    BuildContext context,
     SelectionMenuItemDef def, {
     required bool showIcon,
     required VoidCallback onTap,
+    double startPadding = 16,
+    double endPadding = 16,
+    double verticalPadding = 12,
   }) {
+    final theme = Theme.of(context);
     return InkWell(
       key: ValueKey('selection-action-${def.id}'),
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: EdgeInsets.only(
+          left: startPadding,
+          right: endPadding,
+          top: verticalPadding,
+          bottom: verticalPadding,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (showIcon) ...[
-              Icon(
-                def.icon,
-                size: 22,
-                color: Theme.of(context).colorScheme.primary,
-              ),
+              Icon(def.icon, size: 16, color: theme.colorScheme.onSurface),
               const SizedBox(height: 4),
             ],
-            Text(def.label, style: Theme.of(context).textTheme.labelSmall),
+            Text(def.label, style: theme.textTheme.labelMedium, maxLines: 1),
           ],
         ),
       ),
@@ -1262,6 +1535,7 @@ class _ReaderToolbarParams {
     this.paragraphChapterPos,
     this.selectionStartInParagraph,
     this.selectionBounds,
+    this.selectionStartX,
   });
 
   final Offset anchor;
@@ -1276,6 +1550,9 @@ class _ReaderToolbarParams {
   final int? paragraphChapterPos;
   final int? selectionStartInParagraph;
   final Rect? selectionBounds;
+
+  /// [批②-3] 选区首行左边界（全局 x，参考版 `startX`）
+  final double? selectionStartX;
 
   /// 旧路径为 true（全屏点击屏障）；字符级选区路径为 false（TapRegion）
   final bool modalBarrier;
@@ -1327,36 +1604,67 @@ class ReaderSelectionToolbarHandle {
   }
 }
 
-/// 浮条定位：水平方向贴近锚点并限制在 12dp 安全边距内，
-/// 垂直方向在屏底时整体上移，避免多行菜单或大字号越界。
+/// 浮条/笔记卡落位（对齐参考版 `TextMenuPositionProvider`）
+///
+/// - 垂直：贴选区下沿展开（`endBottomY + 14dp 手柄净空 + 4dp`），下方放
+///   不下时上翻到选区上沿（`startTopY - 高 - 4dp`）；上下都放不下仍贴下沿；
+///   垂直夹取 12dp。
+/// - 水平：`x = 选区首行左边界`（参考版 `startX`，不再相对选区居中），
+///   水平边距 16dp，宽度约束 = 窗宽 − 32dp。
 class _ReaderToolbarLayoutDelegate extends SingleChildLayoutDelegate {
   final Offset anchor;
   final bool expanded;
-  final Size screenSize;
 
   /// [R49] 选区矩形（全局坐标）：有值时按参考版规则贴选区落位
   final Rect? selectionBounds;
 
+  /// [批②-3] 选区首行左边界（全局 x，参考版 `startX`）
+  final double? selectionStartX;
+
+  /// [批②-3] 笔记快捷标记卡：宽度撑满「窗宽 − 32dp」（参考版固定宽）
+  final bool fillWidth;
+
   const _ReaderToolbarLayoutDelegate({
     required this.anchor,
     required this.expanded,
-    required this.screenSize,
     this.selectionBounds,
+    this.selectionStartX,
+    this.fillWidth = false,
   });
+
+  /// 水平安全边距（参考版 `marginHorizontal`）
+  static const double _marginHorizontal = 16;
+
+  /// 垂直安全边距（参考版 `marginVertical`）
+  static const double _marginVertical = 12;
+
+  /// 卡片与窗口边缘的最小留白（参考版 `menuCardWidth = 窗宽 - 32dp`）
+  static const double _cardInset = 32;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final width = math.min(screenSize.width, constraints.maxWidth);
-    return BoxConstraints(
-      maxWidth: math.max(0, width - 24),
-      maxHeight: math.max(0, screenSize.height - 24),
-    );
+    final maxWidth = math.max(0.0, constraints.maxWidth - _cardInset);
+    final maxHeight = math.max(0.0, constraints.maxHeight - 24);
+    if (fillWidth) {
+      return BoxConstraints(
+        minWidth: maxWidth,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+      );
+    }
+    return BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight);
   }
 
   @override
   Offset getPositionForChild(Size size, Size childSize) {
-    final maxLeft = math.max(12.0, size.width - childSize.width - 12);
-    final maxTop = math.max(12.0, size.height - childSize.height - 12);
+    final maxLeft = math.max(
+      _marginHorizontal,
+      size.width - childSize.width - _marginHorizontal,
+    );
+    final maxTop = math.max(
+      _marginVertical,
+      size.height - childSize.height - _marginVertical,
+    );
     final bounds = selectionBounds;
     if (bounds != null) {
       // 参考版 TextMenuPositionProvider：默认贴选区下沿展开，并让整个
@@ -1368,19 +1676,20 @@ class _ReaderToolbarLayoutDelegate extends SingleChildLayoutDelegate {
       final above = bounds.top - childSize.height - 4;
       final top = (size.height - below >= childSize.height
               ? below
-              : (above >= 12 ? above : below))
-          .clamp(12.0, maxTop)
+              : (above >= _marginVertical ? above : below))
+          .clamp(_marginVertical, maxTop)
           .toDouble();
-      final left = (bounds.center.dx - childSize.width / 2)
-          .clamp(12.0, maxLeft)
+      // [批②-3] 参考版左对齐选区首行左边界，不再相对选区水平居中
+      final left = (selectionStartX ?? bounds.left)
+          .clamp(_marginHorizontal, maxLeft)
           .toDouble();
       return Offset(left, top);
     }
     final left = expanded
-        ? 12.0
-        // [审查 P2-3] 320dp 下 width-342 小于下界，先保证上界不小于 12。
-        : (anchor.dx - 150).clamp(12.0, maxLeft).toDouble();
-    final top = (anchor.dy - 64).clamp(12.0, maxTop).toDouble();
+        ? _marginHorizontal
+        // [审查 P2-3] 320dp 下 width-342 小于下界，先保证上界不小于下界。
+        : (anchor.dx - 150).clamp(_marginHorizontal, maxLeft).toDouble();
+    final top = (anchor.dy - 64).clamp(_marginVertical, maxTop).toDouble();
     return Offset(left, top);
   }
 
@@ -1388,8 +1697,58 @@ class _ReaderToolbarLayoutDelegate extends SingleChildLayoutDelegate {
   bool shouldRelayout(covariant _ReaderToolbarLayoutDelegate oldDelegate) =>
       anchor != oldDelegate.anchor ||
       expanded != oldDelegate.expanded ||
-      screenSize != oldDelegate.screenSize ||
-      selectionBounds != oldDelegate.selectionBounds;
+      selectionBounds != oldDelegate.selectionBounds ||
+      selectionStartX != oldDelegate.selectionStartX ||
+      fillWidth != oldDelegate.fillWidth;
+}
+
+/// 折叠项二级列表落位（对齐参考版 `MoreMenuPositionProvider`）
+///
+/// 锚定 ⋮ 按钮：右边缘对齐按钮右边缘，向下展开；下方放不下且上方空间更大
+/// 时上翻（末行压在按钮上）。水平/垂直边距 16dp。
+class _MoreMenuLayoutDelegate extends SingleChildLayoutDelegate {
+  /// ⋮ 按钮矩形（全局坐标）
+  final Rect anchor;
+
+  const _MoreMenuLayoutDelegate({required this.anchor});
+
+  /// 折叠项列表宽度（参考版按内容取宽，我方取定值以免依赖 IntrinsicWidth）
+  static const double _menuWidth = 200;
+
+  /// 安全边距（参考版 `margin = 16dp`）
+  static const double _margin = 16;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final maxWidth = math.max(0.0, constraints.maxWidth - _margin * 2);
+    final width = math.min(_menuWidth, maxWidth);
+    return BoxConstraints(
+      minWidth: width,
+      maxWidth: width,
+      maxHeight: math.max(0.0, constraints.maxHeight - _margin * 2),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final maxLeft = math.max(
+      _margin,
+      size.width - childSize.width - _margin,
+    );
+    final left = (anchor.right - childSize.width).clamp(_margin, maxLeft).toDouble();
+    final spaceBelow = size.height - anchor.top - _margin;
+    final spaceAbove = anchor.bottom - _margin;
+    final preferredY = (childSize.height <= spaceBelow || spaceBelow >= spaceAbove)
+        ? anchor.top
+        : anchor.bottom - childSize.height;
+    final maxTop = math.max(_margin, size.height - childSize.height - _margin);
+    final top = preferredY.clamp(_margin, maxTop).toDouble();
+    return Offset(left, top);
+  }
+
+  @override
+  bool shouldRelayout(covariant _MoreMenuLayoutDelegate oldDelegate) =>
+      anchor != oldDelegate.anchor;
 }
 
 /// 高亮样式/笔记面板确认结果（[_HighlightStyleSheet] 回传值；取消回传 null）

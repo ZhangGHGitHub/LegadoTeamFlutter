@@ -71,10 +71,16 @@ void main() {
     await tester.longPress(find.text('长按测试段落第一行'));
     await tester.pumpAndSettle();
 
-    // 浮窗工具条出现（AdaptiveTextSelectionToolbar 的按钮项）
+    // 浮窗工具条出现（对齐参考版 QuickMenuView：项间无分隔线、右侧单按钮）
     expect(find.byType(ReaderSelectionToolbar), findsOneWidget);
     expect(find.text('复制'), findsOneWidget);
     expect(find.text('分享'), findsOneWidget);
-    expect(find.text('更多'), findsOneWidget);
+    // [批②-3] 旧「更多(…)」文案按钮已移除：右侧改为 ⋮ / 齿轮单按钮
+    expect(find.text('更多'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('selection-menu-right')),
+      findsOneWidget,
+      reason: '右侧为单个按钮（无折叠项时为齿轮）',
+    );
   });
 }

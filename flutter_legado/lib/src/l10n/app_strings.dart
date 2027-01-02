@@ -2429,6 +2429,9 @@ class AppStrings {
   static String get selectedText => _get('已选文本', 'Selected text');
   static String get highlightLabel => _get('高亮', 'Highlight');
   static String get manageSelectionMenu => _get('管理选择菜单', 'Manage selection menu');
+  // [批②-3] 长按菜单折叠项列表底部行（对齐参考版 `edit_menu_items`）与取色器按钮
+  static String get editMenuItems => _get('编辑菜单项', 'Edit menu items');
+  static String get customColor => _get('自定义颜色', 'Custom color');
   static String get highlightColor => _get('高亮颜色', 'Highlight color');
   static String get styleColor => _get('样式颜色', 'Style color');
   static String get noteOptional => _get('笔记（可选）', 'Note (optional)');
